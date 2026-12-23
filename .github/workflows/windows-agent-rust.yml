@@ -1,0 +1,92 @@
+# NEEDED workflow for v2 Rust Windows app.
+# Main agent: add as .github/workflows/windows-agent-rust.yml via browser
+# (Muse GitHub App cannot push workflow files). Do not edit existing workflows.
+# Builds the portable saydesk.exe AND the SayDesk-Setup.exe installer
+# (windows-agent-rust/installer/SayDesk.iss) and uploads both as artifacts.
+name: Windows Agent Rust
+
+on:
+  push:
+    paths:
+      - "windows-agent-rust/**"
+      - ".github/workflows/windows-agent-rust.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode binary assets
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse -Filter *.b64 windows-agent-rust | ForEach-Object {
+            $out = $_.FullName -replace '\.b64$',''
+            [IO.File]::WriteAllBytes($out, [Convert]::FromBase64String((Get-Content $_.FullName -Raw)))
+            Remove-Item $_.FullName
+          }
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Core tests
+        working-directory: windows-agent-rust
+        run: cargo test -p agent-core --release
+
+      - name: Build app
+        working-directory: windows-agent-rust
+        run: cargo build --release -p agent-app
+
+      - name: Show exe size
+        shell: pwsh
+        run: Get-Item windows-agent-rust/target/release/*.exe | Select-Object Name, Length
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after install attempt" }
+          Write-Host "ISCC: $iscc"
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          & $env:ISCC windows-agent-rust\installer\SayDesk.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+
+      - name: Show artifact sizes
+        shell: pwsh
+        run: |
+          Get-Item windows-agent-rust/target/release/saydesk.exe,
+                   windows-agent-rust/installer/output/SayDesk-Setup.exe |
+            Select-Object Name, Length
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: SayDesk-win-x64
+          path: windows-agent-rust/target/release/*.exe
+          if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: SayDesk-Setup-win-x64
+          path: windows-agent-rust/installer/output/SayDesk-Setup.exe
+          if-no-files-found: error
