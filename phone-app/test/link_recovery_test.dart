@@ -237,10 +237,12 @@ void main() {
     messenger.setMockMethodCallHandler(
       const MethodChannel('remote_pc_agent/overlay'),
       (call) async {
-        if (call.method == 'setQuestion')
+        if (call.method == 'setQuestion') {
           onBubble.add(call.arguments as Map<Object?, Object?>);
-        if (call.method == 'showNoticeNotification')
+        }
+        if (call.method == 'showNoticeNotification') {
           notifications.add((call.arguments as Map)['body']);
+        }
         return null;
       },
     );

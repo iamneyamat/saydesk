@@ -1,8 +1,11 @@
+import sys
+
 import numpy as np
 from PIL import Image, ImageFilter
 from scipy import ndimage
 
-SRC = "/home/hatch/workspace/remote-pc-agent/docs/logo-options/media-generation-saydesk-mascot-1-0-7e24baea-c356-490c-9d37-61431936984d.webp"
+# Usage: python make-mascot.py <source picture>
+SRC = sys.argv[1]
 im = Image.open(SRC).convert("RGB")
 a = np.asarray(im).astype(np.float32)
 mx = a.max(axis=2); mn = a.min(axis=2); sat = mx - mn

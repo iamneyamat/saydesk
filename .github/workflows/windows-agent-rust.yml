@@ -1,16 +1,20 @@
-# NEEDED workflow for v2 Rust Windows app.
-# Main agent: add as .github/workflows/windows-agent-rust.yml via browser
-# (Muse GitHub App cannot push workflow files). Do not edit existing workflows.
-# Builds the portable saydesk.exe AND the SayDesk-Setup.exe installer
-# (windows-agent-rust/installer/SayDesk.iss) and uploads both as artifacts.
-name: Windows Agent Rust
+# Tests and builds the Windows app and its installer. Both are under Artifacts
+# on the finished run.
+name: Windows app
 
 on:
   push:
     paths:
       - "windows-agent-rust/**"
       - ".github/workflows/windows-agent-rust.yml"
+  pull_request:
+    paths:
+      - "windows-agent-rust/**"
+      - ".github/workflows/windows-agent-rust.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -18,15 +22,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Decode binary assets
-        shell: pwsh
-        run: |
-          Get-ChildItem -Recurse -Filter *.b64 windows-agent-rust | ForEach-Object {
-            $out = $_.FullName -replace '\.b64$',''
-            [IO.File]::WriteAllBytes($out, [Convert]::FromBase64String((Get-Content $_.FullName -Raw)))
-            Remove-Item $_.FullName
-          }
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

@@ -1,8 +1,7 @@
-# Remote PC Agent phone app-এর Android APK build।
-#
-# কখন চলবে: phone-app folder-এ কিছু বদলে push করলে, অথবা GitHub-এর
-# Actions tab থেকে নিজে চালালে (Run workflow button)।
-# Build শেষে APK-টা artifact হিসেবে পাওয়া যাবে, নাম: remote-pc-agent-apk
+# Checks, tests, and builds the Android app.
+# The APK is under Artifacts on the finished run, named SayDesk-apk. It is
+# signed with a throwaway key made for that run, so it will not install over
+# the APK from Releases.
 name: Phone app APK
 
 on:
@@ -10,54 +9,56 @@ on:
     paths:
       - 'phone-app/**'
       - '.github/workflows/phone-app.yml'
+  pull_request:
+    paths:
+      - 'phone-app/**'
+      - '.github/workflows/phone-app.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Code নেওয়া
+      - name: Checkout
         uses: actions/checkout@v4
 
-      # Binary file (app icon, gradle wrapper) repo-তে .b64 text হিসেবে থাকে,
-      # build-এর আগে আসল file বানিয়ে নেওয়া হয়।
-      - name: Binary file ফিরিয়ে আনা
-        run: |
-          for f in $(find phone-app -name '*.b64'); do base64 -d "$f" > "${f%.b64}"; rm "$f"; done
-          ls -l phone-app/android/gradle/wrapper/gradle-wrapper.jar
-
-      - name: Java বসানো
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Flutter বসানো
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
 
-      - name: Package নামানো
+      - name: Get packages
         working-directory: phone-app
         run: flutter pub get
 
-      - name: Code যাচাই (analyze)
+      - name: Analyze
         working-directory: phone-app
         run: flutter analyze
 
-      - name: Test চালানো
+      # The golden tests compare screenshots drawn on Windows; Linux draws
+      # the text a little differently, so they are left out here.
+      - name: Test
         working-directory: phone-app
-        run: flutter test
+        run: flutter test --exclude-tags golden
 
-      - name: APK build
+      - name: Build APK
         working-directory: phone-app
         run: flutter build apk --release
 
-      - name: APK artifact হিসেবে রাখা
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: remote-pc-agent-apk
+          name: SayDesk-apk
           path: phone-app/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error

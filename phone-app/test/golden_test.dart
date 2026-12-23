@@ -10,6 +10,11 @@
 /// so text renders as text instead of test-font blocks. On a
 /// machine without that cache the goldens still run, just uglier —
 /// regenerate them where the font exists before judging design.
+///
+/// The pictures are made on Windows. Linux draws letters a little
+/// differently, so GitHub Actions leaves this file out
+/// (`flutter test --exclude-tags golden`).
+@Tags(['golden'])
 library;
 
 import 'dart:io';

@@ -23,3 +23,16 @@ config.json
 # Runtime files (logs stay on the PC)
 logs/
 *.log
+
+# Files the build tools write, with paths from your own PC
+phone-app/.flutter-plugins-dependencies
+phone-app/android/local.properties
+phone-app/android/.kotlin/
+**/GeneratedPluginRegistrant.java
+phone-app/test/failures/
+installer/output/
+
+# Signing keys
+*.jks
+*.keystore
+key.properties
