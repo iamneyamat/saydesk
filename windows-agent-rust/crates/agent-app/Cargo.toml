@@ -1,0 +1,70 @@
+[package]
+name = "agent-app"
+version = "2.4.0"
+edition = "2021"
+description = "SayDesk v2 desktop app: Slint GUI, AI providers, Gemini Live voice"
+license = "MIT"
+
+[[bin]]
+name = "saydesk"
+path = "src/main.rs"
+
+[features]
+# The real core is the default. `--no-default-features` builds the
+# mock-only GUI; at runtime `--mock` selects MockAdapter either way.
+default = ["core"]
+core = ["dep:agent-core", "dep:tokio"]
+
+[dependencies]
+agent-core = { path = "../agent-core", optional = true }
+# Slint: winit backend + software renderer first (small, fast start, no
+# OpenGL driver risk; English-only UI so its western-script text limit is
+# fine). System tray is built into Slint 1.17+.
+slint = { version = "1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "system-tray",
+    "accessibility",
+    "raw-window-handle-06",
+    "compat-1-18",
+] }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Runtime for the core adapter (server/relay/brain tasks). Only the
+# real-core adapter needs it; the mock GUI stays runtime-free.
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"], optional = true }
+serde_json = "1"
+raw-window-handle = "0.6"
+qrcode = { version = "0.14", default-features = false }
+ureq = { version = "2", features = ["json", "tls"] }
+tungstenite = { version = "0.24", default-features = false, features = ["rustls-tls-webpki-roots", "handshake"] }
+base64 = "0.22"
+sha2 = { version = "0.10", features = ["oid"] }
+getrandom = "0.3"
+rsa = "0.9"
+
+# Windows-only: real microphone/speaker (cpal/WASAPI) and secret storage
+# (keyring -> Windows Credential Manager, DPAPI-backed). Linux builds use
+# the stubs in src/live/audio.rs and src/providers/secret_store.rs so
+# `cargo check` passes on the VM.
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"
+keyring = { version = "3", features = ["windows-native"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = ["Win32_Storage_Xps"] }
+
+[build-dependencies]
+slint-build = "1"
+winresource = "0.1"

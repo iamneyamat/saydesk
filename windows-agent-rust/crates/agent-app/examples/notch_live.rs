@@ -1,0 +1,249 @@
+// Shows the real notch window on this PC for a few seconds and checks
+// it: place, shape, click-through, no jump, pictures without it.
+// Clicks nothing and types nothing. Pictures hold only the top middle
+// of the screen. Usage: notch_live <outdir>
+#![cfg(windows)]
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use slint::ComponentHandle;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+    FindWindowW, GetClassNameW, GetWindowLongPtrW, IsWindowVisible, WindowFromPoint,
+    GWL_EXSTYLE, GWL_STYLE, SM_CXSCREEN,
+};
+
+slint::include_modules!();
+
+#[allow(dead_code)]
+#[path = "../src/adapter.rs"]
+mod adapter;
+#[path = "../src/mascot.rs"]
+mod mascot;
+#[allow(dead_code)]
+#[path = "../src/notch.rs"]
+mod notch;
+#[allow(dead_code)]
+#[path = "../src/pointer.rs"]
+mod pointer;
+mod live {
+    #[allow(dead_code)]
+    #[path = "../../src/live/state.rs"]
+    mod state;
+    pub use state::LiveState;
+}
+
+mod providers {
+    pub fn open_url(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct Script(Mutex<adapter::NotchFacts>);
+impl Script {
+    fn notch_facts(&self) -> adapter::NotchFacts {
+        self.0.lock().unwrap().clone()
+    }
+}
+pub struct AppState {
+    adapter: Script,
+    live_confirm: Mutex<Option<String>>,
+}
+fn float_style() -> &'static str {
+    "Notch pill"
+}
+fn show_floating(bar: &FloatingBar) {
+    notch::about_to_show();
+    let _ = bar.show();
+}
+fn apply_float_style(bar: &FloatingBar, _style: &str, _show: bool) {
+    show_floating(bar);
+}
+
+fn ours(x: i32, y: i32) -> bool {
+    let mut owner = 0u32;
+    unsafe { GetWindowThreadProcessId(WindowFromPoint(POINT { x, y }), Some(&mut owner)) };
+    owner == std::process::id()
+}
+
+fn picture(path: String, left: i32, width: i32, height: i32) {
+    let image = agent_core::win_screen::grab((left as i64, 0, width as i64, height as i64)).unwrap();
+    let mut out = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
+    out.extend_from_slice(image.as_raw());
+    std::fs::write(path, out).unwrap();
+}
+
+/// Our own window as Windows has it, even behind the lock screen.
+fn own_picture(path: String, window: isize) {
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    let window = windows::Win32::Foundation::HWND(window as *mut _);
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window, &mut r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let map = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old = SelectObject(dc, map.into());
+        let done = PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        let mut clear = 0;
+        for p in px.chunks(4) {
+            let rest = 255 - p[3] as u16;
+            clear += (p[3] == 0) as usize;
+            for (c, desk) in [(p[2], 196u16), (p[1], 204), (p[0], 216)] {
+                out.push((c as u16 + desk * rest / 255).min(255) as u8);
+            }
+        }
+        println!("own picture {done}, see-through pixels {} %", clear * 100 / (w * h) as usize);
+        std::fs::write(path, out).unwrap();
+        SelectObject(dc, old);
+        let _ = DeleteObject(map.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+    }
+}
+
+fn main() {
+    let out = std::env::args().nth(1).expect("outdir");
+    let before = unsafe { GetForegroundWindow() }.0 as isize;
+    let state = Arc::new(AppState {
+        adapter: Script(Mutex::new(Default::default())),
+        live_confirm: Mutex::new(None),
+    });
+    let overlay = AnnotationOverlay::new().unwrap();
+    pointer::attach(&overlay);
+    let bar = FloatingBar::new().unwrap();
+    show_floating(&bar);
+    notch::attach(&bar, state.clone());
+    let scale = bar.window().scale_factor();
+    let mid = unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2;
+    let px = move |v: f32| (v * scale) as i32;
+    let left = mid - px(300.0);
+    std::thread::spawn(move || {
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let set = |facts: adapter::NotchFacts| *state.adapter.0.lock().unwrap() = facts;
+        let check = |what: &str, ok: bool| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+        wait(1200);
+        println!("scale {scale}, middle of the main screen {mid}");
+        let window = unsafe { FindWindowW(None, windows::core::w!("SayDesk")) }.unwrap_or_default();
+        unsafe {
+            let front = GetForegroundWindow();
+            let mut name = [0u16; 80];
+            let n = GetClassNameW(front, &mut name);
+            println!("front {:?} {}", front, String::from_utf16_lossy(&name[..n as usize]));
+            for (what, w) in [("before", windows::Win32::Foundation::HWND(before as *mut _)), ("front", front)] {
+                let mut owner = 0u32;
+                GetWindowThreadProcessId(w, Some(&mut owner));
+                let mut title = [0u16; 60];
+                let n = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(w, &mut title);
+                println!("front check {what} {w:?} ours {} title {:?} ex {:x}", owner == std::process::id(), String::from_utf16_lossy(&title[..n as usize]).chars().take(16).collect::<String>(), GetWindowLongPtrW(w, GWL_EXSTYLE));
+            }
+            let region = windows::Win32::Graphics::Gdi::CreateRectRgn(0, 0, 0, 0);
+            let kind = windows::Win32::Graphics::Gdi::GetWindowRgn(window, region);
+            let mut b = RECT::default();
+            windows::Win32::Graphics::Gdi::GetRgnBox(region, &mut b);
+            println!("ours {window:?} visible {} style {:x} ex {:x} region {kind:?} {b:?}", IsWindowVisible(window).as_bool(), GetWindowLongPtrW(window, GWL_STYLE), GetWindowLongPtrW(window, GWL_EXSTYLE));
+        }
+        let frame = || {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(window, &mut r) };
+            (r.left, r.top, r.right, r.bottom)
+        };
+        let first = frame();
+        println!("window {first:?}");
+        let own = window.0 as isize;
+        own_picture(format!("{out}/own-rest.ppm"), own);
+        check("the mascot takes clicks", ours(mid, px(30.0)));
+        check("flush with the top, centred", first.1 == 0 && (first.0 + first.2 - mid * 2).abs() <= 1);
+        check("beside it, clicks go to the app below", !ours(mid - px(90.0), px(30.0)) && !ours(mid + px(90.0), px(30.0)));
+        check("below it, clicks go to the app below", !ours(mid, px(80.0)) && !ours(mid, px(200.0)));
+        check("the keyboard stays with the app in front", unsafe { GetForegroundWindow() }.0 as isize == before);
+        picture(format!("{out}/live-rest.ppm"), left, px(600.0), px(240.0));
+
+        set(adapter::NotchFacts { running: true, step: "Opening Downloads".into(), ..Default::default() });
+        wait(700);
+        picture(format!("{out}/live-working-hidden.ppm"), left, px(600.0), px(240.0));
+        set(Default::default());
+        wait(500);
+
+        set(adapter::NotchFacts { confirm: Some("Shut down this PC now? Open work may be lost.".into()), ..Default::default() });
+        let start = Instant::now();
+        let mut moved = 0;
+        while start.elapsed() < Duration::from_millis(900) {
+            if frame() != first { moved += 1; }
+            wait(8);
+        }
+        check("the window does not move while it opens", moved == 0);
+        check("the open panel takes clicks", ours(mid - px(200.0), px(60.0)));
+        check("below the panel, clicks go to the app below", !ours(mid, px(300.0)));
+        picture(format!("{out}/live-confirm.ppm"), left, px(600.0), px(240.0));
+        own_picture(format!("{out}/own-confirm.ppm"), own);
+        set(Default::default());
+        wait(900);
+        check("closed again", !ours(mid - px(200.0), px(40.0)) && ours(mid, px(30.0)));
+        picture(format!("{out}/live-closed.ppm"), left, px(600.0), px(240.0));
+
+        // The click marker: far away at rest, over the place when asked,
+        // never in the way.
+        let marker = unsafe { FindWindowW(None, windows::core::w!("SayDesk marker")) }.unwrap_or_default();
+        let place = || {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(marker, &mut r) };
+            (r.left, r.top, r.right, r.bottom)
+        };
+        let front = || unsafe { GetForegroundWindow() }.0 as isize;
+        check("the marker waits outside the screen", place().0 < -20_000);
+        let quiet = || unsafe { GetWindowLongPtrW(marker, GWL_EXSTYLE) } & 0x0800_0080 == 0x0800_0080
+            && unsafe { GetWindowLongPtrW(marker, GWL_EXSTYLE) } & 0x4_0000 == 0;
+        check("the marker has no taskbar button and never takes the keyboard", quiet());
+        let at = (mid + px(200.0), px(400.0));
+        for (label, acting) in [("Dhaka street food tour", true), ("Second place", false)] {
+            let before = front();
+            let asked = Instant::now();
+            let _ = slint::invoke_from_event_loop(move || {
+                pointer::mark((at.0 as i64, at.1 as i64), label, acting);
+            });
+            while place().0 < -20_000 && asked.elapsed() < Duration::from_secs(1) { wait(2); }
+            println!("marker there after {:?}: {:?}", asked.elapsed(), place());
+            wait(350);
+            let r = place();
+            check("the marker is around the place", r.0 < at.0 && at.0 < r.2 && r.1 < at.1 && at.1 < r.3);
+            check("clicks go through the marker", !ours(at.0, at.1) && !ours(at.0 + px(40.0), at.1 + px(20.0)));
+            check("the keyboard stays where it was", front() == before);
+            own_picture(format!("{out}/own-marker-{acting}.ppm"), marker.0 as isize);
+            wait(if acting { 1300 } else { 100 });
+            if acting { check("the marker goes away by itself", place().0 < -20_000); }
+        }
+        wait(6200);
+        check("the marker is away again", place().0 < -20_000);
+        check("the marker still has no taskbar button", quiet());
+        // What it costs to just be there.
+        let used = || {
+            use windows::Win32::Foundation::FILETIME;
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            unsafe {
+                let me = windows::Win32::System::Threading::GetCurrentProcess();
+                let _ = windows::Win32::System::Threading::GetProcessTimes(me, &mut a, &mut b, &mut k, &mut u);
+            }
+            let n = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
+            n(k) + n(u)
+        };
+        let began = used();
+        wait(6000);
+        println!("CPU at rest: {:.2} % of one core", (used() - began) / 6.0 * 100.0);
+        let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+    });
+    slint::run_event_loop_until_quit().unwrap();
+}

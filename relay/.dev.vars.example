@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local `wrangler dev` only. .dev.vars is gitignored.
+# The relay needs no secrets for normal use. Only add TURN keys here if
+# you enable WebRTC later; in production use `wrangler secret put`.
+# TURN_KEY_ID=
+# TURN_KEY_API_TOKEN=

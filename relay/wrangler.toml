@@ -1,0 +1,20 @@
+# Remote PC Agent relay — Cloudflare Worker + Durable Object।
+# Deploy-এর ধাপ: DEPLOY.md। খরচ শূন্য (Workers Free plan)।
+name = "remote-pc-agent-signaling"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Durable Object: এক room = এক জোড়া PC + phone।
+# Free plan-এ শুধু SQLite-backed Durable Object চলে, তাই new_sqlite_classes।
+[[durable_objects.bindings]]
+name = "PAIR_ROOM"
+class_name = "PairRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PairRoom"]
+
+# TURN এই version-এ লাগে না (relay WebSocket দিয়েই সব frame যায়)।
+# পরে WebRTC এলে TURN key secret হিসেবে দিতে হবে, code-এ লেখা যাবে না:
+#   npx wrangler secret put TURN_KEY_ID
+#   npx wrangler secret put TURN_KEY_API_TOKEN

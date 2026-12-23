@@ -1,0 +1,3224 @@
+// SayDesk v2 — English only, simple words.
+// Layout uses logical pixels only, every page scrolls, and text wraps,
+// so nothing clips or overlaps at 100% / 125% / 150% display scaling.
+
+import { Button, TextEdit, ScrollView, AboutSlint, Palette } from "std-widgets.slint";
+import { FloatingBar } from "notch.slint";
+export { FloatingBar }
+
+export struct ActivityItem {
+    time: string,
+    title: string,
+    detail: string,
+    state: string,
+}
+
+export struct PermissionItem {
+    id: string,
+    title: string,
+    detail: string,
+    enabled: bool,
+    asks-first: bool,
+}
+
+export struct ChecklistItem {
+    id: string,
+    title: string,
+    detail: string,
+    done: bool,
+}
+
+export struct VoiceItem { name: string, sound: string }
+export struct TranscriptItem {
+    who: string,
+    text: string,
+}
+
+export struct TimerItem {
+    id: int,
+    label: string,
+    remaining: string,
+}
+
+export struct MonitorItem {
+    value: string,
+    label: string,
+}
+
+// SayDesk brand tokens, taken from the mascot: glossy cloud creature
+// with little wings, violet/purple flowing into cyan/teal on dark navy.
+// One source of truth: components reference these, never one-off hexes
+// (semantic danger/warning colours below are the only exception).
+export global Brand {
+    // Flat colours only. The mascot artwork itself is the one
+    // gradient on any screen; chrome stays quiet so it can be.
+    out property <color> violet: #8b5cf6;
+    out property <color> cyan: #22d3ee;
+    out property <color> teal: #2dd4bf;
+    out property <color> navy: #0a0d16;
+    out property <color> danger: #dc2626;
+    out property <color> danger-hover: #b91c1c;
+    // Radius by role: chips/inputs 8, buttons 12, cards 16.
+    out property <length> r-sm: 8px;
+    out property <length> r-md: 12px;
+    out property <length> r-lg: 16px;
+    // Type scale: 13 / 14 / 16 / 20 / 28, nothing else.
+    out property <length> t-title: 28px;
+    out property <length> t-hero: 20px;
+    out property <length> t-heading: 16px;
+    out property <length> t-body: 14px;
+    out property <length> t-small: 13px;
+    out property <length> t-caption: 13px;
+}
+
+// Brain task state for the main window. The notch gets its own copy
+// from notch.rs: globals are separate for each window.
+export global BrainUi {
+    in-out property <bool> running: false;
+    in-out property <bool> paused: false;
+    in-out property <string> paused-reason: "";
+}
+
+// Theme: dark (default), light, accent colour. Set from Rust/wizard.
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <color> bg: #0a0d16;
+    in-out property <color> rail: #0e121e;
+    in-out property <color> card: #141927;
+    in-out property <color> border: #262e44;
+    in-out property <color> text: #f8fafc;
+    in-out property <color> text-2: #e2e8f0;
+    in-out property <color> dim: #9ba6bc;
+    in-out property <color> faint: #919db5;
+    in-out property <color> accent: #8b5cf6;
+    in-out property <color> accent-hover: #a78bfa;
+    // Readable tint of the accent: nav icon, links, selected marks.
+    in-out property <color> accent-soft: #c4b5fd;
+    in-out property <color> ghost: #1a2032;
+    in-out property <color> ghost-hover: #20273a;
+    // Primary action and chosen chips: the theme's own colour, deep
+    // enough for white text on it (5:1 or better).
+    in-out property <color> primary: #6d4df2;
+    in-out property <color> primary-hover: #7d60f5;
+    in-out property <color> on-primary: #ffffff;
+    // State colours only (connected / waiting / danger text).
+    in-out property <color> success: #86efac;
+    in-out property <color> warning: #fde68a;
+    in-out property <color> danger-text: #fca5a5;
+}
+
+// ---------- small building blocks ----------
+
+// The mascot in the two sizes this window uses, scaled by mascot.rs to
+// the screen's real pixels. The window library's own scaling skips
+// pixels and made it look broken.
+export global MascotArt {
+    in property <image> small;
+    in property <image> large;
+    out property <image> art: @image-url("../../../assets/logo.png");
+    out property <length> small-width: 54px;
+    out property <length> small-height: 36px;
+    out property <length> large-width: 168px;
+    out property <length> large-height: 112px;
+}
+
+// Card: flat surface, hairline border. Used only for a distinct
+// object (pairing code, transcript); lists are rows, not cards.
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    background: Theme.card;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Brand.r-lg;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Brand.t-heading;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.desc != "": Text {
+            text: root.desc;
+            color: Theme.dim;
+            font-size: Brand.t-body;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+// The one primary action per screen: flat, in the theme's colour.
+component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    in property <length> btn-min-width: 132px;
+    width: max(root.btn-min-width, label.preferred-width + 32px);
+    height: 40px;
+    border-radius: Brand.r-md;
+    background: !root.enabled ? Theme.ghost
+        : touch.pressed ? Theme.primary-hover.darker(0.08)
+        : touch.has-hover ? Theme.primary-hover : Theme.primary;
+    transform-scale: touch.pressed && root.enabled ? 0.98 : 1.0;
+    animate background, transform-scale { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: root.enabled ? Theme.on-primary : Theme.faint;
+        font-size: Brand.t-body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+    // Link actions (opens a browser) wear the accent tint.
+    in property <bool> link: false;
+    callback clicked();
+    in property <length> btn-min-width: 120px;
+    width: max(root.btn-min-width, label.preferred-width + 32px);
+    height: 40px;
+    border-radius: Brand.r-md;
+    background: touch.pressed ? Theme.ghost-hover.darker(0.12)
+        : touch.has-hover ? Theme.ghost-hover : Theme.ghost.transparentize(0.25);
+    border-color: Theme.border;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.55;
+    transform-scale: touch.pressed && root.enabled ? 0.98 : 1.0;
+    animate background, transform-scale { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: root.link ? Theme.accent-soft : Theme.text-2;
+        font-size: Brand.t-body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// Stop. Solid flat red only while something is actually running;
+// idle it is a quiet red outline so it does not shout all day.
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    out property <bool> hovered: touch.has-hover;
+    in property <length> btn-width: 168px;
+    in property <length> btn-height: 44px;
+    in property <length> label-size: Brand.t-heading;
+    in property <bool> solid: true;
+    callback clicked();
+    width: max(root.btn-width, label.preferred-width + 32px);
+    height: root.btn-height;
+    border-radius: Brand.r-md;
+    background: !root.solid
+        ? (touch.has-hover ? #dc26261f : transparent)
+        : touch.pressed ? Brand.danger-hover.darker(0.12)
+        : touch.has-hover ? Brand.danger-hover : Brand.danger;
+    border-width: 1px;
+    border-color: root.solid ? Brand.danger : #dc262680;
+    transform-scale: touch.pressed ? 0.98 : 1.0;
+    animate background, transform-scale { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: root.solid ? #ffffff : Theme.danger-text;
+        font-size: root.label-size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component StatusLine inherits HorizontalLayout {
+    in property <bool> good;
+    in property <string> text;
+    spacing: 8px;
+    Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.good ? #22c55e : Theme.faint;
+        y: 5px;
+    }
+    Text {
+        text: root.text;
+        color: root.good ? Theme.success : Theme.dim;
+        font-size: Brand.t-small;
+        font-weight: root.good ? 600 : 400;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active;
+    callback clicked();
+    height: 40px;
+    border-radius: Brand.r-sm;
+    // One selected signal: the filled row. No tick, no chip, no border.
+    background: root.active ? Theme.ghost-hover
+        : touch.pressed ? Theme.ghost
+        : touch.has-hover ? Theme.ghost.transparentize(0.4) : transparent;
+    animate background { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Image {
+            source: root.icon;
+            width: 20px;
+            height: 20px;
+            y: 10px;
+            colorize: root.active ? Theme.accent-soft : Theme.dim;
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-2;
+            font-size: Brand.t-body;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// One line to type in, in the look of the buttons beside it.
+component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <InputType> input-type: InputType.text;
+    callback accepted(string);
+    callback edited(string);
+    height: 40px;
+    min-width: 120px;
+    border-radius: Brand.r-md;
+    background: Theme.ghost;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    animate border-color { duration: 120ms; easing: ease-out; }
+    clip: true;
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Cut"; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); root.edited(input.text); } }
+            MenuItem { title: "Select all"; activated => { input.select-all(); } }
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+        Text {
+            x: 14px;
+            width: parent.width - 28px;
+            height: 100%;
+            visible: input.text == "";
+            text: root.placeholder-text;
+            color: Theme.faint;
+            font-size: Brand.t-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // The part with the cursor stays in view in a long line.
+        view := Rectangle {
+            x: 14px;
+            width: parent.width - 28px;
+            height: 100%;
+            clip: true;
+            input := TextInput {
+                property <length> cursor;
+                x: min(0px, max(view.width - self.width, view.width - 8px - self.cursor));
+                width: max(view.width, self.preferred-width + 4px);
+                height: 100%;
+                single-line: true;
+                input-type: root.input-type;
+                color: Theme.text;
+                font-size: Brand.t-body;
+                vertical-alignment: center;
+                selection-background-color: Theme.primary;
+                selection-foreground-color: Theme.on-primary;
+                accessible-role: text-input;
+                accessible-label: root.placeholder-text;
+                cursor-position-changed(at) => { self.cursor = at.x; }
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+component KeyRow inherits VerticalLayout {
+    in property <string> placeholder;
+    in property <bool> saved;
+    in property <bool> primary: false;
+    callback save(string);
+    callback remove();
+    spacing: 8px;
+    field := Field {
+        placeholder-text: root.placeholder;
+        input-type: password;
+        height: 40px;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.primary: PrimaryButton {
+            text: "Save and check";
+            clicked => {
+                root.save(field.text);
+                field.text = "";
+            }
+        }
+        if !root.primary: GhostButton {
+            text: "Save and check";
+            clicked => {
+                root.save(field.text);
+                field.text = "";
+            }
+        }
+        if root.saved: GhostButton {
+            text: "Remove saved key";
+            clicked => { root.remove(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component ProviderCard inherits Card {
+    in property <string> status;
+    in property <bool> connected;
+    StatusLine {
+        good: root.connected;
+        text: root.status;
+    }
+    @children
+}
+
+component ActivityRow inherits HorizontalLayout {
+    in property <ActivityItem> item;
+    spacing: 12px;
+    Image {
+        source: item.state == "failed" ? @image-url("icons/x.svg")
+            : item.state == "running" ? @image-url("icons/clock.svg")
+            : @image-url("icons/check.svg");
+        width: 18px;
+        height: 18px;
+        y: 2px;
+        colorize: item.state == "failed" ? Theme.danger-text
+            : item.state == "running" ? Theme.warning : Theme.success;
+    }
+    VerticalLayout {
+        spacing: 4px;
+        horizontal-stretch: 1;
+        Text {
+            text: item.title;
+            color: Theme.text-2;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: item.detail;
+            color: Theme.dim;
+            font-size: Brand.t-caption;
+            wrap: word-wrap;
+        }
+    }
+    Text {
+        text: item.time;
+        color: Theme.faint;
+        font-size: Brand.t-caption;
+    }
+}
+
+component ToggleRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> desc;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    spacing: 16px;
+    VerticalLayout {
+        spacing: 4px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.title;
+            color: Theme.text-2;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.desc;
+            color: Theme.dim;
+            font-size: Brand.t-caption;
+            wrap: word-wrap;
+        }
+    }
+    // Custom toggle: std Switch ignores the theme accent
+    // (Palette.accent-background is read-only), so Teal/Blue
+    // themes would keep cyan toggles.
+    Rectangle {
+        width: 44px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.checked ? Theme.accent : Theme.ghost-hover;
+        border-color: root.checked ? Theme.accent : Theme.border;
+        border-width: 1px;
+        animate background { duration: 150ms; easing: ease-out; }
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            y: 2px;
+            x: root.checked ? 23px : 2px;
+            background: #ffffff;
+            animate x { duration: 150ms; easing: ease-out; }
+        }
+        toggle-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
+        }
+    }
+}
+
+// Choice chip: selected looks like the primary button, never a
+// gradient. Optional swatch previews a
+// theme colour inside the chip itself.
+component ChoiceChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <color> swatch: transparent;
+    callback clicked();
+    in property <length> btn-min-width: 116px;
+    width: max(root.btn-min-width, label.preferred-width + 48px);
+    height: 40px;
+    border-radius: Brand.r-sm;
+    background: root.selected
+        ? (chip-touch.has-hover ? Theme.primary-hover : Theme.primary)
+        : chip-touch.pressed ? Theme.ghost-hover.darker(0.12)
+        : chip-touch.has-hover ? Theme.ghost-hover : Theme.ghost.transparentize(0.25);
+    border-color: root.selected ? Theme.accent : Theme.border;
+    border-width: root.selected ? 2px : 1px;
+    transform-scale: chip-touch.pressed ? 0.98 : 1.0;
+    animate background, transform-scale { duration: 150ms; easing: ease-out; }
+    chip-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: center;
+        if root.swatch != transparent: Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            y: 12px;
+            background: root.swatch;
+            border-width: 1px;
+            border-color: Theme.border;
+        }
+        label := Text {
+            text: root.text;
+            color: root.selected ? Theme.on-primary : Theme.text-2;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// One choice in a short list (autonomy level). Selected wears the
+// accent border + filled dot; the words carry the meaning.
+component OptionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> selected;
+    callback clicked();
+    border-radius: Brand.r-md;
+    background: root.selected ? Theme.ghost : transparent;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    animate background, border-color { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            border-width: 2px;
+            border-color: root.selected ? Theme.accent : Theme.faint;
+            if root.selected: Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                x: 3px;
+                y: 3px;
+                background: Theme.accent;
+            }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text-2;
+                font-size: Brand.t-body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.desc;
+                color: Theme.dim;
+                font-size: Brand.t-caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component VoiceTile inherits Rectangle {
+    in property <string> name;
+    in property <string> sound;
+    in property <bool> selected;
+    callback clicked();
+    horizontal-stretch: 1;
+    min-width: 96px;
+    height: 60px;
+    border-radius: Brand.r-md;
+    background: root.selected ? Theme.ghost : touch.has-hover ? Theme.ghost-hover : transparent;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    animate background, border-color { duration: 150ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: "Voice " + root.name + ", " + root.sound;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.name;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.sound;
+            color: Theme.dim;
+            font-size: 13px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component PageTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> desc;
+    spacing: 4px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Brand.t-title;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if root.desc != "": Text {
+        text: root.desc;
+        color: Theme.dim;
+        font-size: Brand.t-body;
+        wrap: word-wrap;
+    }
+}
+
+// Empty state: one specific line and the next step as a button.
+// No centred mascot, no halo (the sidebar already carries it).
+component EmptyState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> desc;
+    in property <string> action-text: "";
+    callback action();
+    spacing: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    Text {
+        text: root.title;
+        color: Theme.text-2;
+        font-size: Brand.t-body;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.desc;
+        color: Theme.dim;
+        font-size: Brand.t-small;
+        wrap: word-wrap;
+    }
+    if root.action-text != "": HorizontalLayout {
+        GhostButton {
+            text: root.action-text;
+            clicked => { root.action(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+// Wizard preview tile: shows the actual look being chosen.
+component ThemeTile inherits Rectangle {
+    in property <string> label;
+    in property <color> bg;
+    in property <color> rail;
+    in property <color> card;
+    in property <color> accent;
+    // Primary button colour in that theme: white, ink on Light.
+    in property <color> primary: #ffffff;
+    in property <color> label-color: #e2e8f0;
+    in property <bool> selected;
+    callback clicked();
+    height: 132px;
+    border-radius: Brand.r-md;
+    background: root.bg;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    clip: true;
+    animate border-color { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    // Honest preview: primary stays white/ink in every theme;
+    // the accent shows where it really lives — selected nav row,
+    // toggles and progress segments.
+    HorizontalLayout {
+        Rectangle {
+            width: 34px;
+            background: root.rail;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 8px;
+                Rectangle {
+                    height: 12px;
+                    border-radius: 4px;
+                    background: root.card;
+                    Rectangle {
+                        x: 0px;
+                        y: 2px;
+                        width: 3px;
+                        height: 8px;
+                        border-radius: 2px;
+                        background: root.accent;
+                    }
+                }
+                Rectangle { height: 6px; border-radius: 3px; background: root.card; }
+                Rectangle { height: 6px; border-radius: 3px; background: root.card; }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 12px;
+            spacing: 8px;
+            Rectangle { height: 10px; width: 70px; border-radius: 5px; background: root.card; }
+            Rectangle {
+                width: 92px;
+                height: 34px;
+                border-radius: 8px;
+                background: root.card;
+                // Primary button: flat white (ink on Light), never accent.
+                Rectangle {
+                    width: 36px;
+                    height: 14px;
+                    x: 8px;
+                    y: 10px;
+                    border-radius: 7px;
+                    background: root.primary;
+                }
+                // Toggle on: this is where the accent colour shows.
+                Rectangle {
+                    width: 26px;
+                    height: 14px;
+                    x: 52px;
+                    y: 10px;
+                    border-radius: 7px;
+                    background: root.accent;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        x: 14px;
+                        y: 2px;
+                        border-radius: 5px;
+                        background: #ffffff;
+                    }
+                }
+            }
+            // Wizard progress segments, accent-filled.
+            HorizontalLayout {
+                spacing: 4px;
+                Rectangle { height: 5px; border-radius: 3px; horizontal-stretch: 1; background: root.accent; }
+                Rectangle { height: 5px; border-radius: 3px; horizontal-stretch: 1; background: root.accent; }
+                Rectangle { height: 5px; border-radius: 3px; horizontal-stretch: 1; background: root.card; }
+            }
+            Rectangle { vertical-stretch: 1; }
+            Text {
+                text: root.label;
+                color: root.label-color;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+// Wizard preview: where the floating bar sits, drawn small.
+component FloatTile inherits Rectangle {
+    in property <string> label;
+    in property <string> style;
+    in property <bool> selected;
+    callback clicked();
+    height: 132px;
+    border-radius: Brand.r-md;
+    background: Theme.ghost.transparentize(0.3);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    clip: true;
+    animate border-color { duration: 150ms; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    // mini desktop lines
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Rectangle { height: 6px; width: 60px; border-radius: 3px; background: Theme.ghost-hover; }
+        Rectangle { height: 6px; width: 90px; border-radius: 3px; background: Theme.ghost-hover; }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: root.label;
+            color: Theme.text-2;
+            font-size: 13px;
+            font-weight: 600;
+        }
+    }
+    if root.style != "Off": Rectangle {
+        // The real thing drawn small: black shape, mascot inside.
+        width: 80px;
+        height: 44px;
+        // The notch hangs from the top edge: square top corners.
+        border-top-left-radius: root.style == "Notch pill" ? 0px : 14px;
+        border-top-right-radius: root.style == "Notch pill" ? 0px : 14px;
+        border-bottom-left-radius: 14px;
+        border-bottom-right-radius: 14px;
+        background: black;
+        x: root.style == "Follow cursor" ? parent.width - 96px
+            : (parent.width - self.width) / 2;
+        y: root.style == "Notch pill" ? 0px
+            : root.style == "Top bar" ? 8px
+            : root.style == "Follow cursor" ? 44px : parent.height - 84px;
+        Image {
+            source: MascotArt.small;
+            width: MascotArt.small-width;
+            height: MascotArt.small-height;
+        }
+    }
+    if root.style == "Off": Text {
+        text: "No bar";
+        color: Theme.faint;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 0px;
+        width: parent.width;
+        y: 52px;
+        height: 20px;
+    }
+}
+
+// ---------- main window ----------
+
+export component AppWindow inherits Window {
+    title: "SayDesk";
+    icon: @image-url("../../../assets/logo.png");
+    min-width: 880px;
+    min-height: 580px;
+    preferred-width: 1020px;
+    preferred-height: 720px;
+    background: Theme.bg;
+    init => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    property <bool> dark-watch: Theme.dark;
+    changed dark-watch => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    in-out property <int> page: 0;
+    // status
+    in property <bool> running: true;
+    in property <bool> phone-connected: false;
+    in property <string> phone-line: "No phone connected yet";
+    in property <string> last-connected: "";
+    in property <string> current-task: "";
+    in property <string> active-provider: "Built-in commands";
+    in property <string> brain-line: "AI: none connected yet";
+    in property <string> brain-note: "";
+    in property <bool> loop-active: false;
+    in property <string> loop-goal: "";
+    in property <string> loop-step: "";
+    in property <string> clarify-question: "";
+    in-out property <string> hotkey-text: "Ctrl+Shift+Space";
+    in property <string> hotkey-status: "";
+    in-out property <bool> set-speak-replies: false;
+    in-out property <string> live-voice: "Kore";
+    in property <[VoiceItem]> voices: [
+        { name: "Kore", sound: "Firm" }, { name: "Aoede", sound: "Breezy" },
+        { name: "Leda", sound: "Youthful" }, { name: "Zephyr", sound: "Bright" },
+        { name: "Puck", sound: "Upbeat" }, { name: "Charon", sound: "Informative" },
+        { name: "Fenrir", sound: "Excitable" }, { name: "Orus", sound: "Firm" },
+    ];
+    in-out property <bool> set-live-sees-screen: false;
+    in-out property <string> notice: "";
+    // Gemini-key prompt: only on Live voice / Connect AI, only
+    // while no key is saved, and dismissible for the session.
+    in-out property <bool> gemini-banner-dismissed: false;
+    // pairing
+    in property <image> qr-image;
+    in property <string> pairing-code: "";
+    in property <string> pc-address: "";
+    in-out property <string> relay-url: "";
+    in-out property <bool> relay-on: false;
+    in property <string> relay-status: "";
+    in property <bool> relay-connected: false;
+    // Why the relay is down, in plain words (empty = no problem).
+    in property <string> relay-problem: "";
+    // providers
+    in property <string> chatgpt-status: "Not connected";
+    in property <bool> chatgpt-connected: false;
+    in property <string> claude-code-status: "Not checked yet";
+    in property <bool> claude-code-found: false;
+    in property <string> gemini-status: "No key saved";
+    in property <bool> gemini-connected: false;
+    in property <bool> gemini-saved: false;
+    in property <string> claude-key-status: "No key saved";
+    in property <bool> claude-key-connected: false;
+    in property <bool> claude-key-saved: false;
+    in property <string> openai-status: "No key saved";
+    in property <bool> openai-connected: false;
+    in property <bool> openai-saved: false;
+    in property <string> agy-status: "Not checked yet";
+    in property <bool> agy-found: false;
+    in property <string> ollama-status: "Not checked yet";
+    in property <bool> ollama-found: false;
+    in property <string> ollama-note: "";
+    // custom OpenAI-compatible provider
+    in-out property <string> custom-base-url: "";
+    in-out property <string> custom-model: "";
+    in property <string> custom-detected: "";
+    in property <string> custom-status: "Not connected";
+    in property <bool> custom-connected: false;
+    in property <bool> custom-saved: false;
+    in property <[string]> custom-models;
+    in property <string> secret-store-line: "";
+    // live voice
+    in property <string> live-state: "Stopped";
+    in property <bool> live-on: false;
+    in property <string> live-status: "Press Start listening when you want to talk. Nothing is heard before that.";
+    in property <float> live-level: 0;
+    in property <string> live-time-left: "";
+    in property <[TranscriptItem]> transcript;
+    // confirmation (housekeeping and other ask-first commands)
+    in property <string> confirm-prompt: "";
+    // lists
+    in property <[ActivityItem]> activity;
+    in property <[ActivityItem]> history;
+    in property <[PermissionItem]> permissions;
+    in property <[ChecklistItem]> checklist;
+    // settings
+    in-out property <bool> set-start-windows: false;
+    in-out property <bool> set-hide-private: true;
+    in-out property <bool> set-close-tray: true;
+    in-out property <bool> set-private-mode: false;
+    in-out property <string> autonomy-level: "ask-risky-only";
+    in-out property <string> custom-instructions: "";
+    in-out property <string> exclude-capture-apps: "";
+    in-out property <string> mouse-speed: "fast";
+    in-out property <string> monitor-value: "all";
+    in property <[MonitorItem]> monitors;
+    in-out property <bool> set-voice-reply: false;
+    in-out property <bool> set-pause-input: true;
+    in-out property <bool> set-annotate-only: false;
+    in-out property <bool> set-dry-run: false;
+    in-out property <bool> set-cloud-consent: false;
+    in property <string> usage-line: "";
+    in property <[TimerItem]> timers;
+    // one-time cloud screen/voice consent banner
+    in property <bool> consent-needed: false;
+    in property <string> practice-status: "";
+
+    callback stop-task();
+    callback start-stop();
+    callback copy-code();
+    callback new-code();
+    callback save-relay(string);
+    callback chatgpt-sign-in();
+    callback chatgpt-sign-out();
+    callback claude-code-check();
+    callback claude-code-open();
+    callback gemini-get-key();
+    callback gemini-save(string);
+    callback gemini-remove();
+    callback gemini-test();
+    callback chatgpt-test();
+    callback claude-key-test();
+    callback openai-test();
+    callback claude-key-save(string);
+    callback claude-key-remove();
+    callback claude-key-get();
+    callback openai-save(string);
+    callback openai-remove();
+    callback openai-get();
+    callback agy-check();
+    callback ollama-check();
+    callback ollama-open();
+    callback live-start();
+    callback live-stop();
+    callback confirm-yes();
+    callback clarify-answer(string);
+    callback desk-command(string);
+    callback desk-mic();
+    callback hotkey-save(string);
+    callback confirm-no();
+    callback permission-toggled(string, bool);
+    callback checklist-open(string);
+    callback setting-toggled(string, bool);
+    callback setting-text(string, string);
+    callback custom-instructions-save(string);
+    callback pause-resume();
+    callback consent-allow();
+    callback consent-decline();
+    callback practice(string);
+    callback custom-list-models(string, string);
+    callback custom-save(string, string, string);
+    callback custom-vision(string, string, string);
+    callback custom-remove();
+    callback custom-detect(string, string);
+    callback ollama-download();
+    callback cancel-timers();
+    // onboarding wizard
+    in-out property <bool> wizard-open: false;
+    in-out property <int> wizard-step: 0;
+    in-out property <string> theme-name: "Dark";
+    in-out property <string> float-style: "Notch pill";
+    callback wizard-theme(string);
+    callback wizard-float-style(string);
+    // Navigation goes through Rust (wizard.rs). There is no
+    // "open a page instead" callback on purpose: connecting AI,
+    // testing the mic and showing the pair QR happen inside
+    // their steps, and only wizard-finish (last step) exits.
+    callback wizard-next();
+    callback wizard-back();
+    callback wizard-skip();
+    callback wizard-finish();
+
+    HorizontalLayout {
+        // ----- left rail -----
+        Rectangle {
+            width: 224px;
+            background: Theme.rail;
+            Rectangle {
+                width: 1px;
+                x: parent.width - 1px;
+                background: Theme.border;
+            }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    padding-bottom: 16px;
+                    Image {
+                        source: MascotArt.small;
+                        width: MascotArt.small-width;
+                        height: MascotArt.small-height;
+                        y: (parent.height - self.height - 16px) / 2;
+                    }
+                    VerticalLayout {
+                        spacing: 0px;
+                        alignment: center;
+                        Text {
+                            text: "SayDesk";
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "Say it. Desk does it.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                        }
+                    }
+                }
+                NavButton { label: "Home"; icon: @image-url("icons/home.svg"); active: root.page == 0; clicked => { root.page = 0; } }
+                NavButton { label: "Pair phone"; icon: @image-url("icons/pair.svg"); active: root.page == 1; clicked => { root.page = 1; } }
+                NavButton { label: "Connect AI"; icon: @image-url("icons/sparkles.svg"); active: root.page == 2; clicked => { root.page = 2; } }
+                NavButton { label: "Live voice"; icon: @image-url("icons/mic.svg"); active: root.page == 3; clicked => { root.page = 3; } }
+                NavButton { label: "Permissions"; icon: @image-url("icons/shield.svg"); active: root.page == 4; clicked => { root.page = 4; } }
+                NavButton { label: "History"; icon: @image-url("icons/history.svg"); active: root.page == 5; clicked => { root.page = 5; } }
+                NavButton { label: "Away from home"; icon: @image-url("icons/moon.svg"); active: root.page == 6; clicked => { root.page = 6; } }
+                NavButton { label: "Settings"; icon: @image-url("icons/settings.svg"); active: root.page == 7; clicked => { root.page = 7; } }
+                Rectangle { vertical-stretch: 1; }
+                // Status lives here, once. Pages do not repeat it.
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    StatusLine {
+                        good: root.phone-connected;
+                        text: root.phone-line;
+                    }
+                    StatusLine {
+                        good: root.running;
+                        text: root.running ? "Running" : "Stopped";
+                    }
+                }
+            }
+        }
+
+        // ----- content -----
+        content := Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            background: Theme.bg;
+        VerticalLayout {
+            width: content.width;
+            height: content.height;
+            if root.notice != "": Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    y: parent.height - 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: root.notice;
+                        color: Theme.text;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    GhostButton {
+                        text: "Dismiss";
+                        clicked => { root.notice = ""; }
+                    }
+                }
+            }
+            // One-time consent before screen/voice first goes to a
+            // cloud AI. Asked once, stored, changeable in Settings.
+            if root.consent-needed: Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    y: parent.height - 1px;
+                    background: Theme.warning;
+                }
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Before the AI looks at your screen";
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "SayDesk will send screenshots to your cloud AI so it can help. Live voice sends your voice, and a picture of your screen up to once a second while it is on. Private screens stay hidden. You will only be asked once.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    PrimaryButton {
+                        text: "Allow";
+                        clicked => { root.consent-allow(); }
+                    }
+                    GhostButton {
+                        text: "Not now";
+                        clicked => { root.consent-decline(); }
+                    }
+                }
+            }
+            // Gemini-key prompt: only where it can be acted on
+            // (Connect AI / Live voice), only with no key saved.
+            if !root.gemini-saved && !root.gemini-banner-dismissed
+                && (root.page == 2 || root.page == 3): Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    y: parent.height - 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: "Live voice needs a free Gemini key.";
+                        color: Theme.text;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.page != 2: GhostButton {
+                        text: "Open Connect AI";
+                        clicked => { root.page = 2; }
+                    }
+                    GhostButton {
+                        text: "Dismiss";
+                        clicked => { root.gemini-banner-dismissed = true; }
+                    }
+                }
+            }
+
+            // HOME
+            if root.page == 0: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Home";
+                        desc: "Control this PC from your phone, or right here.";
+                    }
+                    Card {
+                        title: "At this PC";
+                        desc: "Type a command, or press Talk. Try: open Chrome.";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            desk-field := Field {
+                                placeholder-text: "Type a command, then press Enter";
+                                height: 40px;
+                                horizontal-stretch: 1;
+                                accepted => {
+                                    root.desk-command(self.text);
+                                    self.text = "";
+                                }
+                            }
+                            PrimaryButton {
+                                text: "Run";
+                                clicked => {
+                                    root.desk-command(desk-field.text);
+                                    desk-field.text = "";
+                                }
+                            }
+                            GhostButton {
+                                text: root.live-on ? "Stop listening" : "Talk";
+                                clicked => { root.desk-mic(); }
+                            }
+                        }
+                        if root.set-private-mode || root.set-dry-run || root.set-annotate-only: Text {
+                            text: (root.set-private-mode ? "Private mode is on: cloud AI is blocked, built-in commands still work.  " : "")
+                                + (root.set-dry-run ? "Dry run is on: plans are shown, nothing is done.  " : "")
+                                + (root.set-annotate-only ? "Show-me mode is on: targets are marked, not clicked." : "");
+                            color: Theme.warning;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        if root.live-on: Text {
+                            text: "Listening. Press Stop listening to end.";
+                            color: Brand.teal;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        if root.loop-active: VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: (BrainUi.paused ? "Paused: " : "Working on: ") + root.loop-goal;
+                                color: Theme.warning;
+                                font-size: 14px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.loop-step;
+                                color: Theme.text-2;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                GhostButton {
+                                    text: BrainUi.paused ? "Resume" : "Pause";
+                                    clicked => { root.pause-resume(); }
+                                }
+                                Text {
+                                    text: "Type a new command above to change the job. Press Esc twice to stop.";
+                                    color: Theme.faint;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                    // One status card; the rail carries phone + running.
+                    Card {
+                        title: root.running ? "This PC is ready" : "This PC is stopped";
+                        desc: root.brain-line + (root.brain-note != "" ? ". " + root.brain-note : "");
+                        if root.current-task != "": Text {
+                            text: "Working now: " + root.current-task;
+                            color: Theme.warning;
+                            font-size: 14px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            DangerButton {
+                                text: "Stop task";
+                                solid: root.loop-active || root.live-on || root.current-task != "";
+                                clicked => { root.stop-task(); }
+                            }
+                            GhostButton {
+                                text: root.running ? "Stop the app" : "Start the app";
+                                clicked => { root.start-stop(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    Card {
+                        title: "Recent activity";
+                        desc: "";
+                        if root.activity.length == 0: EmptyState {
+                            title: "No commands yet";
+                            desc: "Pair your phone, then say \"open Chrome\".";
+                            action-text: "Pair phone";
+                            action => { root.page = 1; }
+                        }
+                        for item in root.activity: ActivityRow { item: item; }
+                    }
+                }
+            }
+
+            // PAIR PHONE
+            if root.page == 1: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Pair phone";
+                        desc: "Scan this code with the phone app.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        HorizontalLayout {
+                            spacing: 24px;
+                            VerticalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                Rectangle {
+                                    width: 248px;
+                                    height: 248px;
+                                    background: #ffffff;
+                                    border-radius: Brand.r-md;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    Image {
+                                        source: root.qr-image;
+                                        width: 232px;
+                                        height: 232px;
+                                        x: 8px;
+                                        y: 8px;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                                Text {
+                                    text: "Scan with the phone app";
+                                    color: Theme.dim;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 12px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Scan, then just talk.";
+                                    color: Theme.text;
+                                    font-size: 20px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "No scan? Type this code in the phone app instead.";
+                                    color: Theme.dim;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: root.pairing-code;
+                                    color: Theme.text;
+                                    font-size: 22px;
+                                    font-weight: 600;
+                                    wrap: char-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: "Copy code";
+                                        clicked => { root.copy-code(); }
+                                    }
+                                    GhostButton {
+                                        text: "New code";
+                                        clicked => { root.new-code(); }
+                                    }
+                                }
+                                Text {
+                                    text: "A new code disconnects the old phone. Scan again after.";
+                                    color: Theme.faint;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "PC address: " + root.pc-address;
+                                    color: Theme.faint;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        ToggleRow {
+                            title: "Use away from home";
+                            desc: "Reach this PC on mobile data too. Goes through the SayDesk relay, encrypted.";
+                            checked <=> root.relay-on;
+                            toggled(on) => { root.save-relay(on ? root.relay-url : ""); }
+                        }
+                        if root.relay-on: HorizontalLayout {
+                            spacing: 8px;
+                            Field {
+                                placeholder-text: "Relay address, for example https://your-relay.workers.dev";
+                                text <=> root.relay-url;
+                                height: 40px;
+                                horizontal-stretch: 1;
+                            }
+                            GhostButton {
+                                text: "Save address";
+                                clicked => { root.save-relay(root.relay-url); }
+                            }
+                        }
+                        StatusLine {
+                            good: root.relay-connected;
+                            text: root.relay-connected ? "Relay connected."
+                                : root.relay-problem != "" ? "Relay not connected. " + root.relay-problem
+                                : root.relay-on ? "Connecting to the relay…"
+                                : "Off. Phone and PC must share the same Wi-Fi.";
+                        }
+                        if root.relay-status != "": Text {
+                            text: root.relay-status;
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // CONNECT AI
+            if root.page == 2: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Connect AI";
+                        desc: "Built-in commands work without AI. Connect one for new commands.";
+                    }
+                    Text {
+                        text: root.brain-line + (root.brain-note != "" ? ". " + root.brain-note : "");
+                        color: Theme.dim;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+
+                    ProviderCard {
+                        title: "Gemini: free key, live voice";
+                        desc: "Best first choice. Paste a free key from Google AI Studio. Live voice then works; your voice goes to Google while it is on.";
+                        status: root.gemini-status;
+                        connected: root.gemini-connected;
+                        KeyRow {
+                            placeholder: "Paste your Gemini key";
+                            saved: root.gemini-saved;
+                            primary: true;
+                            save(k) => { root.gemini-save(k); }
+                            remove => { root.gemini-remove(); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Get free key";
+                                link: true;
+                                clicked => { root.gemini-get-key(); }
+                            }
+                            GhostButton {
+                                text: "Test connection";
+                                clicked => { root.gemini-test(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "ChatGPT: use your plan";
+                        desc: "Sign in in your browser. New commands use your ChatGPT plan.";
+                        status: root.chatgpt-status;
+                        connected: root.chatgpt-connected;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
+                                clicked => { root.chatgpt-sign-in(); }
+                            }
+                            if root.chatgpt-connected: GhostButton {
+                                text: "Test connection";
+                                clicked => { root.chatgpt-test(); }
+                            }
+                            if root.chatgpt-connected: GhostButton {
+                                text: "Sign out";
+                                clicked => { root.chatgpt-sign-out(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "Claude Code: use your Claude plan";
+                        desc: "Install Claude Code on this PC and sign in there. This app asks it for help.";
+                        status: root.claude-code-status;
+                        connected: root.claude-code-found;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Check Claude Code";
+                                clicked => { root.claude-code-check(); }
+                            }
+                            GhostButton {
+                                text: "How to install";
+                                clicked => { root.claude-code-open(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "Claude API key";
+                        desc: "Pay-per-use key from the Claude Console. This is separate from a Claude plan.";
+                        status: root.claude-key-status;
+                        connected: root.claude-key-connected;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Get a key";
+                                clicked => { root.claude-key-get(); }
+                            }
+                            GhostButton {
+                                text: "Test connection";
+                                clicked => { root.claude-key-test(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        KeyRow {
+                            placeholder: "Paste your Claude API key";
+                            saved: root.claude-key-saved;
+                            save(k) => { root.claude-key-save(k); }
+                            remove => { root.claude-key-remove(); }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "OpenAI API key";
+                        desc: "Pay-per-use key from OpenAI. This is separate from a ChatGPT plan.";
+                        status: root.openai-status;
+                        connected: root.openai-connected;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Get a key";
+                                clicked => { root.openai-get(); }
+                            }
+                            GhostButton {
+                                text: "Test connection";
+                                clicked => { root.openai-test(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        KeyRow {
+                            placeholder: "Paste your OpenAI API key";
+                            saved: root.openai-saved;
+                            save(k) => { root.openai-save(k); }
+                            remove => { root.openai-remove(); }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "Other AI service (custom)";
+                        desc: "OpenRouter, DeepSeek, Groq, Vercel AI Gateway, or your own server. Paste the service address and key; SayDesk works out which service it is. A server on this PC (localhost) needs no key and stays private.";
+                        status: root.custom-status;
+                        connected: root.custom-connected;
+                        VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Service address (base URL)";
+                                color: Theme.text-2;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            custom-base := Field {
+                                placeholder-text: "For example https://openrouter.ai/api/v1";
+                                text <=> root.custom-base-url;
+                                height: 40px;
+                                edited(t) => { root.custom-detect(t, custom-key.text); }
+                            }
+                            Text {
+                                text: "API key";
+                                color: Theme.text-2;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            custom-key := Field {
+                                placeholder-text: root.custom-saved
+                                    ? "Key saved on this PC. Paste a new one to change it."
+                                    : "Paste your API key";
+                                input-type: password;
+                                height: 40px;
+                                edited(t) => { root.custom-detect(root.custom-base-url, t); }
+                            }
+                            if root.custom-detected != "": Text {
+                                text: root.custom-detected;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Model";
+                                color: Theme.text-2;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Field {
+                                    placeholder-text: "Model name, or press List models";
+                                    text <=> root.custom-model;
+                                    height: 40px;
+                                    horizontal-stretch: 1;
+                                }
+                                GhostButton {
+                                    text: "List models";
+                                    clicked => {
+                                        root.custom-list-models(root.custom-base-url, custom-key.text);
+                                    }
+                                }
+                            }
+                            if root.custom-models.length > 0: ScrollView {
+                                height: min(168px, root.custom-models.length * 44px);
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    for model in root.custom-models: GhostButton {
+                                        text: model;
+                                        clicked => { root.custom-model = model; }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PrimaryButton {
+                                    text: "Test and save";
+                                    clicked => {
+                                        root.custom-save(root.custom-base-url, custom-key.text, root.custom-model);
+                                        custom-key.text = "";
+                                    }
+                                }
+                                GhostButton {
+                                    text: "Check vision";
+                                    clicked => {
+                                        root.custom-vision(root.custom-base-url, custom-key.text, root.custom-model);
+                                    }
+                                }
+                                if root.custom-saved: GhostButton {
+                                    text: "Remove";
+                                    clicked => { root.custom-remove(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text {
+                                text: "Check vision sends one tiny test picture to see if the model can look at screenshots. Text-only models still plan commands; they just cannot see the screen.";
+                                color: Theme.faint;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "Antigravity CLI (optional)";
+                        desc: "If agy is already on this PC, this app can ask it for help.";
+                        status: root.agy-status;
+                        connected: root.agy-found;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Check for agy";
+                                clicked => { root.agy-check(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    ProviderCard {
+                        title: "Local model (Ollama)";
+                        desc: "Runs on this PC, no key, nothing leaves the PC. This is the brain private mode can use.";
+                        status: root.ollama-status;
+                        connected: root.ollama-found;
+                        if root.ollama-note != "": Text {
+                            text: root.ollama-note;
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PrimaryButton {
+                                text: "Download recommended model";
+                                clicked => { root.ollama-download(); }
+                            }
+                            GhostButton {
+                                text: "Check Ollama";
+                                clicked => { root.ollama-check(); }
+                            }
+                            GhostButton {
+                                text: "Get Ollama";
+                                link: true;
+                                clicked => { root.ollama-open(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    Text {
+                        text: root.secret-store-line + " Keys never go to your phone or to a relay.";
+                        color: Theme.faint;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // LIVE VOICE
+            if root.page == 3: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Live voice";
+                        desc: "Talk to your PC. Needs a free Gemini key.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Rectangle {
+                                width: 132px;
+                                height: root.live-on ? 60px : 28px;
+                                Rectangle {
+                                    x: 0px;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: root.live-on ? Brand.teal : Theme.faint;
+                                }
+                                Text {
+                                    x: 16px;
+                                    width: parent.width - 16px;
+                                    text: root.live-state;
+                                    color: Theme.text;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            // Waveform: real mic level, only while on.
+                            if root.live-on: HorizontalLayout {
+                                spacing: 4px;
+                                alignment: center;
+                                for f[i] in [0.35, 0.6, 0.9, 0.55, 1.0, 0.7, 0.45, 0.85, 0.5, 0.75, 0.4, 0.95, 0.6, 0.35, 0.8, 0.5]: Rectangle {
+                                    width: 6px;
+                                    height: (6 + root.live-level * 46 * f) * 1px;
+                                    border-radius: 3px;
+                                    background: Brand.teal;
+                                    animate height { duration: 120ms; easing: ease-out; }
+                                    y: (60px - self.height) / 2;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.live-time-left != "": Text {
+                                text: root.live-time-left;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.live-status;
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            if !root.live-on: PrimaryButton {
+                                text: "Start listening";
+                                clicked => { root.live-start(); }
+                            }
+                            if root.live-on: DangerButton {
+                                text: "Stop listening";
+                                btn-width: 188px;
+                                clicked => { root.live-stop(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "While on, your voice" + (root.set-live-sees-screen ? " and pictures of your screen go" : " goes") + " to Google. Private screens are left out. Risky actions ask you first.";
+                            color: Theme.faint;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Card {
+                        title: "What was said";
+                        desc: "";
+                        if root.transcript.length == 0: EmptyState {
+                            title: "No words yet";
+                            desc: "Press Start listening and say something.";
+                        }
+                        for line in root.transcript: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: line.who;
+                                color: line.who == "You" ? Theme.text : Theme.dim;
+                                font-size: 13px;
+                                font-weight: 600;
+                                width: 64px;
+                            }
+                            Text {
+                                text: line.text;
+                                color: Theme.text-2;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PERMISSIONS
+            if root.page == 4: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Permissions";
+                        desc: "Off means off everywhere: phone, voice and AI. Ask-first actions need your yes.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        if root.permissions.length == 0: EmptyState {
+                            title: "Loading permissions";
+                            desc: "One moment.";
+                        }
+                        for p[i] in root.permissions: VerticalLayout {
+                            spacing: 12px;
+                            ToggleRow {
+                                title: p.title + (p.asks-first ? "  •  asks first" : "");
+                                desc: p.detail;
+                                checked: p.enabled;
+                                toggled(v) => { root.permission-toggled(p.id, v); }
+                            }
+                            if i < root.permissions.length - 1: Rectangle {
+                                height: 1px;
+                                background: Theme.ghost-hover;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // HISTORY
+            if root.page == 5: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "History";
+                        desc: "What was done on this PC, newest first.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        if root.history.length == 0: EmptyState {
+                            title: "No commands yet";
+                            desc: "Say \"open Chrome\" from your phone or this PC.";
+                            action-text: "Go to Home";
+                            action => { root.page = 0; }
+                        }
+                        for item in root.history: ActivityRow { item: item; }
+                    }
+                }
+            }
+
+            // AWAY FROM HOME CHECKLIST
+            if root.page == 6: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Away from home";
+                        desc: "Set these once. Buttons open Windows Settings; this app changes nothing for you.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        if root.checklist.length == 0: EmptyState {
+                            title: "Loading checklist";
+                            desc: "One moment.";
+                        }
+                        for item[i] in root.checklist: VerticalLayout {
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Image {
+                                    source: item.done ? @image-url("icons/check.svg") : @image-url("icons/clock.svg");
+                                    width: 18px;
+                                    height: 18px;
+                                    y: 2px;
+                                    colorize: item.done ? Theme.success : Theme.faint;
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: item.title;
+                                        color: Theme.text-2;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: item.detail;
+                                        color: Theme.dim;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                GhostButton {
+                                    text: item.id == "relay" ? "Open Pair phone" : "Open Windows Settings";
+                                    clicked => { root.checklist-open(item.id); }
+                                }
+                            }
+                            if i < root.checklist.length - 1: Rectangle {
+                                height: 1px;
+                                background: Theme.ghost-hover;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Leave the PC on when you go out. If it sleeps or shuts down, your phone cannot reach it until someone wakes it at the PC.";
+                        color: Theme.dim;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // SETTINGS
+            if root.page == 7: ScrollView {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+                    PageTitle {
+                        title: "Settings";
+                        desc: "Simple choices. Changes save at once.";
+                    }
+                    Card {
+                        title: "";
+                        desc: "";
+                        ToggleRow {
+                            title: "Start with Windows";
+                            desc: "Open this app when you sign in to Windows.";
+                            checked <=> root.set-start-windows;
+                            toggled(v) => { root.setting-toggled("start_with_windows", v); }
+                        }
+                        ToggleRow {
+                            title: "Hide private screens";
+                            desc: "Hide password and banking screens from your phone and AI.";
+                            checked <=> root.set-hide-private;
+                            toggled(v) => { root.setting-toggled("hide_private_screen", v); }
+                        }
+                        ToggleRow {
+                            title: "Close button hides to tray";
+                            desc: "The app keeps running near the clock. Quit from the tray icon.";
+                            checked <=> root.set-close-tray;
+                            toggled(v) => { root.setting-toggled("close_to_tray", v); }
+                        }
+                    }
+                    Card {
+                        title: "How SayDesk answers";
+                        desc: "Both ways click, scroll, drag and write for you the moment you say it.";
+                        OptionRow {
+                            title: "Talk to me";
+                            desc: "You speak, SayDesk does it and answers out loud. The words are on the screen too.";
+                            selected: root.set-speak-replies;
+                            clicked => {
+                                root.set-speak-replies = true;
+                                root.setting-toggled("speak_replies", true);
+                            }
+                        }
+                        OptionRow {
+                            title: "Write on screen";
+                            desc: "You speak, SayDesk stays quiet: it does it, shows where it clicks, and writes a short answer at the top of the screen.";
+                            selected: !root.set-speak-replies;
+                            clicked => {
+                                root.set-speak-replies = false;
+                                root.setting-toggled("speak_replies", false);
+                            }
+                        }
+                        if root.set-speak-replies: Text {
+                            text: "Voice";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        if root.set-speak-replies: VerticalLayout {
+                            spacing: 8px;
+                            for row in [0, 1]: HorizontalLayout {
+                                spacing: 8px;
+                                for i in 4: VoiceTile {
+                                    property <VoiceItem> voice: root.voices[row * 4 + i];
+                                    name: self.voice.name;
+                                    sound: self.voice.sound;
+                                    selected: root.live-voice == self.voice.name;
+                                    clicked => {
+                                        root.live-voice = self.voice.name;
+                                        root.setting-text("live_voice", self.voice.name);
+                                    }
+                                }
+                            }
+                        }
+                        if root.set-speak-replies: Text {
+                            text: "A new voice is used from the next time you press Talk.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Card {
+                        title: "At this PC";
+                        desc: "Talk or type here at the PC.";
+                        Text {
+                            text: "Talk hotkey";
+                            color: Theme.text-2;
+                            font-size: 16px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Field {
+                                text <=> root.hotkey-text;
+                                placeholder-text: "Ctrl+Shift+Space";
+                                height: 40px;
+                                horizontal-stretch: 1;
+                            }
+                            PrimaryButton {
+                                text: "Save hotkey";
+                                clicked => { root.hotkey-save(root.hotkey-text); }
+                            }
+                        }
+                        Text {
+                            text: "Tap it to start or stop talking, or hold it while you speak.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        if root.hotkey-status != "": Text {
+                            text: root.hotkey-status;
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        ToggleRow {
+                            title: "Live voice sees my screen";
+                            desc: "While you talk, a picture of your screen goes to Google up to once a second, so you can say 'this' and 'here'. Private screens are left out.";
+                            checked <=> root.set-live-sees-screen;
+                            toggled(v) => { root.setting-toggled("live_sees_screen", v); }
+                        }
+                        Text {
+                            text: "Stop quickly: press Esc twice while a task or live voice is running. On Windows this works over other apps too, and Esc still works normally everywhere else. When nothing is running, one Esc closes the open notch panel or hides the bar.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Card {
+                        title: "Privacy and asking";
+                        desc: "What may leave this PC, and when SayDesk asks you first.";
+                        ToggleRow {
+                            title: "Private mode";
+                            desc: "Cloud AI is blocked: nothing is sent out. Built-in commands, saved routines and a local model still work. Live voice is off in private mode.";
+                            checked <=> root.set-private-mode;
+                            toggled(v) => { root.setting-toggled("private_mode", v); }
+                        }
+                        ToggleRow {
+                            title: "Allow screen sharing with cloud AI";
+                            desc: "One-time permission for screenshots (and live voice) to go to your cloud AI. Private screens stay hidden either way.";
+                            checked <=> root.set-cloud-consent;
+                            toggled(v) => { root.setting-toggled("cloud_screen_consent", v); }
+                        }
+                        Text {
+                            text: "Ask me first";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        OptionRow {
+                            title: "Only before risky things";
+                            desc: "Lock, sleep, restart, shut down, emptying bins and similar ask first. Everyday commands just run.";
+                            selected: root.autonomy-level == "ask-risky-only";
+                            clicked => {
+                                root.autonomy-level = "ask-risky-only";
+                                root.setting-text("autonomy_level", "ask-risky-only");
+                            }
+                        }
+                        OptionRow {
+                            title: "Before every action";
+                            desc: "SayDesk asks before anything that changes the PC, every time. Reading things (battery, timers) never asks.";
+                            selected: root.autonomy-level == "ask-every-action";
+                            clicked => {
+                                root.autonomy-level = "ask-every-action";
+                                root.setting-text("autonomy_level", "ask-every-action");
+                            }
+                        }
+                        OptionRow {
+                            title: "Only before destructive things";
+                            desc: "Almost nothing asks. Deleting for good, restart, shut down, lock and sleep still ask.";
+                            selected: root.autonomy-level == "ask-never-except-destructive";
+                            clicked => {
+                                root.autonomy-level = "ask-never-except-destructive";
+                                root.setting-text("autonomy_level", "ask-never-except-destructive");
+                            }
+                        }
+                        Text {
+                            text: "Your standing instructions";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "Rules the AI should always follow, for example: always open email in the browser. Safety rules still win over these.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        TextEdit {
+                            text <=> root.custom-instructions;
+                            height: 96px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PrimaryButton {
+                                text: "Save instructions";
+                                clicked => { root.custom-instructions-save(root.custom-instructions); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "Never capture these apps";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "One app or window title per line, for example Notepad or My Diary. When one of these is in front, screenshots, the live picture and the AI see a blank screen instead. This works even if \"Hide private screens\" is off.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        TextEdit {
+                            text <=> root.exclude-capture-apps;
+                            height: 72px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PrimaryButton {
+                                text: "Save never-capture list";
+                                clicked => { root.setting-text("exclude_capture_apps", root.exclude-capture-apps); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    Card {
+                        title: "How it works on screen";
+                        desc: "Pointer, screens, and how careful the AI is while it works.";
+                        Text {
+                            text: "Mouse speed";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ChoiceChip { text: "Instant"; selected: root.mouse-speed == "instant"; clicked => { root.mouse-speed = "instant"; root.setting-text("mouse_speed", "instant"); } }
+                            ChoiceChip { text: "Fast"; selected: root.mouse-speed == "fast"; clicked => { root.mouse-speed = "fast"; root.setting-text("mouse_speed", "fast"); } }
+                            ChoiceChip { text: "Slow"; selected: root.mouse-speed == "slow"; clicked => { root.mouse-speed = "slow"; root.setting-text("mouse_speed", "slow"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "Screen the AI looks at";
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            for m in root.monitors: ChoiceChip {
+                                text: m.label;
+                                selected: root.monitor-value == m.value;
+                                clicked => {
+                                    root.monitor-value = m.value;
+                                    root.setting-text("monitor", m.value);
+                                }
+                            }
+                        }
+                        ToggleRow {
+                            title: "Pause when I use the mouse or keyboard";
+                            desc: "If you grab the PC mid-task, SayDesk pauses instead of fighting you, then carries on when your hands are off.";
+                            checked <=> root.set-pause-input;
+                            toggled(v) => { root.setting-toggled("pause_on_user_input", v); }
+                        }
+                        ToggleRow {
+                            title: "Show me, do not click";
+                            desc: "Mark where things are with a circle and label instead of clicking them. Good for learning where things are.";
+                            checked <=> root.set-annotate-only;
+                            toggled(v) => { root.setting-toggled("annotate_only", v); }
+                        }
+                        ToggleRow {
+                            title: "Speak task results";
+                            desc: "Say the result out loud on this PC when a task or command finishes.";
+                            checked <=> root.set-voice-reply;
+                            toggled(v) => { root.setting-toggled("voice_reply", v); }
+                        }
+                        ToggleRow {
+                            title: "Dry run (plan only)";
+                            desc: "The AI plans and shows each step, but nothing is done on this PC. Turn it off to do things for real.";
+                            checked <=> root.set-dry-run;
+                            toggled(v) => { root.setting-toggled("dry_run", v); }
+                        }
+                    }
+                    Card {
+                        title: "Try demo (no AI, nothing changes)";
+                        desc: "See a sample plan first, like dry run, without connecting any AI. The plan is only shown; nothing is done on this PC.";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PrimaryButton {
+                                text: "Try demo";
+                                clicked => { root.practice("demo"); }
+                            }
+                            GhostButton {
+                                text: "Check battery and disk";
+                                clicked => { root.practice("system_info"); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.practice-status != "": Text {
+                            text: root.practice-status;
+                            color: Theme.text-2;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Card {
+                        title: "Today";
+                        desc: root.usage-line;
+                        if root.timers.length == 0: Text {
+                            text: "No timer is running. Say \"set a timer for 10 minutes\" to start one.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        for t in root.timers: HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: t.label != "" ? t.label : "Timer";
+                                color: Theme.text-2;
+                                font-size: 14px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: t.remaining;
+                                color: Theme.dim;
+                                font-size: 13px;
+                            }
+                        }
+                        if root.timers.length > 0: HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Cancel all timers";
+                                clicked => { root.cancel-timers(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    Card {
+                        title: "Look and floating window";
+                        desc: "Theme and how the small SayDesk window behaves. The notch sits at the top centre of your screen and opens when you hover, click or talk. Floating bar can be dragged anywhere. Follow cursor stays near your mouse.";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ChoiceChip { text: "Dark"; swatch: #0a0d16; selected: root.theme-name == "Dark"; clicked => { root.wizard-theme("Dark"); } }
+                            ChoiceChip { text: "Light"; swatch: #ffffff; selected: root.theme-name == "Light"; clicked => { root.wizard-theme("Light"); } }
+                            ChoiceChip { text: "Teal"; swatch: #14b8a6; selected: root.theme-name == "Teal"; clicked => { root.wizard-theme("Teal"); } }
+                            ChoiceChip { text: "Blue"; swatch: #3b82f6; selected: root.theme-name == "Blue"; clicked => { root.wizard-theme("Blue"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ChoiceChip { text: "Notch"; selected: root.float-style == "Notch pill"; clicked => { root.wizard-float-style("Notch pill"); } }
+                            ChoiceChip { text: "Follow cursor"; selected: root.float-style == "Follow cursor"; clicked => { root.wizard-float-style("Follow cursor"); } }
+                            ChoiceChip { text: "Floating bar"; selected: root.float-style == "Floating bar"; clicked => { root.wizard-float-style("Floating bar"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ChoiceChip { text: "Top bar"; selected: root.float-style == "Top bar"; clicked => { root.wizard-float-style("Top bar"); } }
+                            ChoiceChip { text: "Off"; selected: root.float-style == "Off"; clicked => { root.wizard-float-style("Off"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                text: "Run setup again";
+                                clicked => { root.wizard-step = 0; root.wizard-open = true; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    Card {
+                        title: "About";
+                        desc: "SayDesk 2.0.";
+                        AboutSlint { }
+                    }
+                }
+            }
+
+            // agent-loop bar: Stop is always visible while the loop runs
+            if root.loop-active: Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: (BrainUi.paused ? "Paused: " : "Working on: ") + root.loop-goal;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.loop-step;
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    GhostButton {
+                        text: BrainUi.paused ? "Resume" : "Pause";
+                        clicked => { root.pause-resume(); }
+                    }
+                    DangerButton {
+                        text: "Stop task";
+                        btn-width: 132px;
+                        clicked => { root.stop-task(); }
+                    }
+                }
+            }
+
+            // clarification question
+            if root.clarify-question != "": Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "One question";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: root.clarify-question;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        clarify-field := Field {
+                            placeholder-text: "Type your answer";
+                            height: 40px;
+                            accepted => {
+                                root.clarify-answer(self.text);
+                                self.text = "";
+                            }
+                        }
+                    }
+                    PrimaryButton {
+                        text: "Send answer";
+                        clicked => {
+                            root.clarify-answer(clarify-field.text);
+                            clarify-field.text = "";
+                        }
+                    }
+                }
+            }
+
+            // confirmation banner (ask-first commands)
+            if root.confirm-prompt != "": Rectangle {
+                background: Theme.ghost;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.warning;
+                }
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Please confirm (or say \"allow\" / \"হ্যাঁ\" while live voice is on)";
+                            color: Theme.warning;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: root.confirm-prompt;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // Safe answer is the prominent one; the
+                    // destructive yes is a red outline.
+                    PrimaryButton {
+                        text: "No";
+                        clicked => { root.confirm-no(); }
+                    }
+                    DangerButton {
+                        text: "Yes, do it";
+                        solid: false;
+                        btn-width: 132px;
+                        btn-height: 40px;
+                        label-size: Brand.t-body;
+                        clicked => { root.confirm-yes(); }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    // ---------- onboarding wizard ----------
+    if root.wizard-open: Rectangle {
+        background: Theme.bg;
+        clip: true;
+        HorizontalLayout {
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                width: min(680px, root.width - 64px);
+                padding-top: 32px;
+                padding-bottom: 32px;
+                spacing: 16px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 0px;
+                        alignment: center;
+                        Text {
+                            text: "Welcome to SayDesk";
+                            color: Theme.text;
+                            font-size: 28px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "Say it. Desk does it.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                // Progress: flat segments, accent fill for done steps.
+                HorizontalLayout {
+                    spacing: 8px;
+                    for i in 7: Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        horizontal-stretch: 1;
+                        background: i <= root.wizard-step ? Theme.accent : Theme.ghost-hover;
+                        animate background { duration: 200ms; easing: ease-out; }
+                    }
+                }
+                Text {
+                    text: "Step " + (root.wizard-step + 1) + " of 7: "
+                        + (root.wizard-step == 0 ? "Welcome"
+                        : root.wizard-step == 1 ? "Connect AI"
+                        : root.wizard-step == 2 ? "Voice and mic test"
+                        : root.wizard-step == 3 ? "Theme"
+                        : root.wizard-step == 4 ? "Floating style"
+                        : root.wizard-step == 5 ? "Pair your phone"
+                        : "Practice");
+                    color: Theme.dim;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                // Step content sits in the middle of the space, not
+                // stranded at the top with empty navy below.
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+                    Rectangle { vertical-stretch: 1; }
+                    if root.wizard-step == 0: VerticalLayout {
+                        spacing: 16px;
+                        HorizontalLayout {
+                            Rectangle { horizontal-stretch: 1; }
+                            Image {
+                                source: MascotArt.large;
+                                width: MascotArt.large-width;
+                                height: MascotArt.large-height;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "Meet your desk buddy";
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Say a command in Bangla or English, here or from your phone. Built-in commands work at once, free. Risky actions ask you first, and Stop ends any task.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // Connect happens here, in the step, with the
+                    // same controls and callbacks as the Connect AI
+                    // page. Nothing navigates away; Next continues
+                    // setup whether or not anything was connected.
+                    if root.wizard-step == 1: Card {
+                        title: "Connect AI (optional)";
+                        desc: "Built-in commands always work free. For new commands, connect one of these now, or press Skip and do it later.";
+                        HorizontalLayout {
+                            spacing: 20px;
+                            VerticalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Gemini: free key, live voice";
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                StatusLine {
+                                    good: root.gemini-connected;
+                                    text: root.gemini-status;
+                                }
+                                KeyRow {
+                                    placeholder: "Paste your Gemini key";
+                                    saved: root.gemini-saved;
+                                    primary: true;
+                                    save(k) => { root.gemini-save(k); }
+                                    remove => { root.gemini-remove(); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: "Get free key";
+                                        link: true;
+                                        clicked => { root.gemini-get-key(); }
+                                    }
+                                    GhostButton {
+                                        text: "Test connection";
+                                        btn-min-width: 108px;
+                                        clicked => { root.gemini-test(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "ChatGPT: use your plan";
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                StatusLine {
+                                    good: root.chatgpt-connected;
+                                    text: root.chatgpt-status;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
+                                        clicked => { root.chatgpt-sign-in(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if root.chatgpt-connected: HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: "Test connection";
+                                        btn-min-width: 108px;
+                                        clicked => { root.chatgpt-test(); }
+                                    }
+                                    GhostButton {
+                                        text: "Sign out";
+                                        btn-min-width: 96px;
+                                        clicked => { root.chatgpt-sign-out(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.ghost-hover;
+                                }
+                                Text {
+                                    text: "Claude Code: use your Claude plan";
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                StatusLine {
+                                    good: root.claude-code-found;
+                                    text: root.claude-code-status;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: "Check Claude Code";
+                                        btn-min-width: 108px;
+                                        clicked => { root.claude-code-check(); }
+                                    }
+                                    GhostButton {
+                                        text: "How to install";
+                                        btn-min-width: 108px;
+                                        clicked => { root.claude-code-open(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "More choices (Claude and OpenAI keys, other services, a local model) are on the Connect AI page after setup.";
+                            color: Theme.faint;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // Mic test in the step: same live-start/live-stop
+                    // and real mic level as the Live voice page.
+                    if root.wizard-step == 2: Card {
+                        title: "Voice and mic test";
+                        desc: "Live voice uses your free Gemini key and this PC microphone. Nothing is heard until you press Start listening.";
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            for f in [0.35, 0.6, 0.9, 0.55, 1.0, 0.7, 0.45, 0.85, 0.5, 0.75, 0.4, 0.95]: Rectangle {
+                                width: 6px;
+                                height: (6 + root.live-level * 46 * f) * 1px;
+                                border-radius: 3px;
+                                background: root.live-on ? Brand.teal : Theme.ghost-hover;
+                                animate height { duration: 120ms; easing: ease-out; }
+                                y: (60px - self.height) / 2;
+                            }
+                        }
+                        StatusLine {
+                            good: root.live-on;
+                            text: root.live-state + ". " + root.live-status;
+                        }
+                        if !root.gemini-saved: Text {
+                            text: "No Gemini key saved yet, so the test cannot start. Go Back to connect one, or Skip and add it later on Connect AI.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        // The one-time cloud consent banner sits
+                        // under the wizard overlay, so the same
+                        // choice is offered here in the step.
+                        if root.consent-needed: VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "SayDesk will send your voice (and screenshots, when the AI looks at your screen) to your cloud AI so it can help. Private screens stay hidden. You will only be asked once.";
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PrimaryButton {
+                                    text: "Allow";
+                                    clicked => { root.consent-allow(); }
+                                }
+                                GhostButton {
+                                    text: "Not now";
+                                    clicked => { root.consent-decline(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if !root.live-on: PrimaryButton {
+                                text: "Start listening";
+                                clicked => { root.live-start(); }
+                            }
+                            if root.live-on: DangerButton {
+                                text: "Stop listening";
+                                btn-width: 188px;
+                                clicked => { root.live-stop(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "While it is on, your voice goes to Google. Risky actions ask you first, and Stop ends any task.";
+                            color: Theme.faint;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.wizard-step == 3: VerticalLayout {
+                        vertical-stretch: 0;
+                        alignment: start;
+                        spacing: 12px;
+                        Text {
+                            text: "Look";
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "Pick a theme. Change it any time in Settings.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            ThemeTile {
+                                horizontal-stretch: 1;
+                                label: "Dark";
+                                bg: #0a0d16; rail: #0e121e; card: #20273a; accent: #8b5cf6; primary: #6d4df2;
+                                selected: root.theme-name == "Dark";
+                                clicked => { root.wizard-theme("Dark"); }
+                            }
+                            ThemeTile {
+                                horizontal-stretch: 1;
+                                label: "Light";
+                                bg: #f8fafc; rail: #eef2f7; card: #d7dee8; accent: #7c3aed; primary: #6d4df2; label-color: #1e293b;
+                                selected: root.theme-name == "Light";
+                                clicked => { root.wizard-theme("Light"); }
+                            }
+                            ThemeTile {
+                                horizontal-stretch: 1;
+                                label: "Teal";
+                                bg: #0a0d16; rail: #0e121e; card: #20273a; accent: #14b8a6; primary: #0f766e;
+                                selected: root.theme-name == "Teal";
+                                clicked => { root.wizard-theme("Teal"); }
+                            }
+                            ThemeTile {
+                                horizontal-stretch: 1;
+                                label: "Blue";
+                                bg: #0a0d16; rail: #0e121e; card: #20273a; accent: #3b82f6; primary: #2563eb;
+                                selected: root.theme-name == "Blue";
+                                clicked => { root.wizard-theme("Blue"); }
+                            }
+                        }
+                    }
+                    if root.wizard-step == 4: VerticalLayout {
+                        vertical-stretch: 0;
+                        alignment: start;
+                        spacing: 12px;
+                        Text {
+                            text: "Floating window";
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "A small window over other apps. The notch sits at the top centre of your screen and opens when you hover, click or talk. Floating bar can be dragged anywhere, and Follow cursor stays near your mouse.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Notch";
+                                style: "Notch pill";
+                                selected: root.float-style == "Notch pill";
+                                clicked => { root.wizard-float-style("Notch pill"); }
+                            }
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Follow cursor";
+                                style: "Follow cursor";
+                                selected: root.float-style == "Follow cursor";
+                                clicked => { root.wizard-float-style("Follow cursor"); }
+                            }
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Floating bar";
+                                style: "Floating bar";
+                                selected: root.float-style == "Floating bar";
+                                clicked => { root.wizard-float-style("Floating bar"); }
+                            }
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Top bar";
+                                style: "Top bar";
+                                selected: root.float-style == "Top bar";
+                                clicked => { root.wizard-float-style("Top bar"); }
+                            }
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Off";
+                                style: "Off";
+                                selected: root.float-style == "Off";
+                                clicked => { root.wizard-float-style("Off"); }
+                            }
+                        }
+                    }
+                    // The real QR and code, in the step (same
+                    // properties and callbacks as Pair phone).
+                    if root.wizard-step == 5: Card {
+                        title: "Pair your phone";
+                        desc: "Install the SayDesk phone app, then scan this QR code. Or Skip and pair later.";
+                        HorizontalLayout {
+                            spacing: 24px;
+                            VerticalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                Rectangle {
+                                    width: 216px;
+                                    height: 216px;
+                                    background: #ffffff;
+                                    border-radius: Brand.r-md;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    Image {
+                                        source: root.qr-image;
+                                        width: 200px;
+                                        height: 200px;
+                                        x: 8px;
+                                        y: 8px;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                                Text {
+                                    text: "Scan with the phone app";
+                                    color: Theme.dim;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 12px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: "Scan, then just talk.";
+                                    color: Theme.text;
+                                    font-size: 20px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "No scan? Type this code in the phone app instead.";
+                                    color: Theme.dim;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: root.pairing-code;
+                                    color: Theme.text;
+                                    font-size: 22px;
+                                    font-weight: 600;
+                                    wrap: char-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    GhostButton {
+                                        text: "Copy code";
+                                        clicked => { root.copy-code(); }
+                                    }
+                                    GhostButton {
+                                        text: "New code";
+                                        clicked => { root.new-code(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                StatusLine {
+                                    good: root.phone-connected;
+                                    text: root.phone-line;
+                                }
+                                Text {
+                                    text: "A new code disconnects the old phone. Scan again after.";
+                                    color: Theme.faint;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        ToggleRow {
+                            title: "Use away from home";
+                            desc: "Reach this PC on mobile data too. Goes through the SayDesk relay, encrypted.";
+                            checked <=> root.relay-on;
+                            toggled(on) => { root.save-relay(on ? root.relay-url : ""); }
+                        }
+                    }
+                    if root.wizard-step == 6: Card {
+                        title: "Try it now";
+                        desc: "These work at once, no AI needed. The demo only shows a sample plan and changes nothing; the others really run.";
+                        VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PrimaryButton {
+                                    text: "Check battery and disk";
+                                    clicked => { root.practice("system_info"); }
+                                }
+                                GhostButton {
+                                    text: "Set a 1-minute timer";
+                                    clicked => { root.practice("timer"); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                GhostButton {
+                                    text: "Copy a screenshot";
+                                    clicked => { root.practice("screenshot"); }
+                                }
+                                GhostButton {
+                                    text: "Try demo (no AI, nothing changes)";
+                                    clicked => { root.practice("demo"); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if root.practice-status != "": Text {
+                                text: root.practice-status;
+                                color: Theme.text-2;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "After setup, just say or type things like \"open Chrome\" or \"remind me in 10 minutes\". Risky actions ask you first, and Stop ends any task.";
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.wizard-step > 0: GhostButton {
+                        text: "Back";
+                        clicked => { root.wizard-back(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.wizard-step < 6: GhostButton {
+                        text: "Skip";
+                        clicked => { root.wizard-skip(); }
+                    }
+                    if root.wizard-step < 6: PrimaryButton {
+                        text: "Next";
+                        clicked => { root.wizard-next(); }
+                    }
+                    if root.wizard-step == 6: PrimaryButton {
+                        text: "Finish";
+                        clicked => { root.wizard-finish(); }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+// ---------- tray icon + flyout-ish status window ----------
+
+export component AppTray inherits SystemTrayIcon {
+    icon: @image-url("../../../assets/logo.png");
+    tooltip: "SayDesk";
+    callback open-app();
+    callback stop-task();
+    callback quit-app();
+    clicked => { root.open-app(); }
+    Menu {
+        MenuItem {
+            title: "Open SayDesk";
+            activated => { root.open-app(); }
+        }
+        MenuItem {
+            title: "Stop current task";
+            activated => { root.stop-task(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit-app(); }
+        }
+    }
+}
+
+// ---------- annotation overlay ----------
+// Always-on-top transparent marker over the whole screen: circle +
+// label where the AI found something (show-me), and a Paused banner
+// with Resume. On Windows Rust makes it click-through (except while
+// paused, so Resume can be clicked); it never takes focus.
+export component AnnotationOverlay inherits Window {
+    title: "SayDesk marker";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 480px;
+    height: 220px;
+    // Middle of the mark, inside this window (see pointer.rs).
+    in property <length> ring-x: 240px;
+    in property <length> ring-y: 110px;
+    in property <string> label: "";
+    // A click is happening here, not only "here it is".
+    in property <bool> acting: false;
+    in property <bool> show-marker: false;
+    in property <bool> paused: false;
+    in property <string> paused-reason: "";
+    callback resume();
+    property <length> radius: root.acting ? 20px : 40px;
+
+    // The outer ring closes in on the place.
+    if root.show-marker: Rectangle {
+        property <length> r: root.radius * 2;
+        init => { self.r = root.radius; }
+        animate r { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        x: root.ring-x - self.r;
+        y: root.ring-y - self.r;
+        width: self.r * 2;
+        height: self.r * 2;
+        border-radius: self.r;
+        border-width: 3px;
+        border-color: Theme.accent;
+        background: Theme.accent.with-alpha(root.acting ? 0.28 : 0.10);
+    }
+    if root.show-marker: Rectangle {
+        x: root.ring-x - 5px;
+        y: root.ring-y - 5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        border-width: 2px;
+        border-color: #ffffff;
+        background: Theme.accent;
+    }
+    if root.show-marker && root.label != "": Rectangle {
+        width: min(chip.preferred-width, root.width - 16px);
+        height: 34px;
+        x: min(max(8px, root.ring-x - self.width / 2), root.width - self.width - 8px);
+        y: root.ring-y + root.radius + 10px + self.height < root.height
+            ? root.ring-y + root.radius + 10px
+            : root.ring-y - root.radius - 10px - self.height;
+        border-radius: 17px;
+        background: #0b0d12;
+        border-width: 1px;
+        border-color: #ffffff33;
+        chip := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 6px;
+            Text {
+                text: root.acting ? "Click" : "Here it is";
+                color: Theme.accent-soft;
+                font-size: 14px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.label;
+                color: #ffffff;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 340px;
+            }
+        }
+    }
+    if root.paused: Rectangle {
+        width: 460px;
+        height: 96px;
+        x: (root.width - self.width) / 2;
+        y: 8px;
+        border-radius: 20px;
+        background: #0b0d12;
+        border-width: 2px;
+        border-color: #fbbf24;
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: "Paused";
+                    color: #fbbf24;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.paused-reason != "" ? root.paused-reason
+                        : "SayDesk is waiting. Your PC is yours until you resume.";
+                    color: #d5dae3;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 36px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PrimaryButton {
+                    text: "Resume";
+                    clicked => { root.resume(); }
+                }
+            }
+        }
+    }
+}

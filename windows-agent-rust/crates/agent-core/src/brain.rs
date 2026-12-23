@@ -1,0 +1,4302 @@
+//! Agent-loop brain: goal -> screenshot -> ONE action -> screenshot ->
+//! verify -> next action, until done, stuck, stopped, or out of steps.
+//!
+//! This is the part that understands messy spoken commands. The words
+//! themselves (Bangla / Banglish / English mixed, roundabout speech,
+//! fillers, half-finished sentences) are the model's job — see
+//! [`system_prompt`]. This module owns everything around the model:
+//! provider routing (strongest connected brain first, free Gemini as
+//! fallback), code-level validation of every step (allowlist, never
+//! arbitrary shell), confirmation gates for destructive/risky steps,
+//! one clarification question when truly ambiguous, stuck detection,
+//! plain-English progress events for the phone, Stop at any time, and
+//! recipes (a successful complex task is saved and can repeat locally
+//! with no API call).
+//!
+//! Provider implementations (ChatGPT sign-in, Claude Code / API key,
+//! Gemini) live in the GUI crate (`agent-app`) and implement
+//! [`StepPlanner`]. This module defines the trait, the loop, a scripted
+//! mock provider for tests, and adapters that run the loop on top of
+//! the existing [`Dispatcher`].
+
+use crate::catalog;
+use crate::dispatcher::{
+    map_normalized, validate_plan, AskResult, Dispatcher, PlanOutcome, PlanStep, ProviderError,
+    ProviderPlanner,
+};
+use crate::platform::{BoxFuture, CancelToken, Capture, InputSnapshot};
+pub use crate::platform::MouseSpeed;
+use crate::protocol::{short_id, CmdError};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+// ---------------------------------------------------------------------
+// Brain identity + provider routing
+// ---------------------------------------------------------------------
+
+/// How capable a connected brain is at long, messy tasks. Routing
+/// always prefers the strongest connected brain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrainStrength {
+    /// Free-tier small model (Gemini Flash free). Fine for short tasks,
+    /// weaker at long or messy ones.
+    Free = 1,
+    /// Paid small model / local model / API key.
+    Standard = 2,
+    /// ChatGPT (sign-in) or Claude-class brain.
+    Strong = 3,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrainIdentity {
+    /// Short label shown to the user, e.g. "ChatGPT", "Gemini free".
+    pub label: String,
+    pub strength: BrainStrength,
+    /// Honest short note, e.g. "long tasks may struggle".
+    pub note: Option<String>,
+    /// True only when the model itself runs on this PC (Ollama/local):
+    /// screenshots never leave the machine. Private mode routes only
+    /// to local brains. Cloud brains reached through a local CLI
+    /// (Claude Code) are NOT local.
+    #[serde(default)]
+    pub local: bool,
+}
+
+impl BrainIdentity {
+    pub fn chatgpt() -> Self {
+        Self { label: "ChatGPT".into(), strength: BrainStrength::Strong, note: None, local: false }
+    }
+    pub fn claude() -> Self {
+        Self { label: "Claude".into(), strength: BrainStrength::Strong, note: None, local: false }
+    }
+    pub fn gemini_free() -> Self {
+        Self {
+            label: "Gemini free".into(),
+            strength: BrainStrength::Free,
+            note: Some("long tasks may struggle".into()),
+            local: false,
+        }
+    }
+    pub fn custom(label: impl Into<String>, strength: BrainStrength, note: Option<String>) -> Self {
+        Self { label: label.into(), strength, note, local: false }
+    }
+    /// Mark a brain as running fully on this PC (private-mode routing).
+    pub fn with_local(mut self, local: bool) -> Self {
+        self.local = local;
+        self
+    }
+    /// One line for progress/status, e.g.
+    /// "AI: Gemini free - long tasks may struggle".
+    pub fn status_line(&self) -> String {
+        match &self.note {
+            Some(note) if !note.trim().is_empty() => format!("AI: {} - {}", self.label, note),
+            _ => format!("AI: {}", self.label),
+        }
+    }
+}
+
+/// Where a goal came from. Dual mode: the SAME brain, catalog,
+/// recipes and safety gates serve the desk (PC mic push-to-talk
+/// hotkey, or typing in the Windows app) and the phone (remote).
+/// The brain lives in the Windows app; the phone is a remote mouth
+/// and eyes. Anything doable at the desk is doable from the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalSource {
+    /// Spoken at the PC (push-to-talk hotkey + mic).
+    DeskVoice,
+    /// Typed in the Windows app.
+    DeskType,
+    /// Spoken/typed on the phone, remote.
+    #[default]
+    Phone,
+}
+
+impl GoalSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GoalSource::DeskVoice => "desk-voice",
+            GoalSource::DeskType => "desk-type",
+            GoalSource::Phone => "phone",
+        }
+    }
+    pub fn is_desk(&self) -> bool {
+        matches!(self, GoalSource::DeskVoice | GoalSource::DeskType)
+    }
+    /// Map a dispatcher source string ("desk-voice", "desk-type",
+    /// anything else = phone/relay/console remote surface).
+    pub fn from_source_str(source: &str) -> Self {
+        match source {
+            "desk-voice" => GoalSource::DeskVoice,
+            "desk-type" => GoalSource::DeskType,
+            _ => GoalSource::Phone,
+        }
+    }
+}
+
+/// Step-planning interface: extends the existing one-shot
+/// [`ProviderPlanner`] hook with the agent-loop call. Given the goal,
+/// the current screenshot and the history so far, return the ONE next
+/// action as structured JSON ([`StepDecision`]). Implementations in
+/// `agent-app` build the provider request from
+/// `request.system_prompt` + goal + history + screenshot image, then
+/// parse the reply with [`parse_step_decision`].
+pub trait StepPlanner: ProviderPlanner {
+    fn identity(&self) -> BrainIdentity;
+    /// False when the provider is configured but not usable right now
+    /// (not signed in, no key). Routing skips disconnected brains.
+    fn is_connected(&self) -> bool {
+        true
+    }
+    /// Does it get the picture of the screen? One that does not can
+    /// only guess where to click.
+    fn sees_screen(&self) -> bool {
+        true
+    }
+    fn plan_step<'a>(
+    &'a self,
+    request: &'a StepRequest,
+    ) -> BoxFuture<'a, Result<StepDecision, ProviderError>>;
+}
+
+/// What the loop hands the brain each step.
+#[derive(Debug, Clone)]
+pub struct StepRequest {
+    /// The user's words, exactly as spoken/typed (messy is fine).
+    pub goal: String,
+    /// Desk voice / desk type / phone. Same pipeline either way.
+    pub source: GoalSource,
+    /// Current screenshot. `None` when capture failed or the screen is
+    /// masked for privacy (a masked screen is never sent to a provider).
+    pub screen: Option<Capture>,
+    /// Why there is no screenshot, when there is none.
+    pub screen_note: Option<String>,
+    /// Everything done/asked so far, oldest first.
+    pub history: Vec<StepRecord>,
+    /// 1-based step number about to be planned.
+    pub step: usize,
+    pub max_steps: usize,
+    /// Ready-to-send system prompt (see [`system_prompt`]).
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub step: usize,
+    /// The action JSON the brain chose (or the clarification asked).
+    pub action: Value,
+    pub progress: String,
+    /// What happened when it ran (or the user's answer).
+    pub result: String,
+    pub ok: bool,
+    /// Did the screen change after this step? `None` = unknown.
+    pub screen_changed: Option<bool>,
+    /// How long this step took (planning + doing + verifying),
+    /// milliseconds. 0 when not measured (older records, notes).
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+/// All connected brains, strongest first. On a provider error the
+/// router falls through to the next connected brain for the same step
+/// (e.g. ChatGPT quota hit -> Gemini free keeps the task moving).
+#[derive(Clone, Default)]
+pub struct BrainRouter {
+    planners: Vec<Arc<dyn StepPlanner>>,
+}
+
+impl BrainRouter {
+    pub fn new(mut planners: Vec<Arc<dyn StepPlanner>>) -> Self {
+        // A brain that cannot see would click blindly, however clever
+        // it is. So those that see come first, the strongest of them
+        // at the top (stable: caller's order kept within a tier).
+        planners.sort_by_key(|p| {
+            (std::cmp::Reverse(p.sees_screen()), std::cmp::Reverse(p.identity().strength))
+        });
+        Self { planners }
+    }
+    pub fn empty() -> Self {
+        Self { planners: Vec::new() }
+    }
+    pub fn connected(&self) -> Vec<Arc<dyn StepPlanner>> {
+        self.planners.iter().filter(|p| p.is_connected()).cloned().collect()
+    }
+    pub fn has_brain(&self) -> bool {
+        self.planners.iter().any(|p| p.is_connected())
+    }
+    pub fn primary_identity(&self) -> Option<BrainIdentity> {
+        self.connected().first().map(|p| p.identity())
+    }
+    /// "AI: ChatGPT" / "AI: Gemini free - long tasks may struggle"
+    /// / a plain no-brain line. For GUI status and phone progress.
+    pub fn status_line(&self) -> String {
+        match self.primary_identity() {
+            Some(id) => id.status_line(),
+            None => "AI: none connected - connect ChatGPT, Claude or Gemini in the PC app"
+                .to_string(),
+        }
+    }
+
+    /// Any connected brain that runs fully on this PC (private mode).
+    pub fn has_local_brain(&self) -> bool {
+        self.connected().iter().any(|p| p.identity().local)
+    }
+
+    /// Ask the strongest connected brain for the next step; on error,
+    /// try the next one. Returns the decision plus which brain made it.
+    pub async fn plan_step(
+    &self,
+    request: &StepRequest,
+    ) -> Result<(StepDecision, BrainIdentity), ProviderError> {
+        self.plan_step_filtered(request, false).await
+    }
+
+    /// Like [`Self::plan_step`]; with `local_only` (private mode) the
+    /// screenshot is only ever offered to on-PC brains — cloud brains
+    /// are skipped even when stronger, never used as a fallback.
+    pub async fn plan_step_filtered(
+    &self,
+    request: &StepRequest,
+    local_only: bool,
+    ) -> Result<(StepDecision, BrainIdentity), ProviderError> {
+        let connected: Vec<Arc<dyn StepPlanner>> = self
+            .connected()
+            .into_iter()
+            .filter(|p| !local_only || p.identity().local)
+            .collect();
+        if connected.is_empty() {
+            return Err(ProviderError::transport(
+            "Brain",
+            if local_only {
+                "private mode is on and no on-PC brain is connected"
+            } else {
+                "no AI brain is connected"
+            },
+            ));
+        }
+        let mut first_err: Option<ProviderError> = None;
+        for planner in &connected {
+            match planner.plan_step(request).await {
+                Ok(decision) => return Ok((decision, planner.identity())),
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        Err(first_err.expect("at least one connected brain"))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Actions (the safe allowlist) + decisions
+// ---------------------------------------------------------------------
+
+/// One loop step. This enum IS the allowlist: there is no shell action,
+/// no raw-coordinate click, no arbitrary file delete. Every variant is
+/// validated in code ([`validate_action`]) before it runs, whatever
+/// the model asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BrainAction {
+    OpenApp { name: String },
+    OpenUrl { url: String },
+    OpenFolder { path: String },
+    /// Click something the brain saw on the screenshot. Coordinates are
+    /// on a 0-1000 grid over the screenshot. Risky targets (delete,
+    /// send, pay, ...) need phone confirmation first.
+    Click {
+        target: String,
+        x: f64,
+        y: f64,
+        #[serde(default = "default_button")]
+        button: String,
+        #[serde(default)]
+        double: bool,
+        /// Model may flag risk itself; code also checks the target words.
+        #[serde(default)]
+        risky: bool,
+    },
+    /// Press the left button at one place and let go at another, on
+    /// the same grid: sliders, crop corners, timeline clips, layers.
+    Drag {
+        target: String,
+        x: f64,
+        y: f64,
+        to_x: f64,
+        to_y: f64,
+        #[serde(default)]
+        risky: bool,
+    },
+    TypeText { text: String },
+    KeyPress { keys: String },
+    Scroll {
+        amount: i64,
+        #[serde(default = "default_axis")]
+        axis: String,
+    },
+    Wait {
+        #[serde(default = "default_wait_seconds")]
+        seconds: f64,
+    },
+    /// Wait for a window/app to appear, then verify from the next
+    /// screenshot. (No window-title API yet: the loop waits, breaks
+    /// early when the screen changes, and the brain verifies visually.)
+    WaitForWindow {
+        title: String,
+        #[serde(default = "default_wait_window_seconds")]
+        timeout_seconds: f64,
+    },
+    /// A built-in catalog command (volume, create_folder, rename_path,
+    /// empty_recycle_bin, ...). Validated against the same allowlist
+    /// as one-shot plans; gated commands still ask the phone.
+    Catalog {
+        command: String,
+        #[serde(default)]
+        params: Map<String, Value>,
+    },
+    /// ONE short clarification question, only when truly ambiguous.
+    Ask { question: String },
+    Done { message: String },
+    Cannot { message: String },
+}
+
+fn default_button() -> String {
+    "left".to_string()
+}
+fn default_axis() -> String {
+    "vertical".to_string()
+}
+fn default_wait_seconds() -> f64 {
+    2.0
+}
+fn default_wait_window_seconds() -> f64 {
+    15.0
+}
+
+impl BrainAction {
+    /// Plain-English progress line, e.g. "Opening Chrome".
+    pub fn progress_label(&self) -> String {
+        match self {
+            BrainAction::OpenApp { name } => format!("Opening {name}"),
+            BrainAction::OpenUrl { url } => {
+                let host = crate::platform::host_of(url);
+                if host.is_empty() {
+                    "Opening the website".to_string()
+                } else {
+                    format!("Opening {host}")
+                }
+            }
+            BrainAction::OpenFolder { path } => format!("Opening folder {path}"),
+            BrainAction::Click { target, .. } => format!("Clicking {target}"),
+            BrainAction::Drag { target, .. } => format!("Dragging {target}"),
+            BrainAction::TypeText { .. } => "Typing".to_string(),
+            BrainAction::KeyPress { keys } => format!("Pressing {keys}"),
+            BrainAction::Scroll { amount, axis } => {
+                let dir = if axis == "horizontal" {
+                    if *amount > 0 { "right" } else { "left" }
+                } else if *amount > 0 {
+                    "up"
+                } else {
+                    "down"
+                };
+                format!("Scrolling {dir}")
+            }
+            BrainAction::Wait { .. } => "Waiting".to_string(),
+            BrainAction::WaitForWindow { title, .. } => format!("Waiting for {title}"),
+            BrainAction::Catalog { command, .. } => catalog_progress_label(command),
+            BrainAction::Ask { .. } => "Asking you one question".to_string(),
+            BrainAction::Done { message } => format!("Done: {message}"),
+            BrainAction::Cannot { message } => message.clone(),
+        }
+    }
+
+    fn signature(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Actions that change the PC in ways that are hard to undo, or
+    /// that a person would want to approve first. These always ask the
+    /// phone (unless the executor's own gate already asks, e.g. the
+    /// dispatcher's permission gate for gated catalog commands).
+    pub fn needs_confirmation(&self) -> Option<String> {
+        match self {
+            BrainAction::Click { target, risky, .. } => {
+                if *risky || risky_click_target(target) {
+                    Some(format!(
+                    "Clicking \"{target}\" may delete, send, pay or change something that cannot be undone."
+                    ))
+                } else {
+                    None
+                }
+            }
+            BrainAction::Drag { target, risky, .. } => {
+                (*risky || risky_click_target(target)).then(|| {
+                    format!("Dragging \"{target}\" may delete or change something that cannot be undone.")
+                })
+            }
+            BrainAction::Catalog { command, .. } => {
+                if catalog::is_gated(command) || catalog::is_dangerous(command) {
+                    Some(format!(
+                    "\"{}\" {}",
+                    command.replace('_', " "),
+                    destructive_reason(command)
+                    ))
+                } else {
+                    None
+                }
+            }
+            BrainAction::KeyPress { keys } => {
+                let k = keys.to_lowercase();
+                if k == "alt+f4" || k.contains("delete") {
+                    Some(format!("Pressing {keys} can close or delete things."))
+                } else if k.split('+').any(|p| p.trim() == "enter") {
+                    // Enter submits whatever is in the focused field,
+                    // including a shell command typed by an earlier step.
+                    Some("Pressing Enter submits the current text or form.".to_string())
+                } else {
+                    None
+                }
+            }
+            BrainAction::TypeText { text } => {
+                if text.contains('\n') {
+                    Some(format!(
+                    "Typing {} characters including Enter, which submits the text.",
+                    text.chars().count()
+                    ))
+                } else {
+                    None
+                }
+            }
+            BrainAction::OpenApp { name } => {
+                if crate::dispatcher::is_shell_app_name(name) {
+                    Some(format!(
+                    "Opening \"{name}\" gives full command-line control of the PC."
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Map to a one-shot plan step so the dispatcher's existing
+    /// allowlist/safety validation applies unchanged. `None` for
+    /// loop-only actions (click/wait/ask/done/cannot), which
+    /// [`validate_action`] checks directly.
+    fn to_plan_step(&self) -> Option<PlanStep> {
+        let (command, params): (&str, Map<String, Value>) = match self {
+            BrainAction::OpenApp { name } => ("open_app", json_map(json!({"name": name}))),
+            BrainAction::OpenUrl { url } => ("open_url", json_map(json!({"url": url}))),
+            BrainAction::OpenFolder { path } => ("open_folder", json_map(json!({"path": path}))),
+            BrainAction::TypeText { text } => ("type_text", json_map(json!({"text": text}))),
+            BrainAction::KeyPress { keys } => ("key_press", json_map(json!({"keys": keys}))),
+            BrainAction::Scroll { amount, axis } => {
+                ("mouse_scroll", json_map(json!({"amount": amount, "axis": axis})))
+            }
+            BrainAction::Catalog { command, params } => {
+                return Some(PlanStep { command: command.clone(), params: params.clone() });
+            }
+            _ => return None,
+        };
+        Some(PlanStep { command: command.to_string(), params })
+    }
+
+    /// Catalog command + params this action executes as, when it maps
+    /// to one. Used by the dispatcher executor adapter.
+    pub fn catalog_command(&self) -> Option<(String, Map<String, Value>)> {
+        self.to_plan_step().map(|s| (s.command, s.params))
+    }
+}
+
+fn json_map(v: Value) -> Map<String, Value> {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+fn catalog_progress_label(command: &str) -> String {
+    match command {
+        "empty_recycle_bin" => "Emptying the Recycle Bin".into(),
+        "empty_temp_files" => "Clearing temp files".into(),
+        "create_folder" => "Creating the folder".into(),
+        "rename_path" => "Renaming the file".into(),
+        "zip_path" => "Zipping the file".into(),
+        "close_app" => "Closing the app".into(),
+        "lock" => "Locking the PC".into(),
+        "sleep" => "Putting the PC to sleep".into(),
+        "restart_pc" => "Restarting the PC".into(),
+        "shutdown_pc" => "Shutting down the PC".into(),
+        "volume" => "Changing the volume".into(),
+        "screen_record" => "Recording the screen".into(),
+        "brightness" => "Changing the brightness".into(),
+        "search_file" => "Searching for the file".into(),
+        "show_desktop" => "Showing the desktop".into(),
+        "open_task_manager" => "Opening Task Manager".into(),
+        "open_settings" => "Opening Settings".into(),
+        "wifi_control" => "Changing Wi-Fi".into(),
+        "dark_mode" => "Changing dark mode".into(),
+        other => format!("Doing {}", other.replace('_', " ")),
+    }
+}
+
+fn destructive_reason(command: &str) -> &'static str {
+    match command {
+        "empty_recycle_bin" => "permanently deletes everything in the Recycle Bin.",
+        "empty_temp_files" => "deletes your temporary files.",
+        "rename_path" => "renames a file or folder.",
+        "zip_path" => "creates a zip archive.",
+        "close_app" => "closes an app; unsaved work may be lost.",
+        "lock" => "locks the PC; the phone cannot unlock it.",
+        "sleep" => "puts the PC to sleep.",
+        "restart_pc" => "restarts the PC; unsaved work may be lost.",
+        "shutdown_pc" => "shuts down the PC; the phone cannot turn it back on.",
+        "wifi_control" => "changes the Wi-Fi state.",
+        _ => "cannot be undone easily.",
+    }
+}
+
+/// Words that make a click risky even if the model did not flag it.
+fn risky_click_target(target: &str) -> bool {
+    crate::elements::risky_name(target, false)
+}
+
+/// Catalog commands the brain may never run through the loop: reading
+/// private data back into the model, raw coordinate control (clicks
+/// must be by description), the old two-step vision click (the loop
+/// click replaces it), and meta commands.
+const BRAIN_BLOCKED_CATALOG: &[&str] = &[
+"clipboard_get",
+"screenshot",
+"mouse_move",
+"mouse_click",
+"vision_click",
+"stop",
+"ping",
+"help",
+"routine_list",
+"routine_disable",
+"routine_enable",
+"demo",
+"repeat_last",
+];
+
+/// Code-level validation of one brain step. Runs before confirmation
+/// and before execution, on every step, including recipe replays.
+pub fn validate_action(action: &BrainAction) -> Result<(), String> {
+    match action {
+        BrainAction::Click { target, x, y, button, .. } => {
+            if target.trim().is_empty() || target.chars().count() > 160 {
+                return Err("Click target is missing or too long.".into());
+            }
+            if !x.is_finite() || !y.is_finite() || !(0.0..=1000.0).contains(x)
+                || !(0.0..=1000.0).contains(y)
+            {
+                return Err("Click coordinates must be on the 0-1000 screenshot grid.".into());
+            }
+            if !matches!(button.as_str(), "left" | "right" | "middle") {
+                return Err("Click button must be left, right or middle.".into());
+            }
+            Ok(())
+        }
+        BrainAction::Drag { target, x, y, to_x, to_y, .. } => {
+            if target.trim().is_empty() || target.chars().count() > 160 {
+                return Err("Drag target is missing or too long.".into());
+            }
+            if [x, y, to_x, to_y].iter().any(|v| !(0.0..=1000.0).contains(*v)) {
+                return Err("Drag coordinates must be on the 0-1000 screenshot grid.".into());
+            }
+            Ok(())
+        }
+        BrainAction::Wait { seconds } => {
+            if !seconds.is_finite() || *seconds < 0.0 || *seconds > 60.0 {
+                return Err("Wait must be 0-60 seconds.".into());
+            }
+            Ok(())
+        }
+        BrainAction::WaitForWindow { title, timeout_seconds } => {
+            if title.trim().is_empty() || title.chars().count() > 160 {
+                return Err("Wait-for-window needs a window or app name.".into());
+            }
+            if !timeout_seconds.is_finite() || *timeout_seconds <= 0.0 || *timeout_seconds > 120.0
+            {
+                return Err("Wait-for-window timeout must be 1-120 seconds.".into());
+            }
+            Ok(())
+        }
+        BrainAction::Ask { question } => {
+            if question.trim().is_empty() || question.chars().count() > 300 {
+                return Err("Clarification question is missing or too long.".into());
+            }
+            Ok(())
+        }
+        BrainAction::Done { message } | BrainAction::Cannot { message } => {
+            if message.chars().count() > 500 {
+                return Err("Final message is too long.".into());
+            }
+            Ok(())
+        }
+        BrainAction::Catalog { command, .. } => {
+            if BRAIN_BLOCKED_CATALOG.contains(&command.as_str()) {
+                return Err(format!("Command '{command}' is not allowed in the brain loop."));
+            }
+            let step = action.to_plan_step().expect("catalog maps to a plan step");
+            validate_plan(std::slice::from_ref(&step))
+        }
+        _ => {
+            let step = action
+                .to_plan_step()
+                .ok_or_else(|| "Action is not in the safe list.".to_string())?;
+            validate_plan(std::slice::from_ref(&step))
+        }
+    }
+}
+
+/// The brain's reply for one step: ONE action plus an optional
+/// plain-English progress line. Wire JSON is flat:
+/// `{"action":"open_app","name":"Chrome","progress":"Opening Chrome"}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepDecision {
+    pub action: BrainAction,
+    pub progress: Option<String>,
+}
+
+impl StepDecision {
+    pub fn new(action: BrainAction) -> Self {
+        Self { action, progress: None }
+    }
+    pub fn with_progress(action: BrainAction, progress: impl Into<String>) -> Self {
+        Self { action, progress: Some(progress.into()) }
+    }
+    /// Progress line to show: the model's own words when sane, else
+    /// the code-generated label.
+    pub fn progress_label(&self) -> String {
+        match &self.progress {
+            Some(p) if !p.trim().is_empty() && p.chars().count() <= 120 => p.trim().to_string(),
+            _ => self.action.progress_label(),
+        }
+    }
+}
+
+impl Serialize for StepDecision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut obj = match serde_json::to_value(&self.action) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        if let Some(progress) = &self.progress {
+            obj.insert("progress".into(), json!(progress));
+        }
+        Value::Object(obj).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StepDecision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        let progress = value
+            .as_object_mut()
+            .and_then(|obj| obj.remove("progress"))
+            .and_then(|v| v.as_str().map(|s| s.to_string()));
+        let action: BrainAction =
+        serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self { action, progress })
+    }
+}
+
+/// Parse a provider's text reply into a [`StepDecision`]. Tolerates
+/// markdown fences and prose around the JSON object; rejects anything
+/// without a valid action object. Provider impls in `agent-app` use
+/// this so every brain speaks the same step format.
+pub fn parse_step_decision(text: &str) -> Result<StepDecision, String> {
+    let start = text.find('{').ok_or("brain reply has no JSON object")?;
+    let end = text.rfind('}').ok_or("brain reply has no JSON object")?;
+    if end < start {
+        return Err("brain reply has no JSON object".into());
+    }
+    serde_json::from_str::<StepDecision>(&text[start..=end])
+        .map_err(|e| format!("brain reply is not a valid step: {e}"))
+}
+
+// ---------------------------------------------------------------------
+// System prompt: messy-language understanding is the model's job
+// ---------------------------------------------------------------------
+
+/// System prompt for every brain. The key instruction: the user speaks
+/// messy, roundabout Bangla/Banglish/English (voice-to-text), and the
+/// brain must infer the goal and act, not ask trivial clarifications.
+pub fn system_prompt(max_steps: usize) -> String {
+    system_prompt_with(max_steps, "")
+}
+
+/// System prompt plus the user's standing custom instructions
+/// (Settings: "always open email in this app", ...). Custom rules
+/// guide choices; they never override the safety rules above them.
+pub fn system_prompt_with(max_steps: usize, custom_instructions: &str) -> String {
+    let catalog_commands: Vec<&str> = catalog::CATALOG
+        .iter()
+        .map(|c| c.name)
+        .filter(|name| !BRAIN_BLOCKED_CATALOG.contains(name))
+        .collect();
+    let prompt = format!(
+    "You are the brain of SayDesk. You control a Windows PC for its owner, \
+who speaks to you from their phone. You work in a loop: you see a screenshot, you choose \
+ONE action, it runs, you see a new screenshot and verify what happened, then you choose \
+the next action. You have at most {max_steps} steps.\n\
+\n\
+UNDERSTANDING THE USER (most important):\n\
+- The user speaks messy, roundabout Bangla, Banglish (Bangla written in English letters) \
+and English, often mixed in one sentence, often through voice-to-text. Expect fillers \
+(\"মানে\", \"আসলে\", \"ওই যে\", \"একটু\", \"তো\"), repetitions, half-finished sentences, \
+wrong word order, and the real request buried in the middle of a story.\n\
+- Infer the actual goal the way a smart human assistant would. Example: \"আরে ওই যে কালকে \
+যে ফাইলটা দেখছিলাম, ওইটা একটু খুলে দাও তো, ডাউনলোডে আছে মনে হয়\" means: find that file \
+in Downloads and open it. \"chrome ta khule youtube e ekta gaan chalao\" means: open \
+Chrome, open YouTube, play a song.\n\
+- NEVER ask trivial clarifications. If a reasonable person would know what to do, do it. \
+Pick the most likely app/file/website yourself. Only use the ask action when two very \
+different outcomes are equally likely AND choosing wrong would waste real effort or do \
+harm (for example, two files with the same name and deleting one). One short question \
+maximum; make it easy to answer in a few words.\n\
+- App names, file names and website names may be spoken in Bangla pronunciation \
+(\"ক্রোম\", \"ইউটিউব\", \"নোটপ্যাড\"). Map them to the real names yourself.\n\
+\n\
+HOW TO ACT:\n\
+- Reply with ONE JSON object only, no other text. Include a short plain-English \
+\"progress\" line a non-technical person understands, like \"Opening Chrome\" or \
+\"Looking for the file\".\n\
+- Verify from each new screenshot before moving on. Do not assume an action worked. \
+If the screen shows an error, a popup or a login page, deal with what you actually see.\n\
+- Prefer open_app / open_url / open_folder over clicking icons. Use click only for \
+things already on screen, with x,y on a 0-1000 grid over the screenshot and a clear \
+target description. Mark risky=true for clicks that delete, send, pay, submit or \
+overwrite; the user will be asked to confirm those.\n\
+- Use drag for things a hand would pull: sliders, crop corners, a clip on a timeline, \
+a layer, a selection. Start on the handle itself. If it moved too far or too little, \
+drag again from where it is now.\n\
+- Editing a photo, video or document: use the editor that is already open, or the one \
+the user named, or one that is on this PC. Prefer its keyboard shortcuts and its number \
+boxes over dragging, look at the result after every change, press ctrl+z when it came \
+out wrong, and export or save as a new copy so the original stays as it was.\n\
+- After opening an app or website, wait or wait_for_window before clicking inside it.\n\
+- Type exactly the text the user wants typed: their own words, in the script they used, \
+nothing added and nothing explained. Put all of it in ONE type_text. When the history says \
+it was typed, it IS typed: never type it, or anything like it, a second time. Only when the \
+user asks you to write something yourself (a letter, a post) do you make up the words. \
+Pressing Enter after typing submits it; \
+only do that when the user wants it sent/searched.\n\
+- Never try to run shell commands, scripts or installers; there is no such action. \
+Never type passwords or one-time codes; if a login is needed, finish with cannot and \
+explain the user must log in on the PC.\n\
+- Finish with done and a short plain-English summary when the goal is reached and the \
+screenshot proves it.\n\
+\n\
+NEVER SAY CANNOT WHILE A WAY EXISTS (core rule):\n\
+- There is almost always a way. If there is no direct tool for something, do it the \
+human way: open the app or window yourself, look at the screen, click the buttons a \
+person would click, type what a person would type, and verify from the screenshot. \
+Example: no direct command to clear a list? Open the app, find the list, click its \
+own clear/delete buttons. Emptying the Recycle Bin: use the catalog command, or open \
+the Recycle Bin and click Empty Recycle Bin.\n\
+- If your first route fails or the screen does not change, try a DIFFERENT route \
+before giving up: another menu, the app's search box, a keyboard shortcut, right-click \
+menus, Settings search, or opening the folder/app another way. Stuck on one route is \
+not a reason to stop.\n\
+- Destructive steps are not a reason to refuse: choose the step, the user is asked \
+once on their phone/desk, and after they say yes you execute it fully. Do not ask \
+again for the same thing and do not half-do it.\n\
+- Finish with cannot ONLY when it is truly impossible or unsafe without the user: \
+unlocking a locked PC, typing a password/one-time code, solving a captcha, hardware \
+that is off or unplugged, or something that physically is not on this PC. Then say \
+plainly what you tried and what the user must do themselves.\n\
+\n\
+ACTIONS (JSON shapes):\n\
+{{\"action\":\"open_app\",\"name\":\"Chrome\",\"progress\":\"Opening Chrome\"}}\n\
+{{\"action\":\"open_url\",\"url\":\"https://www.youtube.com\",\"progress\":\"Opening YouTube\"}}\n\
+{{\"action\":\"open_folder\",\"path\":\"Downloads\",\"progress\":\"Opening Downloads\"}}\n\
+{{\"action\":\"click\",\"target\":\"the blue Save button\",\"x\":820,\"y\":640,\"button\":\"left\",\"double\":false,\"risky\":false,\"progress\":\"Clicking Save\"}}\n\
+{{\"action\":\"drag\",\"target\":\"the Brightness slider handle\",\"x\":400,\"y\":300,\"to_x\":470,\"to_y\":300,\"risky\":false,\"progress\":\"Making it brighter\"}}\n\
+{{\"action\":\"type_text\",\"text\":\"hello\",\"progress\":\"Typing\"}}\n\
+{{\"action\":\"key_press\",\"keys\":\"ctrl+s\",\"progress\":\"Saving\"}}\n\
+{{\"action\":\"scroll\",\"amount\":-5,\"axis\":\"vertical\",\"progress\":\"Scrolling down\"}}\n\
+{{\"action\":\"wait\",\"seconds\":3,\"progress\":\"Waiting for it to load\"}}\n\
+{{\"action\":\"wait_for_window\",\"title\":\"Chrome\",\"timeout_seconds\":15,\"progress\":\"Waiting for Chrome\"}}\n\
+{{\"action\":\"catalog\",\"command\":\"volume\",\"params\":{{\"action\":\"up\"}},\"progress\":\"Turning the volume up\"}}\n\
+{{\"action\":\"ask\",\"question\":\"Which file do you mean, report.pdf or report-final.pdf?\",\"progress\":\"Asking you one question\"}}\n\
+{{\"action\":\"done\",\"message\":\"Chrome is open on YouTube and the song is playing.\",\"progress\":\"Done\"}}\n\
+{{\"action\":\"cannot\",\"message\":\"The PC is asking for a password, so I cannot continue.\",\"progress\":\"Stopped\"}}\n\
+\n\
+Catalog commands you may use with the catalog action: {}.\n\
+Destructive catalog commands (empty_recycle_bin, empty_temp_files, rename_path, \
+zip_path, lock, sleep, restart_pc, shutdown_pc, close_app, wifi_control) ask the user \
+for confirmation automatically; still only choose them when the user clearly asked.\n\
+\n\
+If the user only asks WHERE something is or to show/point at it, choose the click \
+action for that thing with its exact x,y and target: SayDesk marks it on screen \
+with a circle and label instead of clicking.",
+    catalog_commands.join(", ")
+    );
+    let custom: String = custom_instructions.trim().chars().take(2000).collect();
+    if custom.is_empty() {
+        prompt
+    } else {
+        format!(
+        "{prompt}\n\nUSER'S STANDING RULES (from Settings; follow these when choosing \
+ how to do the task, but they never override the safety rules above):\n{custom}"
+        )
+    }
+}
+
+// ---------------------------------------------------------------------
+// Loop configuration, phone/screen/executor seams
+// ---------------------------------------------------------------------
+
+// ---------------------------------------------------------------------
+// User settings + live control (pause / redirect / annotate / voice)
+// ---------------------------------------------------------------------
+
+/// How much the agent may do before asking (Opensky "ask before"
+/// parity). Destructive/risky steps ask in BOTH modes; the choice is
+/// whether every ordinary action also asks first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autonomy {
+    /// Ask only for destructive/risky steps (the original behavior).
+    #[default]
+    AskWhenRisky,
+    /// Ask before every action that changes anything, every time.
+    AskEveryAction,
+    /// Never ask except before destructive steps (mirrors the
+    /// dispatcher's level of the same name): gated-but-undoable
+    /// catalog steps (zip/rename) run without asking; risky clicks
+    /// and destructive steps still ask.
+    AskNeverExceptDestructive,
+}
+
+impl Autonomy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Autonomy::AskWhenRisky => "ask_when_risky",
+            Autonomy::AskEveryAction => "ask_every_action",
+            Autonomy::AskNeverExceptDestructive => "ask_never_except_destructive",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "ask_when_risky" | "risky" | "ask_risky_only" | "ask-risky-only" | "normal"
+            | "default" => Some(Autonomy::AskWhenRisky),
+            "ask_every_action" | "ask-every-action" | "every" | "ask_every"
+            | "every_action" | "always" => Some(Autonomy::AskEveryAction),
+            "ask_never_except_destructive" | "ask-never-except-destructive" | "never"
+            | "destructive" => Some(Autonomy::AskNeverExceptDestructive),
+            _ => None,
+        }
+    }
+}
+
+/// Which display the brain looks at and clicks on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorSelection {
+    /// Whole virtual screen, all displays in one screenshot (default,
+    /// the original behavior).
+    #[default]
+    All,
+    Primary,
+    /// One display by index (see `platform::default_monitors`).
+    Index(u32),
+}
+
+impl MonitorSelection {
+    /// Capture parameter understood by the platform layer.
+    pub fn capture_param(&self) -> String {
+        match self {
+            MonitorSelection::All => "all".to_string(),
+            MonitorSelection::Primary => "primary".to_string(),
+            MonitorSelection::Index(index) => index.to_string(),
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "all" | "virtual" => Some(MonitorSelection::All),
+            "primary" | "main" => Some(MonitorSelection::Primary),
+            other => other.parse::<u32>().ok().map(MonitorSelection::Index),
+        }
+    }
+}
+
+/// User-facing brain settings. Lives inside [`BrainConfig`] so every
+/// existing construction site keeps working; the config/UI layer
+/// fills it from persisted settings (see
+/// [`BrainSettings::apply_config_json`] for the exact keys).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrainSettings {
+    /// Standing rules appended to the brain prompt ("" = none).
+    pub custom_instructions: String,
+    pub autonomy: Autonomy,
+    /// Private mode: screenshots go only to on-PC brains; cloud
+    /// brains are never offered the screen. Recipes/catalog (local)
+    /// still work.
+    pub private_mode: bool,
+    /// Pointer glide speed before a click (default fast-smooth).
+    pub mouse_speed: MouseSpeed,
+    pub monitor: MonitorSelection,
+    /// Speak the final result aloud on the PC (Windows SAPI).
+    pub voice_reply: bool,
+    /// Pause when the user grabs the mouse/keyboard mid-task.
+    pub pause_on_user_input: bool,
+    /// Hands-off time before a user-input pause auto-resumes.
+    pub pause_idle_resume: Duration,
+    /// Longest user-input pause before asking "continue?" once.
+    pub pause_max: Duration,
+    /// Always mark targets instead of clicking (teaching mode). A
+    /// "show me where" goal turns this on for that goal by itself.
+    pub annotate_only: bool,
+}
+
+impl Default for BrainSettings {
+    fn default() -> Self {
+        Self {
+            custom_instructions: String::new(),
+            autonomy: Autonomy::AskWhenRisky,
+            private_mode: false,
+            mouse_speed: MouseSpeed::Fast,
+            monitor: MonitorSelection::All,
+            voice_reply: false,
+            pause_on_user_input: true,
+            pause_idle_resume: Duration::from_millis(1500),
+            pause_max: Duration::from_secs(300),
+            annotate_only: false,
+        }
+    }
+}
+
+impl BrainSettings {
+    /// Fill from persisted config JSON (the whole config object or
+    /// its unknown-keys map). Recognized camelCase keys, all
+    /// optional: `customInstructions` (string), `autonomy`
+    /// ("ask_when_risky"|"ask_every_action"), `privateMode` (bool),
+    /// `mouseSpeed` ("instant"|"fast"|"slow"), `monitor`
+    /// ("all"|"primary"|index number or string), `voiceReply`
+    /// (bool), `pauseOnUserInput` (bool), `showOnly` (bool).
+    /// Unknown/invalid values leave the current setting untouched.
+    pub fn apply_config_json(&mut self, config: &Value) {
+        let Some(obj) = config.as_object() else { return };
+        if let Some(v) = obj.get("customInstructions").and_then(|v| v.as_str()) {
+            self.custom_instructions = v.chars().take(2000).collect();
+        }
+        if let Some(v) = obj
+            .get("autonomyLevel")
+            .or_else(|| obj.get("autonomy"))
+            .and_then(|v| v.as_str())
+        {
+            if let Some(parsed) = Autonomy::parse(v) {
+                self.autonomy = parsed;
+            }
+        }
+        if let Some(v) = obj.get("privateMode").and_then(|v| v.as_bool()) {
+            self.private_mode = v;
+        }
+        if let Some(v) = obj.get("mouseSpeed").and_then(|v| v.as_str()) {
+            if let Some(parsed) = MouseSpeed::parse(v) {
+                self.mouse_speed = parsed;
+            }
+        }
+        match obj.get("monitor") {
+            Some(Value::String(v)) => {
+                if let Some(parsed) = MonitorSelection::parse(v) {
+                    self.monitor = parsed;
+                }
+            }
+            Some(Value::Number(n)) => {
+                if let Some(index) = n.as_u64() {
+                    self.monitor = MonitorSelection::Index(index as u32);
+                }
+            }
+            _ => {}
+        }
+        if let Some(v) = obj.get("voiceReply").and_then(|v| v.as_bool()) {
+            self.voice_reply = v;
+        }
+        if let Some(v) = obj.get("pauseOnUserInput").and_then(|v| v.as_bool()) {
+            self.pause_on_user_input = v;
+        }
+        if let Some(v) = obj.get("showOnly").and_then(|v| v.as_bool()) {
+            self.annotate_only = v;
+        }
+    }
+
+    /// Bridge from the persisted agent config: typed fields
+    /// (privateMode / autonomyLevel / customInstructions) plus the
+    /// brain-only keys kept in the config's preserved-extra map
+    /// (mouseSpeed / monitor / voiceReply / pauseOnUserInput /
+    /// annotateOnly). Integration hook for core/UI:
+    /// `runtime.config.settings = BrainSettings::from_agent_config(&cfg);`
+    /// (re-apply on settings change; the control handle is separate
+    /// and must be carried over when replacing the whole config).
+    pub fn from_agent_config(config: &crate::config::AgentConfig) -> Self {
+        let mut settings = BrainSettings::default();
+        settings.apply_config_json(&Value::Object(config.extra.clone()));
+        settings.private_mode = config.private_mode;
+        settings.autonomy = match config.autonomy_level {
+            crate::config::AutonomyLevel::AskRiskyOnly => Autonomy::AskWhenRisky,
+            crate::config::AutonomyLevel::AskEveryAction => Autonomy::AskEveryAction,
+            crate::config::AutonomyLevel::AskNeverExceptDestructive => {
+                Autonomy::AskNeverExceptDestructive
+            }
+        };
+        settings.custom_instructions = config.custom_instructions.clone();
+        settings
+    }
+}
+
+/// "Show me where" marker for the overlay UI: circle + label at a
+/// target instead of clicking it. `x`/`y` are on the 0-1000
+/// screenshot grid; `px`/`py` are absolute screen pixels when the
+/// display rect is known (what an always-on-top overlay draws at).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub x: f64,
+    pub y: f64,
+    pub px: Option<i64>,
+    pub py: Option<i64>,
+    pub label: String,
+    pub radius_px: u32,
+    /// Capture parameter of the display this belongs to.
+    pub monitor: String,
+    /// SayDesk is about to click here, not only pointing.
+    #[serde(default)]
+    pub acting: bool,
+}
+
+impl Annotation {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "type": "annotation",
+            "x": self.x, "y": self.y,
+            "px": self.px, "py": self.py,
+            "label": self.label,
+            "radiusPx": self.radius_px,
+            "monitor": self.monitor,
+        })
+    }
+}
+
+/// Build an annotation from a located target (vision_click "show"
+/// mode and the brain loop share this). `rect` is the display rect
+/// the 0-1000 coordinates were measured on.
+pub fn annotation_from_locate(
+label: &str,
+x1000: f64,
+y1000: f64,
+rect: Option<(i64, i64, i64, i64)>,
+monitor: &str,
+) -> Annotation {
+    let (px, py) = match rect {
+        Some(rect) => {
+            let (px, py) = map_normalized(x1000, y1000, rect);
+            (Some(px), Some(py))
+        }
+        None => (None, None),
+    };
+    Annotation {
+        x: x1000.clamp(0.0, 1000.0),
+        y: y1000.clamp(0.0, 1000.0),
+        px,
+        py,
+        label: label.trim().chars().take(120).collect(),
+        radius_px: 46,
+        monitor: monitor.to_string(),
+        acting: false,
+    }
+}
+
+/// Annotation for a brain click action, when it is one.
+pub fn annotation_for_click(
+action: &BrainAction,
+rect: Option<(i64, i64, i64, i64)>,
+monitor: &str,
+) -> Option<Annotation> {
+    match action {
+        BrainAction::Click { target, x, y, .. } | BrainAction::Drag { target, x, y, .. } => {
+            Some(annotation_from_locate(target, *x, *y, rect, monitor))
+        }
+        _ => None,
+    }
+}
+
+/// Does this goal ask to be SHOWN where something is, not clicked?
+/// (Bangla/Banglish/English; the parser may also set annotate mode
+/// explicitly through [`BrainControl::set_annotate_only`].)
+pub fn detect_show_me_intent(goal: &str) -> bool {
+    let g = goal.to_lowercase();
+    [
+    "show me where",
+    "show where",
+    "where is",
+    "where's",
+    "point to",
+    "point at",
+    "annotate",
+    "circle the",
+    "mark the",
+    "kothay ache",
+    "kothay ase",
+    "kothay dekhao",
+    "dekhao kothay",
+    "কোথায় আছে",
+    "কোথায় দেখাও",
+    "দেখাও কোথায়",
+    "কোথায় ক্লিক করব",
+    "kothay click korbo",
+    ]
+        .iter()
+        .any(|phrase| g.contains(phrase))
+}
+
+/// Events the overlay/UI can render live (annotation circle, paused
+/// banner, goal-changed note). Delivered through
+/// [`BrainControl::set_event_sink`]; also mirrored as progress text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BrainEvent {
+    Annotation(Annotation),
+    Paused { reason: String },
+    Resumed,
+    Redirected { goal: String },
+}
+
+impl BrainEvent {
+    pub fn to_json(&self) -> Value {
+        match self {
+            BrainEvent::Annotation(annotation) => annotation.to_json(),
+            BrainEvent::Paused { reason } => json!({"type": "brain_paused", "reason": reason}),
+            BrainEvent::Resumed => json!({"type": "brain_resumed"}),
+            BrainEvent::Redirected { goal } => {
+                json!({"type": "brain_redirected", "goal": goal})
+            }
+        }
+    }
+}
+
+/// The user's own hands, polled by the loop for pause-on-input.
+/// Default: real Windows polling; tests inject a fake.
+pub trait UserActivityProbe: Send + Sync {
+    fn snapshot(&self) -> InputSnapshot;
+}
+
+struct PlatformActivityProbe;
+impl UserActivityProbe for PlatformActivityProbe {
+    fn snapshot(&self) -> InputSnapshot {
+        crate::platform::default_input_snapshot()
+    }
+}
+
+/// Speaks a result aloud. Default: Windows SAPI; tests inject a fake.
+pub trait VoiceReply: Send + Sync {
+    fn speak(&self, text: &str) -> Result<(), String>;
+}
+
+struct PlatformVoiceReply;
+impl VoiceReply for PlatformVoiceReply {
+    fn speak(&self, text: &str) -> Result<(), String> {
+        crate::platform::default_speak_text(text)
+    }
+}
+
+/// Speak a brain/catalog result when voice reply is on. The catalog
+/// path (dispatcher) calls this same helper so both surfaces sound
+/// the same; Bangla text passes through unchanged.
+pub fn speak_reply(settings: &BrainSettings, control: &BrainControl, text: &str) {
+    if settings.voice_reply && !text.trim().is_empty() {
+        let _ = control.speaker().speak(text.trim());
+    }
+}
+
+/// Live handle into a running loop: redirect the goal mid-task,
+/// pause/resume, annotate-only mode, event/annotation sink, and the
+/// probe/speaker seams. Clone is cheap (shared inner); the loop and
+/// the UI/dispatcher hold clones of the same handle. It rides inside
+/// [`BrainConfig`] so no construction site changes shape:
+/// `runtime.config.control.redirect("new goal")`.
+#[derive(Clone, Default)]
+pub struct BrainControl {
+    inner: Arc<BrainControlInner>,
+}
+
+#[derive(Default)]
+struct BrainControlInner {
+    redirect: Mutex<Option<String>>,
+    paused: AtomicBool,
+    resume_requested: AtomicBool,
+    annotate_only: AtomicBool,
+    running: AtomicBool,
+    last_agent_cursor: Mutex<Option<(i64, i64)>>,
+    last_annotation: Mutex<Option<Annotation>>,
+    event_sink: Mutex<Option<Arc<dyn Fn(BrainEvent) + Send + Sync>>>,
+    probe: Mutex<Option<Arc<dyn UserActivityProbe>>>,
+    speaker: Mutex<Option<Arc<dyn VoiceReply>>>,
+}
+
+impl std::fmt::Debug for BrainControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrainControl")
+            .field("running", &self.is_running())
+            .field("paused", &self.is_paused())
+            .finish()
+    }
+}
+
+impl BrainControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Replace/adjust the goal at the next step boundary. Returns
+    /// false for an empty goal. Safe to call while the loop runs;
+    /// Stop (cancel token) still wins instantly over a redirect.
+    pub fn redirect(&self, goal: impl Into<String>) -> bool {
+        let goal = goal.into();
+        if goal.trim().is_empty() {
+            return false;
+        }
+        *self.inner.redirect.lock().unwrap() = Some(goal.trim().to_string());
+        true
+    }
+    pub fn take_redirect(&self) -> Option<String> {
+        self.inner.redirect.lock().unwrap().take()
+    }
+    pub fn has_redirect(&self) -> bool {
+        self.inner.redirect.lock().unwrap().is_some()
+    }
+    /// Manual pause (UI button): the loop waits at the next boundary
+    /// until [`Self::resume`] (or Stop).
+    pub fn pause(&self) {
+        self.inner.paused.store(true, Ordering::SeqCst);
+    }
+    /// Resume a manual or user-input pause right away.
+    pub fn resume(&self) {
+        self.inner.paused.store(false, Ordering::SeqCst);
+        self.inner.resume_requested.store(true, Ordering::SeqCst);
+    }
+    pub fn is_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::SeqCst)
+    }
+    fn take_resume_request(&self) -> bool {
+        self.inner.resume_requested.swap(false, Ordering::SeqCst)
+    }
+    /// Mark targets with a circle/label instead of clicking.
+    pub fn set_annotate_only(&self, on: bool) {
+        self.inner.annotate_only.store(on, Ordering::SeqCst);
+    }
+    pub fn annotate_only(&self) -> bool {
+        self.inner.annotate_only.load(Ordering::SeqCst)
+    }
+    pub fn is_running(&self) -> bool {
+        self.inner.running.load(Ordering::SeqCst)
+    }
+    fn set_running(&self, running: bool) {
+        self.inner.running.store(running, Ordering::SeqCst);
+    }
+    /// Where the agent last left the pointer (click guard baseline).
+    pub fn note_agent_cursor(&self, pos: (i64, i64)) {
+        *self.inner.last_agent_cursor.lock().unwrap() = Some(pos);
+    }
+    pub fn agent_cursor(&self) -> Option<(i64, i64)> {
+        *self.inner.last_agent_cursor.lock().unwrap()
+    }
+    pub fn set_event_sink(&self, sink: Arc<dyn Fn(BrainEvent) + Send + Sync>) {
+        *self.inner.event_sink.lock().unwrap() = Some(sink);
+    }
+    pub fn emit(&self, event: BrainEvent) {
+        if let BrainEvent::Annotation(annotation) = &event {
+            *self.inner.last_annotation.lock().unwrap() = Some(annotation.clone());
+        }
+        let sink = self.inner.event_sink.lock().unwrap().clone();
+        if let Some(sink) = sink {
+            sink(event);
+        }
+    }
+    pub fn last_annotation(&self) -> Option<Annotation> {
+        self.inner.last_annotation.lock().unwrap().clone()
+    }
+    pub fn set_probe(&self, probe: Arc<dyn UserActivityProbe>) {
+        *self.inner.probe.lock().unwrap() = Some(probe);
+    }
+    pub fn probe(&self) -> Arc<dyn UserActivityProbe> {
+        self.inner
+            .probe
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Arc::new(PlatformActivityProbe))
+    }
+    pub fn set_speaker(&self, speaker: Arc<dyn VoiceReply>) {
+        *self.inner.speaker.lock().unwrap() = Some(speaker);
+    }
+    pub fn speaker(&self) -> Arc<dyn VoiceReply> {
+        self.inner
+            .speaker
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Arc::new(PlatformVoiceReply))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BrainConfig {
+    /// Hard cap on loop steps (default 30).
+    pub max_steps: usize,
+    /// Same-screen / no-progress steps in a row before giving up
+    /// as stuck (default 2).
+    pub stuck_limit: usize,
+    /// How long to wait for a clarification answer (default 120s).
+    pub question_timeout: Duration,
+    /// How long to wait for a destructive-step confirmation.
+    pub confirm_timeout: Duration,
+    /// Save successful complex tasks as recipes (default true).
+    pub save_recipes: bool,
+    /// Minimum executed steps for a task to count as a recipe.
+    pub recipe_min_steps: usize,
+    /// Settle time after an action before the verify screenshot.
+    pub step_delay: Duration,
+    /// First wait before asking an AI that did not answer again.
+    pub retry_delay: Duration,
+    /// Maximum clarification questions per task (default 1).
+    pub max_clarifications: usize,
+    /// How many times the loop pushes back before accepting defeat:
+    /// a `cannot` reply, a stuck screen, or repeated failures first
+    /// gets "try another route, the human way" instead of giving up
+    /// (default 2). Truly impossible replies (password, unlock,
+    /// captcha) are accepted at once.
+    pub recovery_attempts: usize,
+    /// User settings: custom instructions, autonomy, private mode,
+    /// mouse speed, monitor, voice reply, pause-on-input, annotate.
+    pub settings: BrainSettings,
+    /// Live handle (redirect/pause/annotate/events) shared with the
+    /// UI/dispatcher. Cloning the config shares the same handle.
+    pub control: BrainControl,
+}
+
+impl Default for BrainConfig {
+    fn default() -> Self {
+        Self {
+            max_steps: 60,
+            stuck_limit: 2,
+            question_timeout: Duration::from_secs(120),
+            confirm_timeout: Duration::from_secs(60),
+            save_recipes: true,
+            recipe_min_steps: 2,
+            step_delay: Duration::from_millis(600),
+            retry_delay: Duration::from_secs(2),
+            max_clarifications: 1,
+            recovery_attempts: 2,
+            settings: BrainSettings::default(),
+            control: BrainControl::new(),
+        }
+    }
+}
+
+/// Progress + confirmation + clarification channel to the phone.
+pub trait PhoneChannel: Send + Sync {
+    /// Plain-English progress line ("Opening Chrome", "Done: ...").
+    fn progress(&self, message: &str);
+    /// Progress with step position and timing, for surfaces
+    /// that show "step 3 of 15 · 1.2s" (the phone already reads
+    /// `step` / `maxSteps` / `durationMs` on `brain_progress`).
+    /// Default: plain progress text; the desk/phone adapters
+    /// override it to carry the numbers through.
+    fn progress_step(
+        &self,
+        message: &str,
+        _step: usize,
+        _max_steps: usize,
+        _duration_ms: Option<u64>,
+    ) {
+        self.progress(message);
+    }
+    /// Show-me marker for the overlay/phone. Default: progress text;
+    /// the dispatcher adapter broadcasts the annotation JSON.
+    fn annotation(&self, annotation: &Annotation) {
+        self.progress(&format!(
+            "Here it is: {} - marked on your screen.",
+            annotation.label
+        ));
+    }
+    /// Yes/no confirmation for a destructive or risky step.
+    fn confirm<'a>(&'a self, message: &'a str, timeout: Duration) -> BoxFuture<'a, AskResult>;
+    /// One short question; `None` on timeout / no phone.
+    fn ask_question<'a>(
+    &'a self,
+    question: &'a str,
+    timeout: Duration,
+    ) -> BoxFuture<'a, Option<String>>;
+}
+
+impl PhoneChannel for Arc<dyn PhoneChannel> {
+    fn progress(&self, message: &str) {
+        self.as_ref().progress(message);
+    }
+    fn progress_step(
+        &self,
+        message: &str,
+        step: usize,
+        max_steps: usize,
+        duration_ms: Option<u64>,
+    ) {
+        self.as_ref().progress_step(message, step, max_steps, duration_ms);
+    }
+    fn annotation(&self, annotation: &Annotation) {
+        self.as_ref().annotation(annotation);
+    }
+    fn confirm<'a>(&'a self, message: &'a str, timeout: Duration) -> BoxFuture<'a, AskResult> {
+        self.as_ref().confirm(message, timeout)
+    }
+    fn ask_question<'a>(
+    &'a self,
+    question: &'a str,
+    timeout: Duration,
+    ) -> BoxFuture<'a, Option<String>> {
+        self.as_ref().ask_question(question, timeout)
+    }
+}
+
+/// Progress / confirmation / clarification routing for dual mode.
+/// Progress goes to the originating surface AND the phone (so a desk
+/// task is visible on the phone and vice versa the phone task stays
+/// on the phone). Confirmations and clarification questions are
+/// asked on both surfaces; the first real answer wins. A surface
+/// with nobody there (no phone connected, desk window closed)
+/// simply never answers decisively and the other surface decides.
+pub struct DualSurfaceChannel<'a> {
+    pub source: GoalSource,
+    channels: Vec<Box<dyn PhoneChannel + 'a>>,
+}
+
+impl<'a> DualSurfaceChannel<'a> {
+    /// `desk` is the Windows app surface (GUI implements
+    /// [`PhoneChannel`] for its window/toast + input box); `phone`
+    /// is the phone channel. Desk goals mirror to the phone; phone
+    /// goals stay on the phone (the desk still sees the final
+    /// result through the app status, not duplicate prompts).
+    pub fn new(
+    source: GoalSource,
+    desk: Option<Arc<dyn PhoneChannel>>,
+    phone: Option<Box<dyn PhoneChannel + 'a>>,
+    ) -> Self {
+        let mut channels: Vec<Box<dyn PhoneChannel + 'a>> = Vec::new();
+        if source.is_desk() {
+            if let Some(desk) = desk {
+                channels.push(Box::new(desk));
+            }
+        }
+        if let Some(phone) = phone {
+            channels.push(phone);
+        }
+        Self { source, channels }
+    }
+    pub fn channel_count(&self) -> usize {
+        self.channels.len()
+    }
+}
+
+impl PhoneChannel for DualSurfaceChannel<'_> {
+    fn progress(&self, message: &str) {
+        for channel in &self.channels {
+            channel.progress(message);
+        }
+    }
+    fn progress_step(
+        &self,
+        message: &str,
+        step: usize,
+        max_steps: usize,
+        duration_ms: Option<u64>,
+    ) {
+        for channel in &self.channels {
+            channel.progress_step(message, step, max_steps, duration_ms);
+        }
+    }
+    fn annotation(&self, annotation: &Annotation) {
+        for channel in &self.channels {
+            channel.annotation(annotation);
+        }
+    }
+    fn confirm<'a>(&'a self, message: &'a str, timeout: Duration) -> BoxFuture<'a, AskResult> {
+        Box::pin(async move {
+            let pending: Vec<BoxFuture<'a, AskResult>> = self
+                .channels
+                .iter()
+                .map(|c| c.confirm(message, timeout))
+                .collect();
+            let (decisive, last) = race_surfaces(pending, |r| {
+                matches!(r, AskResult::Approved | AskResult::Denied)
+            })
+                .await;
+            decisive.or(last).unwrap_or(AskResult::NoSessions)
+        })
+    }
+    fn ask_question<'a>(
+    &'a self,
+    question: &'a str,
+    timeout: Duration,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let pending: Vec<BoxFuture<'a, Option<String>>> = self
+                .channels
+                .iter()
+                .map(|c| c.ask_question(question, timeout))
+                .collect();
+            let (decisive, _last) =
+            race_surfaces(pending, |a: &Option<String>| a.is_some()).await;
+            decisive.flatten()
+        })
+    }
+}
+
+
+/// Race several surface futures: every future is polled at least
+/// once first (so the question/confirmation is actually SENT to
+/// every surface), then the first decisive answer wins. Returns
+/// (decisive answer, last non-decisive answer).
+async fn race_surfaces<T>(
+pending: Vec<BoxFuture<'_, T>>,
+decisive: impl Fn(&T) -> bool,
+) -> (Option<T>, Option<T>) {
+    struct NoopWaker;
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+    let mut last: Option<T> = None;
+    let mut still_pending: Vec<BoxFuture<'_, T>> = Vec::new();
+    let mut winner: Option<T> = None;
+    // Scoped so the non-Send Context is dropped before any await.
+    {
+        let waker = std::task::Waker::from(Arc::new(NoopWaker));
+        let mut cx = std::task::Context::from_waker(&waker);
+        for mut future in pending {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(value) => {
+                    if winner.is_none() && decisive(&value) {
+                        winner = Some(value);
+                    } else if winner.is_none() {
+                        last = Some(value);
+                    }
+                    // Keep priming the remaining surfaces even after a
+                    // winner, so every surface receives the prompt.
+                }
+                std::task::Poll::Pending => still_pending.push(future),
+            }
+        }
+    }
+    if let Some(value) = winner {
+        return (Some(value), last);
+    }
+    let mut pending = still_pending;
+    while !pending.is_empty() {
+        let (value, _index, rest) = futures_util::future::select_all(pending).await;
+        pending = rest;
+        if decisive(&value) {
+            return (Some(value), last);
+        }
+        last = Some(value);
+    }
+    (None, last)
+}
+
+/// Screenshot source for the loop (masked capture on the real PC).
+pub trait ScreenSource: Send + Sync {
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<Capture, CmdError>>;
+    /// Capture the chosen display ("all"/"primary"/index). Default
+    /// ignores the choice; the dispatcher adapter honors it with the
+    /// same permission + masking rules as the default capture.
+    fn capture_monitor<'a>(
+    &'a self,
+    _monitor: &'a str,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        self.capture()
+    }
+    /// Foreground window title right now, for recipe expect
+    /// checks. `None` = cannot tell (never treated as a match).
+    fn foreground_title<'a>(&'a self) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+    /// Clipboard text right now, for recipe expect checks.
+    /// `None` = cannot tell. Only ever compared locally against
+    /// the recipe's expected text; never sent to a provider.
+    fn clipboard_text<'a>(&'a self) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Per-step context the loop hands the executor: user settings
+/// (mouse speed, monitor, pause guard) and the live control handle
+/// (agent-cursor baseline for the never-click-over-the-user guard).
+#[derive(Clone)]
+pub struct StepContext {
+    pub settings: BrainSettings,
+    pub control: BrainControl,
+}
+
+/// Error prefix an executor returns when it refused to click/type
+/// because the user took the mouse/keyboard. The loop pauses and
+/// re-plans instead of counting it as a failure.
+pub const USER_INPUT_ERROR_PREFIX: &str = "user_input:";
+
+/// Executes one validated action. Wait actions are handled by the
+/// loop itself and never reach the executor.
+pub trait ActionExecutor: Send + Sync {
+    fn execute<'a>(
+    &'a self,
+    action: &'a BrainAction,
+    screen: Option<&'a Capture>,
+    ) -> BoxFuture<'a, Result<String, String>>;
+    /// Execute with settings/control context. Default ignores the
+    /// context; the dispatcher adapter uses it for monitor mapping,
+    /// pointer animation and the user-input click guard.
+    fn execute_with_context<'a>(
+    &'a self,
+    action: &'a BrainAction,
+    screen: Option<&'a Capture>,
+    _context: &'a StepContext,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.execute(action, screen)
+    }
+    /// Annotation for a click action in show-me mode (absolute pixel
+    /// position when the executor knows the display rect).
+    fn annotate(&self, action: &BrainAction, context: &StepContext) -> Option<Annotation> {
+        annotation_for_click(action, None, &context.settings.monitor.capture_param())
+    }
+    /// True when the executor already asks the phone itself for this
+    /// action (the dispatcher's permission gate), so the loop must
+    /// not ask a second time.
+    fn handles_own_confirmation(&self, _action: &BrainAction) -> bool {
+        false
+    }
+}
+
+// ---------------------------------------------------------------------
+// Recipes: successful complex tasks repeat locally, no API call
+// ---------------------------------------------------------------------
+
+/// What a saved recipe expects to be true when it finishes,
+/// checked locally after a replay (no OCR, no provider call):
+/// the foreground window title contains `text`, or the
+/// clipboard contains `text`. Set automatically when a task
+/// waited for a window (that title), or by hand in
+/// `recipes.json` as `{"kind":"clipboard","text":"..."}` /
+/// `{"kind":"window_title","text":"..."}`. A mismatch fails
+/// the replay honestly; when the title/clipboard cannot be
+/// read at all, the result says it could not verify instead
+/// of claiming success it did not check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeExpect {
+    /// "window_title" | "clipboard"
+    pub kind: String,
+    pub text: String,
+}
+
+impl RecipeExpect {
+    pub fn window_title(text: impl Into<String>) -> Self {
+        Self { kind: "window_title".to_string(), text: text.into() }
+    }
+    pub fn describe(&self) -> String {
+        match self.kind.as_str() {
+            "clipboard" => format!("the clipboard to contain \"{}\"", self.text),
+            _ => format!("a window titled \"{}\"", self.text),
+        }
+    }
+}
+
+/// Outcome of checking a recipe expect after replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectVerdict {
+    Verified,
+    /// Checked, and it is not true. Carries what was seen.
+    Mismatch { seen: String },
+    /// Could not check (no title/clipboard readable). Carries why.
+    CouldNotVerify { why: String },
+}
+
+/// Pure expect check against what could be read locally.
+/// Contains-match, case-insensitive: window titles and
+/// clipboard text rarely match a saved string exactly.
+pub fn check_expect(
+    expect: &RecipeExpect,
+    window_title: Option<&str>,
+    clipboard: Option<&str>,
+) -> ExpectVerdict {
+    let (seen, what) = match expect.kind.as_str() {
+        "clipboard" => (clipboard, "clipboard"),
+        "window_title" => (window_title, "window title"),
+        other => {
+            return ExpectVerdict::CouldNotVerify {
+                why: format!("unknown expect kind \"{other}\""),
+            }
+        }
+    };
+    match seen {
+        None => ExpectVerdict::CouldNotVerify {
+            why: format!("the {what} could not be read on this PC"),
+        },
+        Some(seen) if seen.to_lowercase().contains(&expect.text.to_lowercase()) => {
+            ExpectVerdict::Verified
+        }
+        Some(seen) => ExpectVerdict::Mismatch {
+            seen: seen.chars().take(120).collect(),
+        },
+    }
+}
+
+/// The expect to store with a freshly saved recipe: the last
+/// window the task waited for is the strongest local signal
+/// that it landed where it meant to. No wait step, no expect
+/// (the brain verified the fresh run from screenshots).
+pub fn derive_expect(steps: &[BrainAction]) -> Option<RecipeExpect> {
+    steps.iter().rev().find_map(|step| match step {
+        BrainAction::WaitForWindow { title, .. } if !title.trim().is_empty() => {
+            Some(RecipeExpect::window_title(title.trim()))
+        }
+        _ => None,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Recipe {
+    pub id: String,
+    /// Normalized goal words used for matching similar goals.
+    pub goal_pattern: String,
+    /// The goal as the user originally said it.
+    pub goal_example: String,
+    pub steps: Vec<BrainAction>,
+    pub done_message: String,
+    pub enabled: bool,
+    pub replay_count: u32,
+    pub success_count: u32,
+    pub failure_count: u32,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    /// Optional finish-line check for replays (see
+    /// [`RecipeExpect`]). Old recipes.json files have none.
+    #[serde(default)]
+    pub expect: Option<RecipeExpect>,
+}
+
+pub trait RecipeStore: Send + Sync {
+    /// Best enabled recipe for a similar goal, if any.
+    fn find(&self, goal: &str) -> Option<Recipe>;
+    fn save(&self, recipe: Recipe);
+    /// Replace by id (replay counters, disable on failure).
+    fn update(&self, recipe: Recipe);
+    fn list(&self) -> Vec<Recipe>;
+}
+
+/// Normalize a goal for matching: lowercase, words only.
+pub fn normalize_goal(goal: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in goal.chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+            last_space = false;
+        } else if !last_space {
+            out.push(' ');
+            last_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn goal_tokens(normalized: &str) -> HashSet<&str> {
+    normalized.split_whitespace().collect()
+}
+
+/// Similarity 0.0-1.0 between two goals (word-set overlap). Exact
+/// normalized match is 1.0.
+pub fn goal_similarity(a: &str, b: &str) -> f64 {
+    let (na, nb) = (normalize_goal(a), normalize_goal(b));
+    if na.is_empty() || nb.is_empty() {
+        return 0.0;
+    }
+    if na == nb {
+        return 1.0;
+    }
+    let (ta, tb) = (goal_tokens(&na), goal_tokens(&nb));
+    let common = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        common / union
+    }
+}
+
+/// A goal counts as "similar" at this word overlap or better.
+pub const RECIPE_MATCH_THRESHOLD: f64 = 0.55;
+
+fn best_recipe(recipes: &[Recipe], goal: &str) -> Option<Recipe> {
+    recipes
+        .iter()
+        .filter(|r| r.enabled && !r.steps.is_empty())
+        .map(|r| (goal_similarity(goal, &r.goal_example), r))
+        .filter(|(score, _)| *score >= RECIPE_MATCH_THRESHOLD)
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, r)| r.clone())
+}
+
+/// One slot that differs between the saved goal and the new goal
+/// (file name, search term, ...), substituted into the saved steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeSubstitution {
+    pub from: String,
+    pub to: String,
+}
+
+/// Words that never count as a recipe slot: fillers and politeness
+/// whose presence/absence does not change what the steps must do.
+const RECIPE_FILLER_WORDS: &[&str] = &[
+"please", "plz", "now", "ekhon", "to", "ta", "ti", "ekta", "ektu",
+"ar", "are", "mane", "asole", "oi", "je", "the", "a", "an", "for",
+"me", "amake", "amar", "dao", "daw", "koro", "koren", "korun",
+"একটু", "তো", "টা", "টি", "একটা", "এখন", "দাও", "করো", "করুন",
+];
+
+fn recipe_goal_tokens(goal: &str) -> Vec<String> {
+    goal.split_whitespace()
+        .map(|token| {
+        token
+            .trim_matches(|c: char| ",.!?;:\"'()[]{}".contains(c))
+            .to_string()
+    })
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn is_recipe_filler(token: &str) -> bool {
+    RECIPE_FILLER_WORDS.contains(&token.to_lowercase().as_str())
+}
+
+/// Slot substitutions between the saved goal and a new similar goal.
+/// Same-length goals diff per position; different lengths diff the
+/// changed middle span (common prefix/suffix trimmed). Filler-only
+/// differences produce no substitution.
+pub fn recipe_slot_substitutions(saved_goal: &str, new_goal: &str) -> Vec<RecipeSubstitution> {
+    let saved = recipe_goal_tokens(saved_goal);
+    let new = recipe_goal_tokens(new_goal);
+    let mut subs: Vec<RecipeSubstitution> = Vec::new();
+    let push = |from: String, to: String, subs: &mut Vec<RecipeSubstitution>| {
+        if from.eq_ignore_ascii_case(&to)
+            || from.split_whitespace().all(is_recipe_filler)
+            || to.split_whitespace().all(is_recipe_filler)
+        {
+            return;
+        }
+        if !subs.iter().any(|s| s.from.eq_ignore_ascii_case(&from)) {
+            subs.push(RecipeSubstitution { from, to });
+        }
+    };
+    if saved.len() == new.len() {
+        // Adjacent differing tokens are one slot ("lofi song" ->
+        // "jazz piano"), not two.
+        let mut i = 0;
+        while i < saved.len() {
+            if saved[i].eq_ignore_ascii_case(&new[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < saved.len() && !saved[i].eq_ignore_ascii_case(&new[i]) {
+                i += 1;
+            }
+            push(saved[start..i].join(" "), new[start..i].join(" "), &mut subs);
+        }
+        return subs;
+    }
+    let mut prefix = 0;
+    while prefix < saved.len()
+        && prefix < new.len()
+        && saved[prefix].eq_ignore_ascii_case(&new[prefix])
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < saved.len() - prefix
+        && suffix < new.len() - prefix
+        && saved[saved.len() - 1 - suffix].eq_ignore_ascii_case(&new[new.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+    let old_span = &saved[prefix..saved.len() - suffix];
+    let new_span = &new[prefix..new.len() - suffix];
+    // Only a bounded slot (a name / search phrase), not a new task.
+    if !old_span.is_empty() && !new_span.is_empty() && old_span.len() <= 6 && new_span.len() <= 6 {
+        push(old_span.join(" "), new_span.join(" "), &mut subs);
+    }
+    subs
+}
+
+fn substitute_in_text(text: &str, subs: &[RecipeSubstitution]) -> (String, bool) {
+    let mut out = text.to_string();
+    let mut changed = false;
+    for sub in subs {
+        // Case-insensitive substring replacement (file names and
+        // search terms keep the new goal's exact spelling).
+        let haystack = out.to_lowercase();
+        let needle = sub.from.to_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        let mut rebuilt = String::new();
+        let mut rest = out.as_str();
+        let mut rest_lower = haystack.as_str();
+        let mut hit = false;
+        while let Some(at) = rest_lower.find(&needle) {
+            // `at` is a byte index into the lowercased copy; lengths
+            // can differ for some Unicode, so only splice when the
+            // boundary is valid in the original too.
+            if !rest.is_char_boundary(at) {
+                break;
+            }
+            rebuilt.push_str(&rest[..at]);
+            rebuilt.push_str(&sub.to);
+            let skip = at + sub.from.len();
+            if skip > rest.len() || !rest.is_char_boundary(skip) {
+                rebuilt = out.clone();
+                hit = false;
+                break;
+            }
+            rest = &rest[skip..];
+            rest_lower = &rest_lower[at + needle.len()..];
+            hit = true;
+        }
+        if hit {
+            rebuilt.push_str(rest);
+            out = rebuilt;
+            changed = true;
+        }
+    }
+    (out, changed)
+}
+
+fn substitute_in_value(value: &mut Value, subs: &[RecipeSubstitution]) -> bool {
+    match value {
+        Value::String(text) => {
+            let (replaced, changed) = substitute_in_text(text, subs);
+            if changed {
+                *text = replaced;
+            }
+            changed
+        }
+        Value::Array(items) => items.iter_mut().map(|v| substitute_in_value(v, subs)).any(|c| c),
+        Value::Object(map) => map.values_mut().map(|v| substitute_in_value(v, subs)).any(|c| c),
+        _ => false,
+    }
+}
+
+/// Result of fitting a saved recipe to a new goal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParameterizedRecipe {
+    /// Replay these steps (slots substituted when `substitutions`
+    /// is non-empty; identical steps for a filler-only difference).
+    Ready {
+        steps: Vec<BrainAction>,
+        done_message: String,
+        substitutions: Vec<RecipeSubstitution>,
+        /// Finish-line check, slot-substituted like the steps.
+        expect: Option<RecipeExpect>,
+    },
+    /// The goal differs in a way the saved steps cannot honor
+    /// (changed content that appears in no step): do it fresh with
+    /// the brain instead of silently replaying the old task.
+    NotApplicable { reason: String },
+}
+
+/// Fit `recipe` to `new_goal`: detect the differing slot(s) against
+/// the saved goal and substitute them into type/search/open/click
+/// steps and catalog params.
+pub fn parameterize_recipe(recipe: &Recipe, new_goal: &str) -> ParameterizedRecipe {
+    let subs = recipe_slot_substitutions(&recipe.goal_example, new_goal);
+    if subs.is_empty() {
+        // Filler-only (or no) difference: but only when the goals
+        // really are the same task modulo fillers. A content change
+        // our span logic refused (too long / one-sided) must not
+        // replay the old steps.
+        let saved_content: Vec<String> = recipe_goal_tokens(&recipe.goal_example)
+            .into_iter()
+            .filter(|t| !is_recipe_filler(t))
+            .map(|t| t.to_lowercase())
+            .collect();
+        let new_content: Vec<String> = recipe_goal_tokens(new_goal)
+            .into_iter()
+            .filter(|t| !is_recipe_filler(t))
+            .map(|t| t.to_lowercase())
+            .collect();
+        if saved_content != new_content {
+            return ParameterizedRecipe::NotApplicable {
+                reason: "the new goal differs from the saved one in a way the saved steps cannot adjust".to_string(),
+            };
+        }
+        return ParameterizedRecipe::Ready {
+            steps: recipe.steps.clone(),
+            done_message: recipe.done_message.clone(),
+            substitutions: Vec::new(),
+            expect: recipe.expect.clone(),
+        };
+    }
+    let mut steps = recipe.steps.clone();
+    let mut applied = vec![false; subs.len()];
+    for step in steps.iter_mut() {
+        match step {
+            BrainAction::TypeText { text }
+            | BrainAction::OpenApp { name: text }
+            | BrainAction::OpenFolder { path: text }
+            | BrainAction::OpenUrl { url: text }
+            | BrainAction::Click { target: text, .. }
+            | BrainAction::Drag { target: text, .. } => {
+                for (i, sub) in subs.iter().enumerate() {
+                    let (replaced, changed) =
+                    substitute_in_text(text, std::slice::from_ref(sub));
+                    if changed {
+                        *text = replaced;
+                        applied[i] = true;
+                    }
+                }
+            }
+            BrainAction::Catalog { params, .. } => {
+                for (i, sub) in subs.iter().enumerate() {
+                    let mut value = Value::Object(params.clone());
+                    if substitute_in_value(&mut value, std::slice::from_ref(sub)) {
+                        if let Value::Object(map) = value {
+                            *params = map;
+                        }
+                        applied[i] = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if applied.iter().any(|done| !done) {
+        let missing: Vec<&str> = subs
+            .iter()
+            .zip(applied.iter())
+            .filter(|(_, done)| !**done)
+            .map(|(sub, _)| sub.from.as_str())
+            .collect();
+        return ParameterizedRecipe::NotApplicable {
+            reason: format!(
+            "the saved steps never mention \"{}\", so they cannot be adjusted to the new goal",
+            missing.join(", ")
+            ),
+        };
+    }
+    let (done_message, _) = substitute_in_text(&recipe.done_message, &subs);
+    let expect = recipe.expect.as_ref().map(|expect| RecipeExpect {
+        kind: expect.kind.clone(),
+        text: substitute_in_text(&expect.text, &subs).0,
+    });
+    ParameterizedRecipe::Ready { steps, done_message, substitutions: subs, expect }
+}
+
+#[derive(Default)]
+pub struct InMemoryRecipeStore {
+    recipes: Mutex<Vec<Recipe>>,
+}
+
+impl RecipeStore for InMemoryRecipeStore {
+    fn find(&self, goal: &str) -> Option<Recipe> {
+        best_recipe(&self.recipes.lock().unwrap(), goal)
+    }
+    fn save(&self, recipe: Recipe) {
+        let mut all = self.recipes.lock().unwrap();
+        all.retain(|r| r.id != recipe.id);
+        all.push(recipe);
+    }
+    fn update(&self, recipe: Recipe) {
+        self.save(recipe);
+    }
+    fn list(&self) -> Vec<Recipe> {
+        self.recipes.lock().unwrap().clone()
+    }
+}
+
+/// JSON file recipe store (next to config.json by default). Writes go
+/// through a temp file + rename so a crash cannot corrupt the list.
+pub struct FileRecipeStore {
+    path: PathBuf,
+    recipes: Mutex<Vec<Recipe>>,
+}
+
+impl FileRecipeStore {
+    pub fn new(path: PathBuf) -> Self {
+        let recipes = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<Recipe>>(&text).ok())
+            .unwrap_or_default();
+        Self { path, recipes: Mutex::new(recipes) }
+    }
+    /// `%APPDATA%\RemotePcAgent\recipes.json` (same folder as config).
+    pub fn default_path() -> PathBuf {
+        crate::config::config_path()
+            .parent()
+            .map(|dir| dir.join("recipes.json"))
+            .unwrap_or_else(|| PathBuf::from("recipes.json"))
+    }
+    fn persist(&self, recipes: &[Recipe]) {
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        if let Ok(text) = serde_json::to_string_pretty(recipes) {
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.path);
+            }
+        }
+    }
+}
+
+impl RecipeStore for FileRecipeStore {
+    fn find(&self, goal: &str) -> Option<Recipe> {
+        best_recipe(&self.recipes.lock().unwrap(), goal)
+    }
+    fn save(&self, recipe: Recipe) {
+        let mut all = self.recipes.lock().unwrap();
+        all.retain(|r| r.id != recipe.id);
+        all.push(recipe);
+        self.persist(&all);
+    }
+    fn update(&self, recipe: Recipe) {
+        self.save(recipe);
+    }
+    fn list(&self) -> Vec<Recipe> {
+        self.recipes.lock().unwrap().clone()
+    }
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+// ---------------------------------------------------------------------
+// The loop
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrainStatus {
+    Done,
+    Cannot,
+    Stuck,
+    Stopped,
+    MaxSteps,
+    ProviderError,
+    ClarificationTimeout,
+    /// User said no to a destructive/risky step; task stopped.
+    Denied,
+    Failed,
+    /// No brain connected and no saved recipe matched.
+    NoBrain,
+}
+
+impl BrainStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BrainStatus::Done => "done",
+            BrainStatus::Cannot => "cannot",
+            BrainStatus::Stuck => "stuck",
+            BrainStatus::Stopped => "stopped",
+            BrainStatus::MaxSteps => "max_steps",
+            BrainStatus::ProviderError => "provider_error",
+            BrainStatus::ClarificationTimeout => "clarification_timeout",
+            BrainStatus::Denied => "denied",
+            BrainStatus::Failed => "failed",
+            BrainStatus::NoBrain => "no_brain",
+        }
+    }
+    pub fn is_success(&self) -> bool {
+        matches!(self, BrainStatus::Done)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BrainOutcome {
+    pub status: BrainStatus,
+    /// Desk voice / desk type / phone: where the goal came from.
+    pub source: GoalSource,
+    /// Plain-English final message for the phone.
+    pub message: String,
+    pub steps_taken: usize,
+    /// Which brain ran the task ("ChatGPT", "Gemini free", "Saved recipe").
+    pub brain_label: Option<String>,
+    pub recipe_saved: bool,
+    pub recipe_replayed: bool,
+    /// Show-me marker, when the goal asked where something is.
+    pub annotation: Option<Annotation>,
+    pub history: Vec<StepRecord>,
+    /// Recipe expect verdict after a replay: "verified",
+    /// "mismatch: ...", or "could not verify: ...".
+    pub expect_check: Option<String>,
+}
+
+impl BrainOutcome {
+    fn new(status: BrainStatus, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            source: GoalSource::Phone,
+            message: message.into(),
+            steps_taken: 0,
+            brain_label: None,
+            recipe_saved: false,
+            recipe_replayed: false,
+            annotation: None,
+            history: Vec::new(),
+            expect_check: None,
+        }
+    }
+    pub fn to_json(&self) -> Value {
+        json!({
+            "brainStatus": self.status.as_str(),
+            "goalSource": self.source.as_str(),
+            "brain": self.brain_label,
+            "stepsTaken": self.steps_taken,
+            "recipeSaved": self.recipe_saved,
+            "recipeReplayed": self.recipe_replayed,
+            "annotation": self.annotation.as_ref().map(|a| a.to_json()),
+            "expectCheck": self.expect_check,
+            "history": self.history.iter().map(|record| json!({
+                "step": record.step,
+                "progress": record.progress,
+                "ok": record.ok,
+                "durationMs": record.duration_ms,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Everything the loop needs, borrowed. The dispatcher builds this
+/// from its own adapters; tests build it from mocks.
+pub struct BrainDeps<'a> {
+    /// Desk voice / desk type / phone. Same pipeline; only the
+    /// progress/clarification routing differs (see
+    /// [`DualSurfaceChannel`]).
+    pub source: GoalSource,
+    pub router: &'a BrainRouter,
+    pub screen: &'a dyn ScreenSource,
+    pub executor: &'a dyn ActionExecutor,
+    pub phone: &'a dyn PhoneChannel,
+    pub recipes: Option<&'a dyn RecipeStore>,
+    pub config: &'a BrainConfig,
+    pub cancel: &'a CancelToken,
+}
+
+/// Owned engine for the GUI crate: hold the router + stores once,
+/// run goals as they arrive.
+pub struct BrainEngine {
+    pub router: BrainRouter,
+    pub recipes: Arc<dyn RecipeStore>,
+    pub config: BrainConfig,
+}
+
+impl BrainEngine {
+    pub fn new(router: BrainRouter, recipes: Arc<dyn RecipeStore>, config: BrainConfig) -> Self {
+        Self { router, recipes, config }
+    }
+    pub fn status_line(&self) -> String {
+        self.router.status_line()
+    }
+    pub async fn run(
+    &self,
+    goal: &str,
+    source: GoalSource,
+    screen: &dyn ScreenSource,
+    executor: &dyn ActionExecutor,
+    phone: &dyn PhoneChannel,
+    cancel: &CancelToken,
+    ) -> BrainOutcome {
+        run_brain_loop(
+        goal,
+        &BrainDeps {
+            source,
+            router: &self.router,
+            screen,
+            executor,
+            phone,
+            recipes: Some(self.recipes.as_ref()),
+            config: &self.config,
+            cancel,
+        },
+        )
+            .await
+    }
+}
+
+/// What the screen looked like, for "did that step do anything?".
+///
+/// Comparing whole files is no use: a blinking caret or the clock
+/// changes the file, and the loop would think a dead click worked.
+/// So the picture is compared by how many pixels really changed.
+#[derive(Clone)]
+pub struct ScreenPrint {
+    hash: u64,
+    gray: Option<Arc<image::GrayImage>>,
+}
+
+/// A caret is about 40 changed pixels; one typed word is over 100.
+const CHANGED_PIXELS: usize = 60;
+const CHANGED_LUMA: u8 = 48;
+
+impl ScreenPrint {
+    pub fn new(capture: &Capture) -> Self {
+        // FNV-1a: equal files need no closer look.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in capture.bytes.iter().copied().chain(
+            capture.width.to_le_bytes().into_iter().chain(capture.height.to_le_bytes()),
+        ) {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let gray = image::load_from_memory(&capture.bytes).ok().map(|i| Arc::new(i.into_luma8()));
+        Self { hash, gray }
+    }
+
+    /// Did something a person would notice change?
+    pub fn changed_since(&self, before: &ScreenPrint) -> bool {
+        if self.hash == before.hash {
+            return false;
+        }
+        match (&self.gray, &before.gray) {
+            (Some(now), Some(then)) if now.dimensions() == then.dimensions() => {
+                now.as_raw()
+                    .iter()
+                    .zip(then.as_raw())
+                    .filter(|(a, b)| a.abs_diff(**b) > CHANGED_LUMA)
+                    .take(CHANGED_PIXELS)
+                    .count()
+                    >= CHANGED_PIXELS
+            }
+            _ => true,
+        }
+    }
+}
+
+fn screen_changed(before: &Option<ScreenPrint>, after: &Option<ScreenPrint>) -> Option<bool> {
+    match (before, after) {
+        (Some(before), Some(after)) => Some(after.changed_since(before)),
+        _ => None,
+    }
+}
+
+/// Steps that show something on the screen when they work. A volume
+/// change or a copy leaves the picture alone, and that is fine.
+fn should_show(action: &BrainAction) -> bool {
+    matches!(
+        action,
+        BrainAction::Click { .. }
+            | BrainAction::Drag { .. }
+            | BrainAction::TypeText { .. }
+            | BrainAction::OpenApp { .. }
+            | BrainAction::OpenUrl { .. }
+            | BrainAction::OpenFolder { .. }
+            | BrainAction::Scroll { .. }
+    )
+}
+
+/// Await a future, but give up (None) as soon as Stop is pressed.
+async fn with_cancel<F: std::future::Future>(future: F, cancel: &CancelToken) -> Option<F::Output> {
+    tokio::pin!(future);
+    loop {
+        if cancel.cancelled() {
+            return None;
+        }
+        tokio::select! {
+            output = &mut future => return Some(output),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
+}
+
+/// Sleep in small slices so Stop interrupts waits promptly.
+/// Returns false when cancelled.
+async fn sleep_cancellable(duration: Duration, cancel: &CancelToken) -> bool {
+    let mut left = duration;
+    while !left.is_zero() {
+        if cancel.cancelled() {
+            return false;
+        }
+        let slice = left.min(Duration::from_millis(100));
+        tokio::time::sleep(slice).await;
+        left -= slice;
+    }
+    !cancel.cancelled()
+}
+
+/// How long to wait before asking the AI again, or `None` when asking
+/// again cannot help (a wrong key, a used-up plan).
+fn retry_pause(err: &ProviderError, tries: usize, base: Duration) -> Option<Duration> {
+    let worth_it = err.retryable || err.http_status.is_none();
+    if !worth_it || tries >= 2 {
+        return None;
+    }
+    // "Too many requests" clears in seconds, not at once.
+    let base = if err.http_status == Some(429) { base * 5 } else { base };
+    Some(base * (1 + 2 * tries as u32))
+}
+
+struct LoopState {
+    history: Vec<StepRecord>,
+    executed: Vec<BrainAction>,
+    steps_taken: usize,
+    brain_label: Option<String>,
+    clarifications: usize,
+    /// Times the brain wanted to type right after typing.
+    retyped: usize,
+    no_progress_streak: usize,
+    failure_streak: usize,
+    invalid_streak: usize,
+    last_signature: Option<String>,
+    same_action_streak: usize,
+    /// Pushbacks used so far (cannot / stuck / repeated failures).
+    recovery_used: usize,
+    /// Destructive things the user already said yes to in this task:
+    /// ask once, then execute fully without re-asking.
+    confirmed: HashSet<String>,
+    input_guard: InputGuard,
+}
+
+impl LoopState {
+    fn outcome(&self, status: BrainStatus, message: impl Into<String>) -> BrainOutcome {
+        BrainOutcome {
+            status,
+            source: GoalSource::Phone,
+            message: message.into(),
+            steps_taken: self.steps_taken,
+            brain_label: self.brain_label.clone(),
+            recipe_saved: false,
+            recipe_replayed: false,
+            annotation: None,
+            history: self.history.clone(),
+            expect_check: None,
+        }
+    }
+}
+
+/// Capture for the brain. A masked screen is NEVER sent to a provider:
+/// it becomes `None` plus an honest note. Capture failure likewise.
+async fn capture_for_brain(
+deps: &BrainDeps<'_>,
+) -> (Option<Capture>, Option<String>, Option<ScreenPrint>) {
+    match deps
+        .screen
+        .capture_monitor(&deps.config.settings.monitor.capture_param())
+        .await
+    {
+        Ok(capture) => {
+            let print = ScreenPrint::new(&capture);
+            if capture.masked {
+                (
+                None,
+                Some(
+                "The screen is hidden for privacy right now (sensitive screen). \
+ You cannot see it; act carefully or finish with cannot."
+                    .to_string(),
+                ),
+                Some(print),
+                )
+            } else {
+                (Some(capture), None, Some(print))
+            }
+        }
+        Err(err) => (
+        None,
+        Some(format!("Screenshot failed ({}). You cannot see the screen this step.", err.code)),
+        None,
+        ),
+    }
+}
+
+/// Pause-on-user-input guard. Baseline = where the agent last left
+/// the pointer; if the cursor is far from there, or keys/mouse
+/// buttons are down at a step boundary, the user's hands are on the
+/// PC and the agent must not click/type over them.
+struct InputGuard {
+    baseline: Option<(i64, i64)>,
+}
+
+const USER_CURSOR_DRIFT_PX: f64 = 28.0;
+
+impl InputGuard {
+    fn new(deps: &BrainDeps<'_>) -> Self {
+        let baseline = deps.config.control.probe().snapshot().cursor;
+        if let Some(pos) = baseline {
+            deps.config.control.note_agent_cursor(pos);
+        }
+        Self { baseline }
+    }
+
+    fn expected_cursor(&self, deps: &BrainDeps<'_>) -> Option<(i64, i64)> {
+        deps.config.control.agent_cursor().or(self.baseline)
+    }
+
+    /// Why the user seems to have taken over, if they have.
+    fn user_active_reason(&self, deps: &BrainDeps<'_>) -> Option<String> {
+        if deps.config.control.is_paused() {
+            return Some("Paused by you.".to_string());
+        }
+        if !deps.config.settings.pause_on_user_input {
+            return None;
+        }
+        let snapshot = deps.config.control.probe().snapshot();
+        if snapshot.typing {
+            return Some("You are typing on the PC, so I paused.".to_string());
+        }
+        if snapshot.mouse_button_down {
+            return Some("You are using the mouse, so I paused.".to_string());
+        }
+        if let (Some(now), Some(expected)) = (snapshot.cursor, self.expected_cursor(deps)) {
+            let drift = (((now.0 - expected.0).pow(2) + (now.1 - expected.1).pow(2)) as f64).sqrt();
+            if drift > USER_CURSOR_DRIFT_PX {
+                return Some("You moved the mouse, so I paused.".to_string());
+            }
+        }
+        None
+    }
+
+    /// Accept wherever the cursor rests now as the new baseline
+    /// (after a pause resumes, or the user clicked Yes on the desk).
+    fn rebaseline(&mut self, deps: &BrainDeps<'_>) {
+        self.baseline = deps.config.control.probe().snapshot().cursor;
+        if let Some(pos) = self.baseline {
+            deps.config.control.note_agent_cursor(pos);
+        }
+    }
+
+    /// After the agent's own click: baseline is the click target the
+    /// executor recorded, not wherever the cursor drifted since.
+    fn note_agent_action(&mut self, deps: &BrainDeps<'_>, action: &BrainAction) {
+        if matches!(action, BrainAction::Click { .. } | BrainAction::Drag { .. }) {
+            self.baseline = deps.config.control.agent_cursor().or(self.baseline);
+        }
+    }
+}
+
+enum PauseOutcome {
+    NotPaused,
+    Resumed,
+    /// A redirect arrived while paused; caller applies it and
+    /// re-checks from the top (the pause may still be needed).
+    RedirectPending,
+}
+
+/// Wait while the user has the mouse/keyboard (or manual pause).
+/// Resumes after `pause_idle_resume` hands-off time, on
+/// `BrainControl::resume`, or after asking once when the pause
+/// exceeds `pause_max`. Stop interrupts instantly.
+async fn wait_while_user_active(
+deps: &BrainDeps<'_>,
+guard: &mut InputGuard,
+) -> Result<PauseOutcome, (BrainStatus, String)> {
+    let Some(reason) = guard.user_active_reason(deps) else {
+        return Ok(PauseOutcome::NotPaused);
+    };
+    let control = &deps.config.control;
+    let _ = control.take_resume_request(); // stale resume must not skip this pause
+    deps.phone.progress(&format!(
+    "{reason} I will continue when you stop, or press resume."
+    ));
+    control.emit(BrainEvent::Paused { reason });
+    let settings = &deps.config.settings;
+    let started = Instant::now();
+    let mut idle_since: Option<Instant> = None;
+    let mut last_cursor = control.probe().snapshot().cursor;
+    loop {
+        if deps.cancel.cancelled() {
+            return Err((BrainStatus::Stopped, "Stopped. Nothing more was done.".to_string()));
+        }
+        if control.has_redirect() {
+            return Ok(PauseOutcome::RedirectPending);
+        }
+        if control.take_resume_request() {
+            guard.rebaseline(deps);
+            break;
+        }
+        let snapshot = control.probe().snapshot();
+        let cursor_moving = match (snapshot.cursor, last_cursor) {
+            (Some(now), Some(before)) => {
+                (((now.0 - before.0).pow(2) + (now.1 - before.1).pow(2)) as f64).sqrt() > 4.0
+            }
+            _ => false,
+        };
+        last_cursor = snapshot.cursor;
+        if snapshot.hands_busy() || cursor_moving || control.is_paused() {
+            idle_since = None;
+        } else {
+            let since = *idle_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= settings.pause_idle_resume {
+                guard.rebaseline(deps);
+                break;
+            }
+        }
+        // Every answer to the continue question leaves the pause,
+        // so this can only ever be asked once.
+        if started.elapsed() >= settings.pause_max {
+            let message = "You are using the PC, so I paused the task. Continue it now?";
+            match with_cancel(
+            deps.phone.confirm(message, deps.config.confirm_timeout),
+            deps.cancel,
+            )
+                .await
+            {
+                None => {
+                    return Err((
+                    BrainStatus::Stopped,
+                    "Stopped. Nothing more was done.".to_string(),
+                    ))
+                }
+                Some(AskResult::Approved) => {
+                    control.resume();
+                    let _ = control.take_resume_request();
+                    guard.rebaseline(deps);
+                    break;
+                }
+                Some(_) => {
+                    return Err((
+                    BrainStatus::Denied,
+                    "You said not to continue, so I stopped the task.".to_string(),
+                    ))
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    deps.phone.progress("Continuing");
+    control.emit(BrainEvent::Resumed);
+    Ok(PauseOutcome::Resumed)
+}
+
+fn step_context(deps: &BrainDeps<'_>) -> StepContext {
+    StepContext {
+        settings: deps.config.settings.clone(),
+        control: deps.config.control.clone(),
+    }
+}
+
+/// Show-me mode for this goal: standing setting, per-goal control
+/// flag (parser/UI), or the goal's own words.
+fn annotate_mode(deps: &BrainDeps<'_>, goal: &str) -> bool {
+    deps.config.settings.annotate_only
+        || deps.config.control.annotate_only()
+        || detect_show_me_intent(goal)
+}
+
+/// Apply a mid-loop redirect, if one arrived. The old goal's
+/// executed steps and confirmations do not carry over.
+fn apply_redirect(deps: &BrainDeps<'_>, state: &mut LoopState, goal: &mut String, step: usize) -> bool {
+    let Some(new_goal) = deps.config.control.take_redirect() else {
+        return false;
+    };
+    deps.phone.progress(&format!("OK, changing to: {new_goal}"));
+    deps.config
+        .control
+        .emit(BrainEvent::Redirected { goal: new_goal.clone() });
+    state.history.push(StepRecord {
+        step,
+        action: json!({"action": "redirect", "goal": new_goal}),
+        progress: "Goal changed".to_string(),
+        result: format!(
+        "The user changed the goal mid-task from \"{goal}\" to \"{new_goal}\". \
+ Work on the new goal now; earlier steps are already done."
+        ),
+        ok: true,
+        screen_changed: None,
+        duration_ms: 0,
+    });
+    *goal = new_goal;
+    state.executed.clear();
+    state.confirmed.clear();
+    state.no_progress_streak = 0;
+    state.failure_streak = 0;
+    state.same_action_streak = 0;
+    state.last_signature = None;
+    true
+}
+
+/// Identity of a destructive thing for ask-once: the same catalog
+/// command / click target / key combo is asked about only once per
+/// task; after yes, it executes fully every time it is needed.
+fn confirm_key(action: &BrainAction) -> String {
+    match action {
+        BrainAction::Click { target, .. } => {
+            format!("click:{}", target.trim().to_lowercase())
+        }
+        BrainAction::Drag { target, .. } => {
+            format!("drag:{}", target.trim().to_lowercase())
+        }
+        BrainAction::KeyPress { keys } => format!("keys:{}", keys.to_lowercase()),
+        // A yes to renaming one file is not a yes to the next one.
+        other => other.signature(),
+    }
+}
+
+/// Confirm a destructive/risky step when needed. Ask once per task
+/// per destructive thing, then execute fully.
+/// Ok(true) = proceed, Ok(false) = user said no / no answer.
+async fn confirm_if_needed(
+deps: &BrainDeps<'_>,
+action: &BrainAction,
+confirmed: &mut HashSet<String>,
+guard: &mut InputGuard,
+) -> Result<bool, BrainStatus> {
+    // Destructive/risky always asks. Ask-every-action autonomy asks
+    // before every step that changes anything, every time (the
+    // ask-once cache below does not apply in that mode).
+    let ask_every = deps.config.settings.autonomy == Autonomy::AskEveryAction
+        && !matches!(
+    action,
+    BrainAction::Wait { .. }
+    | BrainAction::WaitForWindow { .. }
+    | BrainAction::Ask { .. }
+    | BrainAction::Done { .. }
+    | BrainAction::Cannot { .. }
+    );
+    // Ask-never-except-destructive: gated-but-undoable catalog
+    // steps (zip/rename) run without asking, matching the
+    // dispatcher gate; everything destructive/risky still asks.
+    if deps.config.settings.autonomy == Autonomy::AskNeverExceptDestructive {
+        if let BrainAction::Catalog { command, .. } = action {
+            if catalog::is_gated(command) && !catalog::is_dangerous(command) {
+                return Ok(true);
+            }
+        }
+    }
+    let Some(reason) = action.needs_confirmation().or_else(|| {
+        ask_every.then(|| "You asked me to check every action first.".to_string())
+    }) else {
+        return Ok(true);
+    };
+    let key = confirm_key(action);
+    if !ask_every && confirmed.contains(&key) {
+        return Ok(true); // already said yes in this task
+    }
+    if deps.executor.handles_own_confirmation(action) {
+        return Ok(true); // the executor's own gate asks (dispatcher)
+    }
+    let message = format!(
+    "This step needs your OK: {}. {} Continue?",
+    action.progress_label(),
+    reason
+    );
+    deps.phone.progress("Waiting for your OK on the phone");
+    match with_cancel(deps.phone.confirm(&message, deps.config.confirm_timeout), deps.cancel).await {
+        None => Err(BrainStatus::Stopped),
+        Some(AskResult::Approved) => {
+            confirmed.insert(key);
+            // The user just interacted (maybe clicking Yes on the
+            // desk): their cursor position is the new baseline, not
+            // a takeover.
+            guard.rebaseline(deps);
+            Ok(true)
+        }
+        Some(_) => Ok(false),
+    }
+}
+
+/// Execute one validated action (waits are handled here so Stop and
+/// screen-change checks work the same in loop and recipe replay).
+async fn execute_one(
+deps: &BrainDeps<'_>,
+action: &BrainAction,
+screen: Option<&Capture>,
+before: &Option<ScreenPrint>,
+) -> Result<String, String> {
+    match action {
+        BrainAction::Wait { seconds } => {
+            let wait = Duration::from_secs_f64(seconds.clamp(0.0, 60.0));
+            if sleep_cancellable(wait, deps.cancel).await {
+                Ok(format!("Waited {seconds} seconds."))
+            } else {
+                Err("Stopped.".to_string())
+            }
+        }
+        BrainAction::WaitForWindow { title, timeout_seconds } => {
+            // The title of the window in front says when it is there.
+            // Where titles cannot be read, a changed screen ends the
+            // wait and the brain looks for itself.
+            let deadline = Duration::from_secs_f64(timeout_seconds.clamp(0.0, 120.0));
+            let wanted = title.trim().to_lowercase();
+            let mut waited = Duration::ZERO;
+            loop {
+                if deps.cancel.cancelled() {
+                    return Err("Stopped.".to_string());
+                }
+                let front = deps.screen.foreground_title().await;
+                if let Some(front) = &front {
+                    if !wanted.is_empty() && front.to_lowercase().contains(&wanted) {
+                        return Ok(format!("The window in front is now \"{front}\"."));
+                    }
+                }
+                if waited >= deadline {
+                    return Ok(match front {
+                        Some(front) => format!(
+                            "{title} did not come to the front in {} seconds; the window in front is \"{front}\". Look at the screenshot.",
+                            deadline.as_secs()
+                        ),
+                        None => format!("Waited for {title}. Check the screenshot to confirm it is open."),
+                    });
+                }
+                let slice = Duration::from_millis(500).min(deadline - waited);
+                tokio::time::sleep(slice).await;
+                waited += slice;
+                if front.is_none() {
+                    let (_, _, now) = capture_for_brain(deps).await;
+                    if screen_changed(before, &now) == Some(true) {
+                        return Ok(format!(
+                            "Waited for {title}. Check the screenshot to confirm it is open."
+                        ));
+                    }
+                }
+            }
+        }
+        _ => {
+            deps.executor
+                .execute_with_context(action, screen, &step_context(deps))
+                .await
+        }
+    }
+}
+
+/// Run one goal through the agent loop. Tries a saved recipe first
+/// (no API call), then the strongest connected brain. Desk and phone
+/// goals run the identical pipeline; `deps.source` only records
+/// where the goal came from (routing is the channel's job).
+pub async fn run_brain_loop(goal: &str, deps: &BrainDeps<'_>) -> BrainOutcome {
+    let control = &deps.config.control;
+    control.set_running(true);
+    let _ = control.take_redirect(); // stale redirect from an earlier task
+    *control.inner.last_annotation.lock().unwrap() = None;
+    let _ = control.take_resume_request();
+    let mut outcome = run_brain_loop_inner(goal, deps).await;
+    outcome.source = deps.source;
+    control.set_running(false);
+    let _ = control.take_redirect();
+    control.set_annotate_only(false); // per-goal flag; standing mode is a setting
+    // Voice reply: final result spoken on the PC when enabled.
+    speak_reply(&deps.config.settings, control, &outcome.message);
+    outcome
+}
+
+async fn run_brain_loop_inner(goal: &str, deps: &BrainDeps<'_>) -> BrainOutcome {
+    // Mutable: a mid-loop redirect replaces the goal at a step
+    // boundary (BrainControl::redirect).
+    let mut goal = goal.trim().to_string();
+    if goal.is_empty() {
+        return BrainOutcome::new(BrainStatus::Cannot, "No command was given.");
+    }
+    if deps.cancel.cancelled() {
+        deps.phone.progress("Stopped");
+        return BrainOutcome::new(BrainStatus::Stopped, "Stopped before starting.");
+    }
+
+    // 1) Saved recipe for a similar goal: repeat locally, no API.
+    //    Skipped in show-me mode: marking is not doing.
+    if !annotate_mode(deps, &goal) {
+        if let Some(store) = deps.recipes {
+            if let Some(recipe) = store.find(&goal) {
+                match replay_recipe(&goal, recipe, deps).await {
+                    ReplayResult::Done(outcome) => return outcome,
+                    ReplayResult::Declined => {
+                        deps.phone.progress("OK, doing it fresh instead");
+                    }
+                    ReplayResult::Redirected(new_goal) => {
+                        goal = new_goal;
+                    }
+                    ReplayResult::Failed(outcome) => {
+                        if !deps.router.has_brain() {
+                            return outcome;
+                        }
+                        deps.phone
+                            .progress("The saved steps did not work, so I will do it fresh");
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) No usable brain and no recipe: honest plain-English stop.
+    //    Private mode only ever offers the screen to on-PC brains.
+    let private_mode = deps.config.settings.private_mode;
+    if private_mode && !deps.router.has_local_brain() {
+        let message = "Private mode is on, so nothing leaves this PC - and no on-PC \
+ brain is connected. Saved routines and built-in commands still \
+ work; connect a local brain or turn private mode off for this.";
+        deps.phone.progress(message);
+        return BrainOutcome::new(BrainStatus::NoBrain, message);
+    }
+    if !deps.router.has_brain() {
+        let message = "That needs an AI brain, and none is connected yet. \
+ Connect ChatGPT, Claude or Gemini in the PC app, then try again.";
+        deps.phone.progress(message);
+        return BrainOutcome::new(BrainStatus::NoBrain, message);
+    }
+
+    deps.phone.progress(&deps.router.status_line());
+    let mut state = LoopState {
+        history: Vec::new(),
+        executed: Vec::new(),
+        steps_taken: 0,
+        brain_label: deps.router.primary_identity().map(|id| id.label),
+        clarifications: 0,
+        retyped: 0,
+        no_progress_streak: 0,
+        failure_streak: 0,
+        invalid_streak: 0,
+        last_signature: None,
+        same_action_streak: 0,
+        recovery_used: 0,
+        confirmed: HashSet::new(),
+        input_guard: InputGuard::new(deps),
+    };
+    let max_steps = deps.config.max_steps.max(1);
+    let prompt = system_prompt_with(max_steps, &deps.config.settings.custom_instructions);
+
+    for step in 1..=max_steps {
+        if deps.cancel.cancelled() {
+            deps.phone.progress("Stopped");
+            return state.outcome(BrainStatus::Stopped, "Stopped. Nothing more was done.");
+        }
+        // Mid-loop redirect replaces the goal at this boundary.
+        apply_redirect(deps, &mut state, &mut goal, step);
+        // Looking and thinking disturb nobody, so only a pause the
+        // user asked for holds them back. Hands on the PC are checked
+        // right before the step is done.
+        if deps.config.control.is_paused() {
+            match wait_while_user_active(deps, &mut state.input_guard).await {
+                Ok(PauseOutcome::NotPaused) | Ok(PauseOutcome::Resumed) => {}
+                Ok(PauseOutcome::RedirectPending) => {
+                    apply_redirect(deps, &mut state, &mut goal, step);
+                    continue;
+                }
+                Err((status, message)) => {
+                    deps.phone.progress(&message);
+                    return state.outcome(status, message);
+                }
+            }
+        }
+        let step_started = Instant::now();
+        deps.phone
+            .progress_step("Looking at the screen", step, max_steps, None);
+        let (screen, screen_note, print_before) = capture_for_brain(deps).await;
+
+        let request = StepRequest {
+            goal: goal.clone(),
+            source: deps.source,
+            screen: screen.clone(),
+            screen_note,
+            history: state.history.clone(),
+            step,
+            max_steps,
+            system_prompt: prompt.clone(),
+        };
+        // One dropped connection or a busy AI must not end the whole
+        // job: try again, saying so, before giving up.
+        let mut tries = 0usize;
+        let planned = loop {
+            let planned = with_cancel(
+                deps.router.plan_step_filtered(&request, private_mode),
+                deps.cancel,
+            )
+            .await;
+            let Some(Err(err)) = &planned else { break planned };
+            let Some(pause) = retry_pause(err, tries, deps.config.retry_delay) else {
+                break planned;
+            };
+            tries += 1;
+            deps.phone.progress(&format!(
+                "{} did not answer. Trying again in {} s.",
+                err.provider,
+                pause.as_secs().max(1)
+            ));
+            if !sleep_cancellable(pause, deps.cancel).await {
+                break None;
+            }
+        };
+        let (decision, identity) = match planned {
+            None => {
+                deps.phone.progress("Stopped");
+                return state.outcome(BrainStatus::Stopped, "Stopped. Nothing more was done.");
+            }
+            Some(Err(err)) => {
+                let message = err.user_message();
+                deps.phone.progress(&message);
+                let mut outcome = state.outcome(BrainStatus::ProviderError, message);
+                outcome.brain_label = Some(err.provider.clone());
+                return outcome;
+            }
+            Some(Ok(pair)) => pair,
+        };
+        if state.brain_label.as_deref() != Some(identity.label.as_str()) {
+            deps.phone.progress(&format!("Switching brain - {}", identity.status_line()));
+            state.brain_label = Some(identity.label.clone());
+        }
+        let action = decision.action.clone();
+        let progress = decision.progress_label();
+
+        // Code validation first: an invalid step never runs. The
+        // brain gets told why and may correct itself once.
+        if let Err(reason) = validate_action(&action) {
+            state.invalid_streak += 1;
+            state.history.push(StepRecord {
+                step,
+                action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                progress: progress.clone(),
+                result: format!("Rejected by safety check: {reason} Choose a different action."),
+                ok: false,
+                screen_changed: None,
+                duration_ms: 0,
+            });
+            if state.invalid_streak >= 2 {
+                let message =
+                "The brain kept suggesting steps that are not allowed, so I stopped safely.";
+                deps.phone.progress(message);
+                return state.outcome(BrainStatus::Failed, message);
+            }
+            continue;
+        }
+        state.invalid_streak = 0;
+
+        // A redirect that arrived while planning discards this step:
+        // it was chosen for the old goal.
+        if deps.config.control.has_redirect() {
+            apply_redirect(deps, &mut state, &mut goal, step);
+            continue;
+        }
+
+        // Show-me mode: mark the target, never click it.
+        if annotate_mode(deps, &goal) {
+            if let Some(annotation) = deps.executor.annotate(&action, &step_context(deps)) {
+                let label = annotation.label.clone();
+                deps.config
+                    .control
+                    .emit(BrainEvent::Annotation(annotation.clone()));
+                let message = format!("Here it is: {label} - marked on your screen.");
+                deps.phone.annotation(&annotation);
+                state.history.push(StepRecord {
+                    step,
+                    action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                    progress: progress.clone(),
+                    result: format!(
+                    "Annotated \"{label}\" on screen (circle + label) instead of clicking, as asked."
+                    ),
+                    ok: true,
+                    screen_changed: None,
+                    duration_ms: 0,
+                });
+                state.steps_taken += 1;
+                let mut outcome = state.outcome(BrainStatus::Done, message);
+                outcome.annotation =
+                    deps.config.control.last_annotation();
+                return outcome;
+            }
+        }
+
+        match &action {
+            BrainAction::Done { message } => {
+                let final_message = if message.trim().is_empty() {
+                    "Done.".to_string()
+                } else {
+                    message.trim().to_string()
+                };
+                deps.phone.progress(&format!("Done: {final_message}"));
+                let mut outcome = state.outcome(BrainStatus::Done, final_message.clone());
+                // Save complex successes as recipes. Skip when a
+                // clarification was needed: the goal alone was ambiguous.
+                if deps.config.save_recipes
+                    && state.clarifications == 0
+                    && state.executed.len() >= deps.config.recipe_min_steps.max(1)
+                {
+                    if let Some(store) = deps.recipes {
+                        store.save(Recipe {
+                            id: format!("{}-{}", short_id(), short_id()),
+                            goal_pattern: normalize_goal(&goal),
+                            goal_example: goal.clone(),
+                            steps: state.executed.clone(),
+                            done_message: final_message,
+                            enabled: true,
+                            replay_count: 0,
+                            success_count: 1,
+                            failure_count: 0,
+                            created_at: now_rfc3339(),
+                            last_used_at: None,
+                            expect: derive_expect(&state.executed),
+                        });
+                        outcome.recipe_saved = true;
+                    }
+                }
+                return outcome;
+            }
+            BrainAction::Cannot { message } => {
+                let final_message = if message.trim().is_empty() {
+                    "I cannot do that on this PC.".to_string()
+                } else {
+                    message.trim().to_string()
+                };
+                // Never "sorry, can't" while a way exists: push back
+                // and make the brain try the human way, unless the
+                // reason is truly impossible / unsafe without the user.
+                if !truly_impossible(&final_message)
+                    && state.recovery_used < deps.config.recovery_attempts
+                {
+                    state.recovery_used += 1;
+                    deps.phone.progress("Let me try another way");
+                    state.history.push(StepRecord {
+                        step,
+                        action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                        progress: progress.clone(),
+                        result: format!(
+                        "Not accepted yet. You said: {final_message} Before giving up, try the human way: open the app/window yourself, click the UI a person would click, type, and verify. If there is no direct tool, use the app's own menus, search box or keyboard shortcuts. Destructive steps only need the user to say yes once. Only finish with cannot if it is truly impossible (locked PC unlock, password/OTP/captcha, hardware off) and say what you tried."
+                        ),
+                        ok: false,
+                        screen_changed: None,
+                        duration_ms: 0,
+                    });
+                    continue;
+                }
+                deps.phone.progress(&final_message);
+                return state.outcome(BrainStatus::Cannot, final_message);
+            }
+            BrainAction::Ask { question } => {
+                if state.clarifications >= deps.config.max_clarifications {
+                    let message = "I am still not sure what you mean, so I stopped instead of \
+ guessing. Please say it once more, a little more clearly.";
+                    deps.phone.progress(message);
+                    return state.outcome(BrainStatus::Cannot, message);
+                }
+                state.clarifications += 1;
+                deps.phone.progress(&format!("One question: {question}"));
+                let answer = with_cancel(
+                deps.phone.ask_question(question, deps.config.question_timeout),
+                deps.cancel,
+                )
+                    .await;
+                match answer {
+                    None => {
+                        deps.phone.progress("Stopped");
+                        return state
+                            .outcome(BrainStatus::Stopped, "Stopped while waiting for your answer.");
+                    }
+                    Some(None) => {
+                        let message = "No answer came, so I stopped instead of guessing. \
+ Please try again when you can answer.";
+                        deps.phone.progress(message);
+                        return state.outcome(BrainStatus::ClarificationTimeout, message);
+                    }
+                    Some(Some(answer)) => {
+                        // Answering may mean touching the PC: new baseline.
+                        state.input_guard.rebaseline(deps);
+                        state.history.push(StepRecord {
+                            step,
+                            action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                            progress,
+                            result: format!("User answered: {answer}"),
+                            ok: true,
+                            screen_changed: None,
+                            duration_ms: 0,
+                        });
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Typing right after typing is the AI repeating itself in other
+        // words: the user would find a second text they never said.
+        if let (BrainAction::TypeText { .. }, Some(StepRecord { ok: true, action: last, .. })) =
+            (&action, state.history.last())
+        {
+            if last["action"] == "type_text" && state.retyped < 2 {
+                state.retyped += 1;
+                state.history.push(StepRecord {
+                    step,
+                    action: json!({"action": "look_again"}),
+                    progress: "Looking again".to_string(),
+                    result: "Not run: the text was typed in the step before. Look at the screen. \
+ If it is there, go on with the next step or finish with done. If it went to the wrong place, \
+ press ctrl+z and click the right place first."
+                        .to_string(),
+                    ok: false,
+                    screen_changed: None,
+                    duration_ms: 0,
+                });
+                continue;
+            }
+        }
+
+        // Destructive / risky steps ask the phone first.
+        match confirm_if_needed(deps, &action, &mut state.confirmed, &mut state.input_guard)
+            .await
+        {
+            Err(BrainStatus::Stopped) => {
+                deps.phone.progress("Stopped");
+                return state.outcome(BrainStatus::Stopped, "Stopped. Nothing more was done.");
+            }
+            Err(status) => return state.outcome(status, "Stopped."),
+            Ok(false) => {
+                let message = "You said no, so I stopped. Nothing was changed by that step.";
+                deps.phone.progress(message);
+                return state.outcome(BrainStatus::Denied, message);
+            }
+            Ok(true) => {}
+        }
+        if deps.cancel.cancelled() {
+            deps.phone.progress("Stopped");
+            return state.outcome(BrainStatus::Stopped, "Stopped. Nothing more was done.");
+        }
+
+        // Last-moment takeover check: if the user grabbed the
+        // mouse/keyboard while planning/confirming, pause and then
+        // re-plan from a fresh screenshot. The planned action (and
+        // its coordinates) may be stale; it is never executed.
+        match wait_while_user_active(deps, &mut state.input_guard).await {
+            Ok(PauseOutcome::NotPaused) => {}
+            // The user only typed or moved the mouse and the screen
+            // is as it was: a step that does not depend on where the
+            // mouse is can still run, without asking the AI again.
+            Ok(PauseOutcome::Resumed)
+                if !matches!(action, BrainAction::Click { .. } | BrainAction::Drag { .. })
+                    && !deps.config.control.has_redirect()
+                    && {
+                        let (_, _, now) = capture_for_brain(deps).await;
+                        screen_changed(&print_before, &now) != Some(true)
+                    } => {}
+            Ok(PauseOutcome::Resumed) | Ok(PauseOutcome::RedirectPending) => {
+                state.history.push(StepRecord {
+                    step,
+                    action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                    progress: progress.clone(),
+                    result: "Paused because you took the mouse/keyboard; this step was not run. Re-checking the screen before continuing."
+                        .to_string(),
+                    ok: false,
+                    screen_changed: None,
+                    duration_ms: 0,
+                });
+                apply_redirect(deps, &mut state, &mut goal, step);
+                continue;
+            }
+            Err((status, message)) => {
+                deps.phone.progress(&message);
+                return state.outcome(status, message);
+            }
+        }
+
+        deps.phone.progress_step(
+            &progress,
+            step,
+            max_steps,
+            Some(step_started.elapsed().as_millis() as u64),
+        );
+        let result = execute_one(deps, &action, screen.as_ref(), &print_before).await;
+        // Executor refused because the user took over mid-action
+        // (click guard): pause and re-plan, not a failure.
+        if let Err(error) = &result {
+            if error.starts_with(USER_INPUT_ERROR_PREFIX) {
+                state.history.push(StepRecord {
+                    step,
+                    action: serde_json::to_value(&action).unwrap_or(Value::Null),
+                    progress: progress.clone(),
+                    result: "Not run: you moved the mouse, so I paused instead of clicking."
+                        .to_string(),
+                    ok: false,
+                    screen_changed: None,
+                    duration_ms: 0,
+                });
+                match wait_while_user_active(deps, &mut state.input_guard).await {
+                    Ok(_) => {
+                        apply_redirect(deps, &mut state, &mut goal, step);
+                        continue;
+                    }
+                    Err((status, message)) => {
+                        deps.phone.progress(&message);
+                        return state.outcome(status, message);
+                    }
+                }
+            }
+        }
+        state.input_guard.note_agent_action(deps, &action);
+        state.steps_taken += 1;
+        if deps.cancel.cancelled() {
+            deps.phone.progress("Stopped");
+            return state.outcome(BrainStatus::Stopped, "Stopped. Nothing more was done.");
+        }
+        if !deps.config.step_delay.is_zero() {
+            let _ = sleep_cancellable(deps.config.step_delay, deps.cancel).await;
+        }
+
+        // Verify: fresh screenshot, did anything change?
+        let (_, _, print_after) = capture_for_brain(deps).await;
+        let screen_changed = screen_changed(&print_before, &print_after);
+        let (ok, result_text) = match &result {
+            Ok(text) => (true, text.clone()),
+            Err(text) => (false, text.clone()),
+        };
+        let step_duration_ms = step_started.elapsed().as_millis() as u64;
+        deps.phone
+            .progress_step(&progress, step, max_steps, Some(step_duration_ms));
+        state.history.push(StepRecord {
+            step,
+            action: serde_json::to_value(&action).unwrap_or(Value::Null),
+            progress,
+            result: result_text,
+            ok,
+            screen_changed,
+            duration_ms: step_duration_ms,
+        });
+
+        if ok {
+            state.failure_streak = 0;
+            state.executed.push(action.clone());
+        } else {
+            state.failure_streak += 1;
+            if state.failure_streak >= 3 {
+                if state.recovery_used < deps.config.recovery_attempts {
+                    state.recovery_used += 1;
+                    state.failure_streak = 0;
+                    deps.phone.progress("That way is not working, trying another way");
+                    state.history.push(StepRecord {
+                        step,
+                        action: json!({"action": "try_another_way"}),
+                        progress: "Trying another way".to_string(),
+                        result: "Three steps failed in a row. Do not repeat the same route. Try a different route to the same goal: another app/window, the app's own menus or search, a keyboard shortcut, or clicking the UI the human way. Verify from the screenshot."
+                            .to_string(),
+                        ok: false,
+                        screen_changed: None,
+                        duration_ms: 0,
+                    });
+                } else {
+                    let message = "I tried more than one way and it still failed, so I stopped. Please check the PC screen and try again.";
+                    deps.phone.progress(message);
+                    return state.outcome(BrainStatus::Failed, message);
+                }
+            }
+        }
+
+        // Stuck detection: screen not changing, or the exact same
+        // action repeated. Waits are exempt (waiting is the point).
+        if should_show(&action) && screen_changed == Some(false) {
+            state.no_progress_streak += 1;
+        } else if screen_changed == Some(true) {
+            state.no_progress_streak = 0;
+        }
+        let stuck_limit = deps.config.stuck_limit.max(1);
+        let signature = action.signature();
+        let repeatable = matches!(
+        action,
+        BrainAction::Click { .. }
+        | BrainAction::Drag { .. }
+        | BrainAction::TypeText { .. }
+        | BrainAction::OpenApp { .. }
+        | BrainAction::OpenUrl { .. }
+        | BrainAction::KeyPress { .. }
+        );
+        if repeatable
+            && state.last_signature.as_deref() == Some(signature.as_str())
+            // "Next" pressed again and again is fine while the pages
+            // turn; the step limit still ends it.
+            && !(screen_changed == Some(true)
+                && matches!(
+                    action,
+                    BrainAction::Click { .. }
+                        | BrainAction::Drag { .. }
+                        | BrainAction::KeyPress { .. }
+                ))
+        {
+            state.same_action_streak += 1;
+        } else {
+            state.same_action_streak = 0;
+        }
+        state.last_signature = Some(signature);
+
+        if state.no_progress_streak >= stuck_limit || state.same_action_streak >= stuck_limit {
+            // Stuck on one route is not giving up: try another route
+            // first, only stop when alternatives are exhausted.
+            if state.recovery_used < deps.config.recovery_attempts {
+                state.recovery_used += 1;
+                state.no_progress_streak = 0;
+                state.same_action_streak = 0;
+                state.last_signature = None;
+                deps.phone.progress("The screen is not changing, trying another way");
+                state.history.push(StepRecord {
+                    step,
+                    action: json!({"action": "try_another_way"}),
+                    progress: "Trying another way".to_string(),
+                    result: "The screen did not change / the same action repeated. That route is stuck. Try a DIFFERENT route to the same goal: open the app or window another way, use menus, the search box, a keyboard shortcut, or click a different control. Do not repeat the same click."
+                        .to_string(),
+                    ok: false,
+                    screen_changed: Some(false),
+                    duration_ms: 0,
+                });
+                continue;
+            }
+            let message = "The screen is not changing even after trying another way, so I \
+ stopped instead of clicking around blindly. Please look at the \
+ PC screen, then tell me again.";
+            deps.phone.progress(message);
+            return state.outcome(BrainStatus::Stuck, message);
+        }
+    }
+
+    let message = format!(
+    "I reached the {max_steps}-step limit and stopped so nothing runs away. \
+         Tell me to continue if the job is not finished."
+    );
+    deps.phone.progress(&message);
+    state.outcome(BrainStatus::MaxSteps, message)
+}
+
+enum ReplayResult {
+    Done(BrainOutcome),
+    /// User declined the saved steps; run fresh with the brain.
+    Declined,
+    /// New instruction arrived mid-replay; run it with the brain.
+    Redirected(String),
+    /// Replay failed; recipe disabled. Caller may fall through.
+    Failed(BrainOutcome),
+}
+
+/// Repeat a saved recipe locally: same validation, same confirmation
+/// gates, screenshots between steps, no API call. Slot differences
+/// (file name / search term) are substituted into the steps first;
+/// a difference the steps cannot honor declines to a fresh brain
+/// run. First replay asks the phone first; a failure disables the
+/// recipe. Pause-on-user-input and mid-replay redirect apply.
+async fn replay_recipe(goal: &str, mut recipe: Recipe, deps: &BrainDeps<'_>) -> ReplayResult {
+    let (steps, done_message, substitutions, expect) =
+    match parameterize_recipe(&recipe, goal) {
+        ParameterizedRecipe::Ready { steps, done_message, substitutions, expect } => {
+            (steps, done_message, substitutions, expect)
+        }
+        ParameterizedRecipe::NotApplicable { reason } => {
+            deps.phone.progress(&format!(
+            "Saved steps cannot adjust to this one ({reason}), so I will do it fresh"
+            ));
+            return ReplayResult::Declined;
+        }
+    };
+    // Validate every (substituted) step before running any of them.
+    for step_action in &steps {
+        if validate_action(step_action).is_err()
+            || matches!(
+        step_action,
+        BrainAction::Ask { .. } | BrainAction::Done { .. } | BrainAction::Cannot { .. }
+        )
+        {
+            recipe.enabled = false;
+            recipe.failure_count += 1;
+            if let Some(store) = deps.recipes {
+                store.update(recipe);
+            }
+            return ReplayResult::Failed(BrainOutcome::new(
+            BrainStatus::Failed,
+            "The saved steps for this job are no longer allowed, so I did not run them.",
+            ));
+        }
+    }
+
+    let mut guard = InputGuard::new(deps);
+    if recipe.replay_count == 0 || !substitutions.is_empty() {
+        // First replay, and any replay whose slots changed, shows
+        // exactly what will run before running it.
+        let listing = steps
+            .iter()
+            .enumerate()
+            .map(|(i, a)| format!("{}. {}", i + 1, a.progress_label()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let slot_note = if substitutions.is_empty() {
+            String::new()
+        } else {
+            format!(
+            "\nAdjusted for this time: {}.",
+            substitutions
+                .iter()
+                .map(|s| format!("\"{}\" instead of \"{}\"", s.to, s.from))
+                .collect::<Vec<_>>()
+                .join(", ")
+            )
+        };
+        let message = format!(
+        "I have done this before. Run the saved steps?{slot_note}\n{listing}"
+        );
+        deps.phone.progress("Saved routine - waiting for your OK");
+        match with_cancel(deps.phone.confirm(&message, deps.config.confirm_timeout), deps.cancel).await {
+            Some(AskResult::Approved) => guard.rebaseline(deps),
+            _ => return ReplayResult::Declined,
+        }
+    }
+
+    deps.phone.progress("Saved routine (no AI needed)");
+    let mut outcome = BrainOutcome::new(BrainStatus::Done, done_message);
+    outcome.brain_label = Some("Saved recipe".to_string());
+    outcome.recipe_replayed = true;
+    let mut no_progress = 0usize;
+    let mut confirmed: HashSet<String> = HashSet::new();
+
+    let mut index = 0usize;
+    let mut user_input_retries = 0usize;
+    while index < steps.len() {
+        let action = &steps[index];
+        if deps.cancel.cancelled() {
+            deps.phone.progress("Stopped");
+            outcome.status = BrainStatus::Stopped;
+            outcome.message = "Stopped. Nothing more was done.".to_string();
+            outcome.steps_taken = index;
+            return ReplayResult::Done(outcome);
+        }
+        if let Some(new_goal) = deps.config.control.take_redirect() {
+            deps.phone.progress(&format!("OK, changing to: {new_goal}"));
+            deps.config
+                .control
+                .emit(BrainEvent::Redirected { goal: new_goal.clone() });
+            return ReplayResult::Redirected(new_goal);
+        }
+        match wait_while_user_active(deps, &mut guard).await {
+            Ok(PauseOutcome::RedirectPending) => continue,
+            Ok(_) => {}
+            Err((status, message)) => {
+                deps.phone.progress(&message);
+                outcome.status = status;
+                outcome.message = message;
+                outcome.steps_taken = index;
+                return ReplayResult::Done(outcome);
+            }
+        }
+        match confirm_if_needed(deps, action, &mut confirmed, &mut guard).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let message = "You said no, so I stopped. Nothing was changed by that step.";
+                deps.phone.progress(message);
+                outcome.status = BrainStatus::Denied;
+                outcome.message = message.to_string();
+                outcome.steps_taken = index;
+                return ReplayResult::Done(outcome);
+            }
+            Err(_) => {
+                deps.phone.progress("Stopped");
+                outcome.status = BrainStatus::Stopped;
+                outcome.message = "Stopped. Nothing more was done.".to_string();
+                outcome.steps_taken = index;
+                return ReplayResult::Done(outcome);
+            }
+        }
+        let step_started = Instant::now();
+        deps.phone
+            .progress_step("Looking at the screen", index + 1, steps.len(), None);
+        let (screen, _, print_before) = capture_for_brain(deps).await;
+        deps.phone.progress_step(
+            &action.progress_label(),
+            index + 1,
+            steps.len(),
+            Some(step_started.elapsed().as_millis() as u64),
+        );
+        let result = execute_one(deps, action, screen.as_ref(), &print_before).await;
+        // User took the mouse mid-step: pause, then retry this step
+        // (bounded) instead of failing/disabling the recipe.
+        if let Err(error) = &result {
+            if error.starts_with(USER_INPUT_ERROR_PREFIX) && user_input_retries < 3 {
+                user_input_retries += 1;
+                match wait_while_user_active(deps, &mut guard).await {
+                    Ok(_) => continue,
+                    Err((status, message)) => {
+                        deps.phone.progress(&message);
+                        outcome.status = status;
+                        outcome.message = message;
+                        outcome.steps_taken = index;
+                        return ReplayResult::Done(outcome);
+                    }
+                }
+            }
+        }
+        guard.note_agent_action(deps, action);
+        if !deps.config.step_delay.is_zero() {
+            let _ = sleep_cancellable(deps.config.step_delay, deps.cancel).await;
+        }
+        let (_, _, print_after) = capture_for_brain(deps).await;
+        let screen_changed = screen_changed(&print_before, &print_after);
+        let step_duration_ms = step_started.elapsed().as_millis() as u64;
+        deps.phone.progress_step(
+            &action.progress_label(),
+            index + 1,
+            steps.len(),
+            Some(step_duration_ms),
+        );
+        outcome.history.push(StepRecord {
+            step: index + 1,
+            action: serde_json::to_value(action).unwrap_or(Value::Null),
+            progress: action.progress_label(),
+            result: result.clone().unwrap_or_else(|e| e),
+            ok: result.is_ok(),
+            screen_changed,
+            duration_ms: step_duration_ms,
+        });
+        if let Err(error) = result {
+            recipe.enabled = false;
+            recipe.failure_count += 1;
+            recipe.last_used_at = Some(now_rfc3339());
+            if let Some(store) = deps.recipes {
+                store.update(recipe);
+            }
+            outcome.status = BrainStatus::Failed;
+            outcome.message = format!(
+            "A saved step failed ({error}), so I turned that recipe off."
+            );
+            outcome.steps_taken = index + 1;
+            return ReplayResult::Failed(outcome);
+        }
+        if should_show(action) && screen_changed == Some(false) {
+            no_progress += 1;
+            if no_progress >= deps.config.stuck_limit.max(1) {
+                recipe.enabled = false;
+                recipe.failure_count += 1;
+                recipe.last_used_at = Some(now_rfc3339());
+                if let Some(store) = deps.recipes {
+                    store.update(recipe);
+                }
+                outcome.status = BrainStatus::Stuck;
+                outcome.message =
+                "The screen stopped changing during the saved steps, so I stopped \
+ and turned that recipe off."
+                    .to_string();
+                outcome.steps_taken = index + 1;
+                return ReplayResult::Failed(outcome);
+            }
+        } else if screen_changed == Some(true) {
+            no_progress = 0;
+        }
+        index += 1;
+    }
+
+    // Finish-line check: the recipe's expect, verified locally
+    // against the window title / clipboard (no OCR, no AI).
+    // A few tries: windows often need a moment to settle.
+    if let Some(expect) = &expect {
+        let mut verdict = ExpectVerdict::CouldNotVerify {
+            why: "not checked yet".to_string(),
+        };
+        for attempt in 0..3 {
+            if attempt > 0 {
+                let _ = sleep_cancellable(Duration::from_millis(700), deps.cancel).await;
+            }
+            let title = deps.screen.foreground_title().await;
+            let clipboard = deps.screen.clipboard_text().await;
+            verdict = check_expect(expect, title.as_deref(), clipboard.as_deref());
+            if verdict == ExpectVerdict::Verified {
+                break;
+            }
+        }
+        match verdict {
+            ExpectVerdict::Verified => {
+                outcome.expect_check = Some("verified".to_string());
+                deps.phone.progress(&format!(
+                    "Checked: {} - yes.",
+                    expect.describe()
+                ));
+            }
+            ExpectVerdict::CouldNotVerify { why } => {
+                outcome.expect_check =
+                    Some(format!("could not verify: {why}"));
+                outcome.message = format!(
+                    "{} (I could not verify {}: {why}.)",
+                    outcome.message,
+                    expect.describe()
+                );
+                deps.phone.progress(&format!(
+                    "Could not verify {}: {why}.",
+                    expect.describe()
+                ));
+            }
+            ExpectVerdict::Mismatch { seen } => {
+                outcome.expect_check =
+                    Some(format!("mismatch: saw \"{seen}\""));
+                recipe.enabled = false;
+                recipe.failure_count += 1;
+                recipe.last_used_at = Some(now_rfc3339());
+                if let Some(store) = deps.recipes {
+                    store.update(recipe);
+                }
+                outcome.status = BrainStatus::Failed;
+                outcome.message = format!(
+                    "The saved steps ran, but the finish check failed: expected {}, \
+                     and instead I found \"{seen}\". I turned that recipe off so it \
+                     does not repeat a job that is not landing.",
+                    expect.describe()
+                );
+                outcome.steps_taken = outcome.history.len();
+                deps.phone.progress(&outcome.message);
+                return ReplayResult::Failed(outcome);
+            }
+        }
+    }
+    recipe.replay_count += 1;
+    recipe.success_count += 1;
+    recipe.last_used_at = Some(now_rfc3339());
+    if let Some(store) = deps.recipes {
+        store.update(recipe);
+    }
+    outcome.steps_taken = outcome.history.len();
+    deps.phone.progress(&format!("Done: {}", outcome.message));
+    ReplayResult::Done(outcome)
+}
+
+// ---------------------------------------------------------------------
+// Dispatcher adapters (real PC) + runtime the dispatcher holds
+// ---------------------------------------------------------------------
+
+/// What the dispatcher stores when the GUI connects brains:
+/// `dispatcher.set_brain(BrainRuntime::new(router, recipes, config))`.
+#[derive(Clone)]
+pub struct BrainRuntime {
+    pub router: BrainRouter,
+    pub recipes: Arc<dyn RecipeStore>,
+    pub config: BrainConfig,
+}
+
+impl BrainRuntime {
+    pub fn new(router: BrainRouter, recipes: Arc<dyn RecipeStore>, config: BrainConfig) -> Self {
+        Self { router, recipes, config }
+    }
+    pub fn with_file_recipes(router: BrainRouter, config: BrainConfig) -> Self {
+        Self::new(
+        router,
+        Arc::new(FileRecipeStore::new(FileRecipeStore::default_path())),
+        config,
+        )
+    }
+    pub fn status_line(&self) -> String {
+        self.router.status_line()
+    }
+    /// Live handle into a running loop (redirect/pause/annotate/
+    /// events). The dispatcher/UI clone this once and keep it; it
+    /// stays valid across goals because it rides in the config.
+    /// NOTE: replacing the whole runtime (provider refresh) mints a
+    /// new handle unless the old config/control is carried over.
+    pub fn control(&self) -> BrainControl {
+        self.config.control.clone()
+    }
+    pub fn settings(&self) -> &BrainSettings {
+        &self.config.settings
+    }
+}
+
+/// Screenshot adapter: masked capture through the dispatcher, so the
+/// privacy masking rules apply exactly as for the live stream.
+pub struct DispatcherScreen<'a>(pub &'a Dispatcher);
+
+impl DispatcherScreen<'_> {
+    pub async fn picture(
+        &self,
+        monitor: &str,
+        max_width: u32,
+        quality: u8,
+    ) -> Result<Capture, CmdError> {
+        if monitor == "all" {
+            return self.0.capture_frame(max_width, quality).await;
+        }
+        // Same gates as capture_frame: screen-view permission
+        // toggle + sensitive-screen masking from the same config
+        // file the dispatcher's mask toggle reads.
+        if !self.0.gui_permission_enabled("screen_view") {
+            return Err(CmdError::new(
+                "permission_denied",
+                "\"See the screen\" is turned off. Turn it on in Permissions on the PC if you want it.",
+            ));
+        }
+        let privacy = crate::masking::MaskToggle::new(crate::config::config_path()).privacy();
+        self.0.platform().capture(monitor, "jpeg", quality, max_width, &privacy).await
+    }
+}
+
+impl ScreenSource for DispatcherScreen<'_> {
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(async move { self.0.capture_frame(1600, 85).await })
+    }
+
+    fn capture_monitor<'a>(
+    &'a self,
+    monitor: &'a str,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(self.picture(monitor, 1600, 85))
+    }
+
+    fn foreground_title<'a>(&'a self) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.0
+                .platform()
+                .foreground_info()
+                .map(|info| info.window_title)
+                .filter(|title| !title.trim().is_empty())
+        })
+    }
+
+    fn clipboard_text<'a>(&'a self) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            // Straight to the platform, not through the command
+            // gate: this is a local comparison for a recipe the
+            // user already approved, and the text goes nowhere.
+            let result = self
+                .0
+                .platform()
+                .execute(
+                    "clipboard_get",
+                    &Map::new(),
+                    crate::platform::CancelToken::new(),
+                )
+                .await
+                .ok()?;
+            result
+                .data
+                .and_then(|data| data.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
+        })
+    }
+}
+
+/// Executor adapter: brain actions run as catalog commands through the
+/// dispatcher (permission gate, action log, routine learning all
+/// apply). Clicks map the 0-1000 grid onto the chosen display,
+/// glide at the configured mouse speed, and refuse to click when
+/// the user has moved the mouse since the agent last placed it.
+pub struct DispatcherExecutor<'a>(pub &'a Dispatcher);
+
+impl DispatcherExecutor<'_> {
+    async fn run(
+    &self,
+    action: &BrainAction,
+    context: Option<&StepContext>,
+    ) -> Result<String, String> {
+        let settings = context.map(|c| c.settings.clone()).unwrap_or_default();
+        let monitor = settings.monitor.capture_param();
+        let (command, params) = match action {
+            BrainAction::Click { x, y, .. } | BrainAction::Drag { x, y, .. } => {
+                let rect = self
+                    .0
+                    .platform()
+                    .monitor_rect(&monitor)
+                    .unwrap_or_else(|| self.0.platform().virtual_screen());
+                let (mut px, mut py) = map_normalized(*x, *y, rect);
+                let mut label = String::new();
+                if let BrainAction::Click { target, .. } = action {
+                    // The AI is sometimes a few pixels off. Windows
+                    // knows exactly where the named thing is.
+                    let found = self.0.platform().find_element(target, Some((px, py))).await;
+                    if let Some(found) = found {
+                        if (found.x - px).abs() <= 300 && (found.y - py).abs() <= 200 {
+                            (px, py) = (found.x, found.y);
+                        }
+                    }
+                    label = target.clone();
+                } else if let BrainAction::Drag { target, .. } = action {
+                    label = target.clone();
+                }
+                if let Some(context) = context {
+                    let mut pointer = annotation_from_locate(&label, *x, *y, Some(rect), &monitor);
+                    (pointer.px, pointer.py) = (Some(px), Some(py));
+                    pointer.acting = true;
+                    context.control.emit(BrainEvent::Annotation(pointer));
+                }
+                let mut params = Map::new();
+                params.insert("x".into(), json!(px));
+                params.insert("y".into(), json!(py));
+                let mut end = (px, py);
+                match action {
+                    BrainAction::Click { button, double, .. } => {
+                        params.insert("button".into(), json!(button));
+                        if *double {
+                            params.insert("double".into(), json!(true));
+                        }
+                    }
+                    BrainAction::Drag { to_x, to_y, .. } => {
+                        end = map_normalized(*to_x, *to_y, rect);
+                        params.insert("toX".into(), json!(end.0));
+                        params.insert("toY".into(), json!(end.1));
+                    }
+                    _ => {}
+                }
+                params.insert("animate".into(), json!(settings.mouse_speed.as_str()));
+                params.insert(
+                "guardUserInput".into(),
+                json!(settings.pause_on_user_input),
+                );
+                if settings.pause_on_user_input {
+                    if let Some((gx, gy)) = context.and_then(|c| c.control.agent_cursor()) {
+                        params.insert("guardX".into(), json!(gx));
+                        params.insert("guardY".into(), json!(gy));
+                    }
+                }
+                if let Some(context) = context {
+                    context.control.note_agent_cursor(end);
+                }
+                ("mouse_click".to_string(), params)
+            }
+            BrainAction::Wait { seconds } => {
+                return Ok(format!("Waited {seconds} seconds."));
+            }
+            BrainAction::WaitForWindow { title, .. } => {
+                return Ok(format!("Waited for {title}."));
+            }
+            other => other
+                .catalog_command()
+                .ok_or_else(|| "That step cannot run on the PC.".to_string())?,
+        };
+        // "brain-confirmed": the loop already asked the user once
+        // for destructive steps (ask once, execute fully), so the
+        // dispatcher's own gate must not ask a second time.
+        let result = self
+            .0
+            .execute_structured(&command, params, "brain-confirmed")
+            .await;
+        if result.ok {
+            Ok(result.message)
+        } else if result.error.as_deref() == Some("user_input") {
+            Err(format!("{USER_INPUT_ERROR_PREFIX} {}", result.message))
+        } else {
+            Err(result.message)
+        }
+    }
+}
+
+impl ActionExecutor for DispatcherExecutor<'_> {
+    fn execute<'a>(
+    &'a self,
+    action: &'a BrainAction,
+    _screen: Option<&'a Capture>,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move { self.run(action, None).await })
+    }
+
+    fn execute_with_context<'a>(
+    &'a self,
+    action: &'a BrainAction,
+    _screen: Option<&'a Capture>,
+    context: &'a StepContext,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move { self.run(action, Some(context)).await })
+    }
+
+    fn annotate(&self, action: &BrainAction, context: &StepContext) -> Option<Annotation> {
+        let monitor = context.settings.monitor.capture_param();
+        let rect = self.0.platform().monitor_rect(&monitor);
+        annotation_for_click(action, rect, &monitor)
+    }
+
+    fn handles_own_confirmation(&self, _action: &BrainAction) -> bool {
+        // The loop asks once (desk + phone) for every destructive
+        // step, including gated catalog commands; the dispatcher
+        // gate is bypassed for brain-confirmed steps so the user is
+        // never asked twice for the same thing.
+        false
+    }
+}
+
+/// Phone adapter over the confirm hub. Progress goes out as a
+/// `brain_progress` message (additive: old phones ignore unknown
+/// types, the final result still arrives as usual). Confirmations
+/// reuse the existing `confirm` message; clarification questions use
+/// the new `brain_question` message, answered by `brain_answer`
+/// (see docs/BRAIN.md for the one server routing line still needed).
+pub struct DispatcherPhone<'a>(pub &'a Dispatcher);
+
+impl PhoneChannel for DispatcherPhone<'_> {
+    fn annotation(&self, annotation: &Annotation) {
+        if let Some(hub) = self.0.hub() {
+            hub.broadcast(&annotation.to_json().to_string());
+        }
+        self.progress(&format!(
+            "Here it is: {} - marked on your screen.",
+            annotation.label
+        ));
+    }
+    fn progress(&self, message: &str) {
+        if let Some(hub) = self.0.hub() {
+            hub.broadcast(
+            &json!({"type": "brain_progress", "message": message}).to_string(),
+            );
+        }
+    }
+    fn progress_step(
+        &self,
+        message: &str,
+        step: usize,
+        max_steps: usize,
+        duration_ms: Option<u64>,
+    ) {
+        if let Some(hub) = self.0.hub() {
+            let mut frame = json!({
+                "type": "brain_progress",
+                "message": message,
+                "step": step,
+                "maxSteps": max_steps,
+            });
+            if let Some(duration_ms) = duration_ms {
+                frame["durationMs"] = json!(duration_ms);
+            }
+            hub.broadcast(&frame.to_string());
+        }
+    }
+    fn confirm<'a>(&'a self, message: &'a str, timeout: Duration) -> BoxFuture<'a, AskResult> {
+        Box::pin(async move {
+            match self.0.hub() {
+                Some(hub) => hub.ask("confirm", message, timeout).await,
+                None => AskResult::NoSessions,
+            }
+        })
+    }
+    fn ask_question<'a>(
+    &'a self,
+    question: &'a str,
+    timeout: Duration,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            match self.0.hub() {
+                Some(hub) => hub.ask_text(question, timeout).await,
+                None => None,
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------
+// Scripted mock provider (tests + GUI development without an API key)
+// ---------------------------------------------------------------------
+
+/// A fake brain that returns queued decisions/errors in order and
+/// records what it was asked. Used by the loop tests; also handy for
+/// GUI development before a real provider is connected.
+pub struct ScriptedPlanner {
+    name: String,
+    identity: BrainIdentity,
+    connected: bool,
+    decisions: Mutex<VecDeque<Result<StepDecision, ProviderError>>>,
+    /// (goal, step, had_screenshot) for every plan_step call.
+    pub calls: Mutex<Vec<(String, usize, bool)>>,
+}
+
+impl ScriptedPlanner {
+    pub fn new(
+    name: impl Into<String>,
+    identity: BrainIdentity,
+    decisions: Vec<Result<StepDecision, ProviderError>>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            identity,
+            connected: true,
+            decisions: Mutex::new(decisions.into()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+    pub fn disconnected(mut self) -> Self {
+        self.connected = false;
+        self
+    }
+    pub fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl ProviderPlanner for ScriptedPlanner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn plan<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, PlanOutcome> {
+        Box::pin(async {
+            PlanOutcome::Cannot {
+                message: "Scripted planner only works in the brain loop.".to_string(),
+            }
+        })
+    }
+}
+
+impl StepPlanner for ScriptedPlanner {
+    fn identity(&self) -> BrainIdentity {
+        self.identity.clone()
+    }
+    fn is_connected(&self) -> bool {
+        self.connected
+    }
+    fn plan_step<'a>(
+    &'a self,
+    request: &'a StepRequest,
+    ) -> BoxFuture<'a, Result<StepDecision, ProviderError>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push((
+            request.goal.clone(),
+            request.step,
+            request.screen.is_some(),
+            ));
+            self.decisions
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                Err(ProviderError::transport(
+                &self.name,
+                "scripted planner ran out of decisions",
+                ))
+            })
+        })
+    }
+}
+
+/// A `cannot` that is truly impossible / unsafe without the user
+/// themselves: accepted immediately, no pushback. Anything else
+/// gets pushed back to try the human way first.
+pub fn truly_impossible(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+    "password", "one-time code", "otp", "captcha", "unlock",
+    "locked pc", "sign in yourself", "log in yourself",
+    "login yourself", "fingerprint", "face id", "hardware",
+    "unplugged", "not connected to this pc", "physically",
+    ]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
+/// Pending clarification questions by id (used by the confirm hub).
+pub type PendingQuestions = HashMap<String, tokio::sync::oneshot::Sender<String>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_rejects_unsafe_steps() {
+        // No shell-like app names, no raw catalog control, no
+        // out-of-grid clicks, no private-data reads.
+        assert!(validate_action(&BrainAction::OpenApp { name: "chrome; rm -rf".into() }).is_err());
+        assert!(validate_action(&BrainAction::Catalog {
+            command: "mouse_click".into(),
+            params: json_map(json!({"x": 1, "y": 2})),
+        })
+            .is_err());
+        assert!(validate_action(&BrainAction::Catalog {
+            command: "clipboard_get".into(),
+            params: Map::new(),
+        })
+            .is_err());
+        assert!(validate_action(&BrainAction::Catalog {
+            command: "stop".into(),
+            params: Map::new(),
+        })
+            .is_err());
+        assert!(validate_action(&BrainAction::Click {
+            target: "Save".into(),
+            x: 1200.0,
+            y: 10.0,
+            button: "left".into(),
+            double: false,
+            risky: false,
+        })
+            .is_err());
+        assert!(validate_action(&BrainAction::OpenUrl {
+            url: "http://192.168.0.1/admin".into(),
+        })
+            .is_err());
+        assert!(validate_action(&BrainAction::KeyPress { keys: "win+r".into() }).is_err());
+        let drag = |to_x: &str| {
+            let reply = format!(
+                r#"{{"action":"drag","target":"slider","x":400,"y":300,"to_x":{to_x},"to_y":300}}"#
+            );
+            validate_action(&parse_step_decision(&reply).unwrap().action)
+        };
+        assert!(drag("470").is_ok());
+        assert!(drag("1200").is_err());
+        // Safe steps pass.
+        assert!(validate_action(&BrainAction::OpenApp { name: "Chrome".into() }).is_ok());
+        assert!(validate_action(&BrainAction::Catalog {
+            command: "empty_recycle_bin".into(),
+            params: Map::new(),
+        })
+            .is_ok());
+    }
+
+    #[test]
+    fn risky_clicks_and_destructive_catalog_need_confirmation() {
+        let delete_click = BrainAction::Click {
+            target: "the Delete button".into(),
+            x: 10.0,
+            y: 10.0,
+            button: "left".into(),
+            double: false,
+            risky: false,
+        };
+        assert!(delete_click.needs_confirmation().is_some());
+        let save_click = BrainAction::Click {
+            target: "the Save button".into(),
+            x: 10.0,
+            y: 10.0,
+            button: "left".into(),
+            double: false,
+            risky: false,
+        };
+        assert!(save_click.needs_confirmation().is_none());
+        assert!(BrainAction::Catalog {
+            command: "empty_recycle_bin".into(),
+            params: Map::new(),
+        }
+            .needs_confirmation()
+            .is_some());
+        assert!(BrainAction::OpenApp { name: "Chrome".into() }
+            .needs_confirmation()
+            .is_none());
+    }
+
+    #[test]
+    fn parse_step_decision_tolerates_fences_and_prose() {
+        let decision = parse_step_decision(
+        "Here is my step:\n```json\n{\"action\":\"open_app\",\"name\":\"Chrome\",\"progress\":\"Opening Chrome\"}\n```",
+        )
+            .unwrap();
+        assert_eq!(decision.action, BrainAction::OpenApp { name: "Chrome".into() });
+        assert_eq!(decision.progress_label(), "Opening Chrome");
+        assert!(parse_step_decision("no json here").is_err());
+        assert!(parse_step_decision("{\"action\":\"run_shell\",\"cmd\":\"dir\"}").is_err());
+    }
+
+    #[test]
+    fn system_prompt_covers_messy_language_and_no_trivial_questions() {
+        let prompt = system_prompt(15);
+        assert!(prompt.contains("Banglish"));
+        assert!(prompt.contains("NEVER ask trivial clarifications"));
+        assert!(prompt.contains("roundabout"));
+        assert!(prompt.contains("empty_recycle_bin"));
+        assert!(prompt.contains("NEVER SAY CANNOT WHILE A WAY EXISTS"));
+        assert!(prompt.contains("human way"));
+        assert!(!prompt.contains("clipboard_get,"));
+    }
+
+    #[test]
+    fn brain_identity_status_lines() {
+        assert_eq!(BrainIdentity::chatgpt().status_line(), "AI: ChatGPT");
+        assert_eq!(
+        BrainIdentity::gemini_free().status_line(),
+        "AI: Gemini free - long tasks may struggle"
+        );
+        assert!(BrainRouter::empty().status_line().contains("none connected"));
+    }
+
+    #[test]
+    fn goal_similarity_matches_similar_goals() {
+        assert_eq!(goal_similarity("Chrome খুলে YouTube চালাও", "chrome খুলে youtube চালাও"), 1.0);
+        assert!(
+        goal_similarity(
+        "open chrome and play a song on youtube",
+        "open chrome and play song on youtube please"
+        ) >= RECIPE_MATCH_THRESHOLD
+        );
+        assert!(goal_similarity("open chrome", "empty the recycle bin") < RECIPE_MATCH_THRESHOLD);
+    }
+}

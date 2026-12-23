@@ -1,0 +1,6 @@
+<!-- SayDesk mascot: this SVG is only a wrapper. The real artwork is
+     logo.png (1024x1024, transparent cutout of the purple-cyan cloud
+     mascot, re-cut 2026-12-20 from
+     docs/logo-options/media-generation-saydesk-mascot-1-*.webp).
+     Use logo.png directly; do not treat this file as vector art. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><image href="logo.png" width="1024" height="1024"/></svg>

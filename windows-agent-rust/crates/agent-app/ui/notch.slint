@@ -1,0 +1,609 @@
+// The notch: SayDesk's face on the PC.
+//
+// At rest it is a small black shape flush with the top edge of the
+// screen, with the mascot inside it. Hover, click, Talk or a question
+// opens it into the panel; leaving it or Esc closes it again.
+//
+// The window itself never changes size in the notch style. Only the
+// black shape inside it grows and shrinks, so nothing jumps. notch.rs
+// cuts the window to that shape, so the rest of it lets clicks through.
+//
+// The other floating styles show the same panel in a plain window.
+//
+// Every value comes from notch.rs. Slint globals are separate for each
+// window, so nothing set on the main window can reach this one.
+
+// Always black, in the light theme too: it is a notch.
+global Ink {
+    out property <color> black: #000000;
+    out property <color> field: #17191f;
+    out property <color> field-hover: #20232b;
+    out property <color> line: #2c303a;
+    out property <color> text: #ffffff;
+    out property <color> dim: #adb4c2;
+    out property <color> stop: #dc2626;
+    out property <color> stop-text: #fca5a5;
+    // One colour per state, used for nothing else.
+    out property <color> listening: #2dd4bf;
+    out property <color> thinking: #a78bfa;
+    out property <color> working: #38bdf8;
+    out property <color> attention: #fbbf24;
+}
+
+component NotchButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    // "main" = violet, "quiet" = grey, "stop" = red outline
+    in property <string> kind: "quiet";
+    callback clicked();
+    height: 40px;
+    min-width: 72px;
+    border-radius: 12px;
+    property <color> base: root.kind == "main" ? #6d4df2
+        : root.kind == "stop" ? #dc262626 : Ink.field;
+    background: touch.pressed ? (root.kind == "main" ? #5b3ed6 : root.kind == "stop" ? #dc262666 : Ink.line)
+        : touch.has-hover ? (root.kind == "main" ? #7d60f5 : root.kind == "stop" ? #dc262640 : Ink.field-hover)
+        : root.base;
+    border-width: root.kind == "main" ? 0px : 1px;
+    border-color: root.kind == "stop" ? #dc2626b0 : Ink.line;
+    animate background { duration: 120ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 8px;
+        alignment: center;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: Ink.text;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.kind == "stop" ? Ink.stop-text : Ink.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: touch.has-hover ? Ink.field-hover : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        x: 7px;
+        y: 7px;
+        colorize: Ink.dim;
+    }
+}
+
+// The real microphone level, drawn only while listening.
+component Wave inherits Rectangle {
+    in property <float> level: 0;
+    width: 60px;
+    height: 28px;
+    for f[i] in [0.45, 0.75, 1.0, 0.6, 0.9, 0.55, 0.8, 0.5, 0.65]: Rectangle {
+        width: 4px;
+        x: i * 7px;
+        height: 4px + 24px * min(1.0, root.level) * f;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: Ink.listening;
+        animate height { duration: 110ms; easing: ease-out; }
+    }
+}
+
+// A small mark on the resting mascot, so a state is never told by
+// colour alone.
+component Mark inherits Rectangle {
+    in property <string> mood;
+    in property <color> tint;
+    in property <float> beat: 1;
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: Ink.black;
+    border-width: 2px;
+    border-color: root.tint;
+    if root.mood == "paused": Rectangle {
+        Rectangle { x: 7px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
+        Rectangle { x: 12px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
+    }
+    if root.mood == "confirm": Text {
+        text: "?";
+        color: root.tint;
+        font-size: 14px;
+        font-weight: 700;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.mood == "listening": Rectangle {
+        Rectangle { x: 6px; y: 8px; width: 2px; height: 6px; border-radius: 1px; background: root.tint; }
+        Rectangle { x: 10px; y: 6px; width: 2px; height: 10px; border-radius: 1px; background: root.tint; }
+        Rectangle { x: 14px; y: 8px; width: 2px; height: 6px; border-radius: 1px; background: root.tint; }
+    }
+    if root.mood == "thinking": Rectangle {
+        for i in 3: Rectangle {
+            x: 5px + i * 4.5px;
+            y: 9.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: root.tint;
+        }
+    }
+    if root.mood == "working": Rectangle {
+        x: 7px;
+        y: 7px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.tint;
+        opacity: root.beat;
+    }
+}
+
+export component FloatingBar inherits Window {
+    title: "SayDesk";
+    icon: @image-url("../../../assets/logo.png");
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-size: 14px;
+
+    // ---- set by notch.rs ----
+    in property <string> style-name: "Notch pill";
+    // "idle" "listening" "thinking" "working" "paused" "confirm"
+    in property <string> mood: "idle";
+    in property <string> state-title: "Ready";
+    in property <string> state-detail: "Say or type a command.";
+    in property <bool> live: false;
+    in property <float> level: 0;
+    in property <bool> running: false;
+    in property <bool> paused: false;
+    // A yes/no question about a risky action, or an open question.
+    in property <string> prompt: "";
+    in property <string> question: "";
+    // The mouse is over the black shape (notch.rs watches it).
+    in property <bool> pointer-inside: false;
+    // Windows is set to show no animations.
+    in property <bool> still: false;
+    // The mascot, already scaled to the screen's real pixels.
+    in property <image> mascot;
+    out property <image> mascot-art: @image-url("../../../assets/logo.png");
+
+    // ---- read by notch.rs ----
+    out property <bool> notch: root.style-name == "Notch pill";
+    out property <length> shape-width: shape.width;
+    out property <length> shape-height: shape.height;
+    out property <length> target-width: root.open ? root.panel-width : 124px;
+    out property <length> target-height: root.open ? min(content.preferred-height, 344px) : 66px;
+    // While live voice listens the user looks at their own work: only
+    // the state and the last words are shown, on as little room as
+    // possible. The mouse on it brings the rest.
+    property <bool> brief: root.notch && root.live && !root.hover-open && !root.pinned
+        && !root.pointer-inside && field.text == "" && root.prompt == "" && root.question == "";
+    property <length> panel-width: root.brief ? 420px : 520px;
+    property <length> words-width: root.panel-width - 36px - 92px
+        - (root.live ? 72px : 0px) - (root.brief ? 0px : 78px);
+    out property <length> ear: root.notch ? 12px : 0px;
+    out property <length> mascot-width: 78px;
+    out property <length> mascot-height: 52px;
+
+    callback command(string);
+    callback mic();
+    callback stop-task();
+    callback pause-resume();
+    callback hide-bar();
+    callback open-app();
+    callback confirm-yes();
+    callback confirm-no();
+    callback drag-by(length, length);
+    callback esc-pressed();
+    // The shape is about to grow: make room for it first.
+    callback shape-changed();
+
+    // ---- open and close ----
+    in-out property <bool> pinned: false;
+    property <bool> hover-open: false;
+    // Closed by hand while the mouse is still on it: wait until the
+    // mouse has left once, or it would open again at once.
+    property <bool> wait-for-leave: false;
+    property <bool> folded: false;
+    out property <bool> open: !root.notch || root.pinned || root.hover-open
+        || (root.live && !root.folded) || root.prompt != "" || root.question != "";
+
+    changed pointer-inside => {
+        if (root.pointer-inside) {
+            close-timer.running = false;
+            open-timer.running = !root.wait-for-leave;
+        } else {
+            root.wait-for-leave = false;
+            open-timer.running = false;
+            close-timer.running = true;
+        }
+    }
+    changed live => { root.folded = false; }
+    changed target-width => { root.shape-changed(); }
+    changed target-height => { root.shape-changed(); }
+
+    // Long enough that a mouse on its way to a browser tab does not
+    // open the panel.
+    open-timer := Timer {
+        interval: 160ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.hover-open = true;
+        }
+    }
+    close-timer := Timer {
+        interval: 450ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            // A half-written command is never thrown away.
+            if (field.text == "") {
+                root.hover-open = false;
+                root.pinned = false;
+            }
+        }
+    }
+    peek-timer := Timer {
+        interval: 5s;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.pointer-inside && field.text == "") {
+                root.pinned = false;
+                root.hover-open = false;
+            }
+        }
+    }
+    // Open for a few seconds to show something, then close again.
+    public function peek() {
+        root.pinned = true;
+        peek-timer.running = false;
+        peek-timer.running = true;
+    }
+    public function collapse() {
+        root.pinned = false;
+        root.hover-open = false;
+        root.folded = true;
+        root.wait-for-leave = root.pointer-inside;
+        open-timer.running = false;
+        field.text = "";
+        field.clear-focus();
+    }
+
+    // ---- state colour ----
+    property <bool> busy: root.mood == "thinking" || root.mood == "working" || root.mood == "confirm";
+    property <color> tint: root.mood == "listening" ? Ink.listening
+        : root.mood == "thinking" ? Ink.thinking
+        : root.mood == "working" ? Ink.working
+        : root.mood == "paused" || root.mood == "confirm" ? Ink.attention
+        : #ffffff;
+    // Breathes only while something is going on, so an idle mascot
+    // costs nothing.
+    property <float> beat: root.busy && !root.still
+        ? 0.7 + 0.3 * sin(animation-tick() / 1600ms * 360deg) : 1.0;
+
+    width: root.notch ? 560px : 520px;
+    height: root.notch ? 360px : root.target-height;
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.esc-pressed();
+                return accept;
+            }
+            return reject;
+        }
+
+        // The curves that join the notch to the edge of the screen.
+        if root.notch: Image {
+            source: @image-url("icons/notch-ear-left.svg");
+            x: shape.x - 12px;
+            y: 0px;
+            width: 12px;
+            height: 12px;
+        }
+        if root.notch: Image {
+            source: @image-url("icons/notch-ear-right.svg");
+            x: shape.x + shape.width;
+            y: 0px;
+            width: 12px;
+            height: 12px;
+        }
+
+        shape := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            width: root.target-width;
+            height: root.target-height;
+            animate width, height {
+                duration: root.notch && !root.still ? 260ms : 0ms;
+                easing: cubic-bezier(0.22, 1, 0.36, 1);
+            }
+            background: Ink.black;
+            property <length> round: root.open ? 28px : 24px;
+            border-top-left-radius: root.notch ? 0px : 20px;
+            border-top-right-radius: root.notch ? 0px : 20px;
+            border-bottom-left-radius: root.notch ? self.round : 20px;
+            border-bottom-right-radius: root.notch ? self.round : 20px;
+            clip: true;
+
+            surface := TouchArea {
+                mouse-cursor: root.open ? MouseCursor.default : MouseCursor.pointer;
+                property <length> from-x;
+                property <length> from-y;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        self.from-x = self.mouse-x;
+                        self.from-y = self.mouse-y;
+                    }
+                }
+                moved => {
+                    if (!root.notch) {
+                        root.drag-by(self.mouse-x - self.from-x, self.mouse-y - self.from-y);
+                    }
+                }
+                clicked => {
+                    if (!root.open) {
+                        root.wait-for-leave = false;
+                        root.hover-open = true;
+                    }
+                }
+            }
+
+            // The state glow, behind the mascot.
+            if root.mood != "idle": Rectangle {
+                property <length> size: 120px + (root.mood == "listening" ? 30px * min(1.0, root.level) : 0px);
+                x: face.x + face.width / 2 - self.size / 2;
+                y: face.y + face.height / 2 - self.size / 2;
+                width: self.size;
+                height: self.size;
+                opacity: root.beat;
+                background: @radial-gradient(circle, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0.14) 45%, root.tint.with-alpha(0) 70%);
+            }
+
+            // The mascot is one picture that travels: from the middle of
+            // the notch to the corner of the panel. Its size stays the
+            // same, so it stays sharp all the way.
+            face := Image {
+                source: root.mascot;
+                width: root.mascot-width;
+                height: root.mascot-height;
+                x: root.open ? 18px : (124px - self.width) / 2;
+                y: root.open ? 16px : 6px;
+                animate x, y {
+                    duration: root.notch && !root.still ? 260ms : 0ms;
+                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                }
+                accessible-role: image;
+                accessible-label: "SayDesk: " + root.state-title;
+            }
+            if !root.open && root.mood != "idle": Mark {
+                x: 124px - 36px;
+                y: 38px;
+                mood: root.mood;
+                tint: root.tint;
+                beat: root.beat;
+            }
+
+            // ---- the panel ----
+            content := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: root.panel-width;
+                height: self.preferred-height;
+                visible: root.open || self.opacity > 0.01;
+                opacity: root.open ? 1 : 0;
+                animate opacity { duration: root.still ? 0ms : root.open ? 200ms : 90ms; easing: ease-out; }
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 16px;
+                // A closed command row still takes its spacing.
+                padding-bottom: root.prompt != "" || root.brief ? 2px : 18px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    // Room for the mascot, which is drawn above.
+                    padding-left: 92px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        min-height: 52px;
+                        spacing: 2px;
+                        Text {
+                            text: root.state-title;
+                            color: root.mood == "idle" ? Ink.text : root.tint;
+                            font-size: 16px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        // Long answers are read in full: the wheel moves
+                        // them, and new words at the end stay in sight.
+                        words-area := Flickable {
+                            property <length> room: root.brief ? 76px : 210px;
+                            property <bool> used: root.prompt == "" && root.question == "";
+                            visible: self.used;
+                            width: root.words-width;
+                            height: self.used ? min(words.preferred-height, self.room) : 0px;
+                            content-width: self.width;
+                            content-height: words.preferred-height;
+                            interactive: words.preferred-height > self.room;
+                            words := Text {
+                                width: root.words-width;
+                                text: root.state-detail;
+                                color: root.live ? Ink.text : Ink.dim;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                changed text => {
+                                    words-area.content-y = root.live
+                                        ? min(0px, words-area.height - self.preferred-height) : 0px;
+                                }
+                            }
+                        }
+                    }
+                    if root.live: VerticalLayout {
+                        alignment: center;
+                        Wave { level: root.level; }
+                    }
+                    if !root.brief: VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 2px;
+                            IconButton {
+                                icon: @image-url("icons/window.svg");
+                                label: "Open SayDesk";
+                                clicked => { root.open-app(); }
+                            }
+                            IconButton {
+                                icon: root.notch ? @image-url("icons/chevron-up.svg") : @image-url("icons/x.svg");
+                                label: root.notch ? "Close the panel" : "Hide";
+                                clicked => {
+                                    if (root.notch) { root.collapse(); } else { root.hide-bar(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.prompt != "" || root.question != "": Text {
+                    text: root.prompt != "" ? root.prompt : root.question;
+                    color: Ink.text;
+                    font-size: 16px;
+                    wrap: word-wrap;
+                }
+
+                if root.prompt != "": HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    // The safe answer is the easy one to hit.
+                    NotchButton {
+                        text: "Yes, do it";
+                        kind: "stop";
+                        clicked => { root.confirm-yes(); }
+                    }
+                    NotchButton {
+                        text: "No";
+                        kind: "main";
+                        clicked => { root.confirm-no(); }
+                    }
+                }
+
+                // Kept in place while a yes/no is open, so a command
+                // being written is not lost.
+                HorizontalLayout {
+                    visible: root.prompt == "" && !root.brief;
+                    height: root.prompt == "" && !root.brief ? 40px : 0px;
+                    spacing: 8px;
+                    NotchButton {
+                        text: root.live ? "Stop listening" : "Talk";
+                        kind: root.live ? "quiet" : "main";
+                        has-icon: true;
+                        icon: @image-url("icons/mic.svg");
+                        clicked => { root.mic(); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Ink.field;
+                        border-width: 1px;
+                        border-color: field.has-focus ? #8a93a6 : Ink.line;
+                        clip: true;
+                        TouchArea {
+                            mouse-cursor: text;
+                            clicked => { field.focus(); }
+                        }
+                        Text {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            visible: field.text == "";
+                            text: root.question != "" ? "Type your answer"
+                                : root.running ? "Type to change the job" : "Type a command";
+                            color: #8d95a5;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        field := TextInput {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            single-line: true;
+                            color: Ink.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            selection-background-color: #3b5bdb;
+                            selection-foreground-color: #ffffff;
+                            accessible-role: text-input;
+                            accessible-label: "Command";
+                            accepted => {
+                                if (self.text != "") {
+                                    root.command(self.text);
+                                    self.text = "";
+                                    root.peek();
+                                }
+                            }
+                        }
+                    }
+                    if root.running: NotchButton {
+                        text: root.paused ? "Resume" : "Pause";
+                        clicked => { root.pause-resume(); }
+                    }
+                    if root.running: NotchButton {
+                        text: "Stop";
+                        kind: "stop";
+                        clicked => { root.stop-task(); }
+                    }
+                }
+            }
+
+            // The edge: a hairline at rest, the state colour otherwise.
+            // Its top side lies above the screen.
+            Rectangle {
+                x: 0px;
+                y: root.notch ? -30px : 0px;
+                width: parent.width;
+                height: root.notch ? parent.height + 30px : parent.height;
+                border-width: root.mood == "idle" ? 1px : 2px;
+                border-color: root.mood == "idle" ? #ffffff2e : root.tint.with-alpha(0.85 * root.beat);
+                border-radius: root.notch ? shape.round : 20px;
+            }
+        }
+    }
+}
