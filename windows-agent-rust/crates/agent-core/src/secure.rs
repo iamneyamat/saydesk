@@ -1,0 +1,229 @@
+//! Encrypted phone link, the same on Wi-Fi and through the relay.
+//!
+//! Both sides know the pairing code (about 99 random bits, shared by
+//! QR). Neither the code nor anything derived from it is sent; each
+//! side only sends a fresh random number:
+//!
+//!   phone -> PC  {"type":"secure_hello","v":1,"n":"<32 hex>"}
+//!   PC -> phone  {"type":"secure_ready","v":1,"n":"<32 hex>"}
+//!
+//!   master    = SHA-256("saydesk-secure-v1:" + code)
+//!   phone key = HMAC-SHA256(master, "phone:" + phone n + ":" + PC n)
+//!   PC key    = HMAC-SHA256(master, "pc:" + phone n + ":" + PC n)
+//!
+//! Every later message is a binary frame, ChaCha20-Poly1305 (RFC 8439):
+//!
+//!   "SDX1" | counter u64 LE | ciphertext + 16-byte tag
+//!   nonce = 4 zero bytes | counter u64 LE; the counter only goes up
+//!   plaintext = 0 | UTF-8 text   or   1 | binary (voice)
+//!
+//! The relay knows other hashes of the code (room, verifier), which do
+//! not give the master key. It still sees sizes, times and addresses.
+//! There is no forward secrecy: whoever learns the pairing code can
+//! read traffic recorded earlier. A new pairing code ends that.
+
+use crate::protocol::Frame;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use hmac::{Hmac, Mac};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+pub const MAGIC: &[u8; 4] = b"SDX1";
+const HEADER: usize = 12;
+/// A command saved for a sleeping PC is refused after this long.
+const SAVED_COMMAND_MAX_AGE_MS: i64 = 16 * 60 * 1000;
+
+fn master(code: &str) -> [u8; 32] {
+    Sha256::digest(format!("saydesk-secure-v1:{}", code.trim()).as_bytes()).into()
+}
+
+fn derive(code: &str, label: &str) -> ChaCha20Poly1305 {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&master(code)).expect("any key length");
+    mac.update(label.as_bytes());
+    ChaCha20Poly1305::new(Key::from_slice(&mac.finalize().into_bytes()))
+}
+
+fn nonce(counter: u64) -> Nonce {
+    let mut bytes = [0u8; 12];
+    bytes[4..].copy_from_slice(&counter.to_le_bytes());
+    *Nonce::from_slice(&bytes)
+}
+
+pub struct Sealer {
+    cipher: ChaCha20Poly1305,
+    counter: u64,
+}
+
+pub struct Opener {
+    cipher: ChaCha20Poly1305,
+    last: u64,
+}
+
+impl Sealer {
+    pub fn seal(&mut self, frame: &Frame) -> Frame {
+        let (kind, body) = match frame {
+            Frame::Text(text) => (0u8, text.as_bytes()),
+            Frame::Binary(data) => (1u8, data.as_slice()),
+        };
+        let mut plain = Vec::with_capacity(body.len() + 1);
+        plain.push(kind);
+        plain.extend_from_slice(body);
+        self.counter += 1;
+        let sealed = self
+            .cipher
+            .encrypt(&nonce(self.counter), plain.as_slice())
+            .expect("frame far below the cipher limit");
+        let mut out = Vec::with_capacity(HEADER + sealed.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&self.counter.to_le_bytes());
+        out.extend_from_slice(&sealed);
+        Frame::Binary(out)
+    }
+}
+
+impl Opener {
+    /// `None` = wrong key, changed on the way, or replayed.
+    pub fn open(&mut self, data: &[u8]) -> Option<Frame> {
+        if data.len() < HEADER || !data.starts_with(MAGIC) {
+            return None;
+        }
+        let counter = u64::from_le_bytes(data[4..HEADER].try_into().ok()?);
+        if counter <= self.last {
+            return None;
+        }
+        let plain = self.cipher.decrypt(&nonce(counter), &data[HEADER..]).ok()?;
+        self.last = counter;
+        let (kind, body) = plain.split_first()?;
+        match kind {
+            0 => String::from_utf8(body.to_vec()).ok().map(Frame::Text),
+            1 => Some(Frame::Binary(body.to_vec())),
+            _ => None,
+        }
+    }
+}
+
+fn link(code: &str, phone: &str, pc: &str) -> (ChaCha20Poly1305, ChaCha20Poly1305) {
+    (
+        derive(code, &format!("phone:{phone}:{pc}")),
+        derive(code, &format!("pc:{phone}:{pc}")),
+    )
+}
+
+fn is_nonce(n: &str) -> bool {
+    n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// PC side: answer a `secure_hello`. Returns the clear reply and the
+/// keys for everything after it.
+pub fn accept(code: &str, hello: &Value) -> Option<(String, Sealer, Opener)> {
+    let phone = hello.get("n").and_then(|v| v.as_str()).filter(|n| is_nonce(n))?;
+    if hello.get("v").and_then(|v| v.as_u64()) != Some(1) {
+        return None;
+    }
+    let pc = crate::protocol::short_id();
+    let (phone_key, pc_key) = link(code, phone, &pc);
+    Some((
+        json!({"type": "secure_ready", "v": 1, "n": pc}).to_string(),
+        Sealer { cipher: pc_key, counter: 0 },
+        Opener { cipher: phone_key, last: 0 },
+    ))
+}
+
+/// Phone side, for tests and tools.
+pub fn connect(code: &str, phone_nonce: &str, ready: &Value) -> Option<(Sealer, Opener)> {
+    let pc = ready.get("n").and_then(|v| v.as_str()).filter(|n| is_nonce(n))?;
+    let (phone_key, pc_key) = link(code, phone_nonce, pc);
+    Some((Sealer { cipher: phone_key, counter: 0 }, Opener { cipher: pc_key, last: 0 }))
+}
+
+/// Open a command the relay kept for a sleeping PC:
+/// `{"type":"command","id":..,"sealed":hex(nonce12 | ciphertext)}`.
+/// The result is the plain command object, id included.
+pub fn open_saved_command(code: &str, sealed: &str, now_ms: i64) -> Option<Value> {
+    if sealed.len() % 2 != 0 || !sealed.is_ascii() {
+        return None;
+    }
+    let data: Vec<u8> = (0..sealed.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&sealed[i..i + 2], 16).ok())
+        .collect::<Option<_>>()?;
+    if data.len() < 12 {
+        return None;
+    }
+    let plain = derive(code, "saved-command")
+        .decrypt(Nonce::from_slice(&data[..12]), &data[12..])
+        .ok()?;
+    let value: Value = serde_json::from_slice(&plain).ok()?;
+    let age = now_ms - value.get("ts")?.as_i64()?;
+    (-120_000..=SAVED_COMMAND_MAX_AGE_MS).contains(&age).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: &str = "ABCDEFGHJKLMNPQRSTUV";
+    const PHONE: &str = "000102030405060708090a0b0c0d0e0f";
+
+    fn pair(pc_code: &str, phone_code: &str) -> ((Sealer, Opener), (Sealer, Opener)) {
+        let hello = json!({"type": "secure_hello", "v": 1, "n": PHONE});
+        let (ready, seal, open) = accept(pc_code, &hello).unwrap();
+        assert!(!ready.contains(pc_code));
+        let phone = connect(phone_code, PHONE, &serde_json::from_str(&ready).unwrap()).unwrap();
+        ((seal, open), phone)
+    }
+
+    #[test]
+    fn both_ways_and_nothing_readable_on_the_wire() {
+        let (mut pc, mut phone) = pair(CODE, CODE);
+        let text = Frame::Text("chrome খোলো".into());
+        let sealed = phone.0.seal(&text);
+        let Frame::Binary(wire) = &sealed else { panic!("binary") };
+        assert!(!String::from_utf8_lossy(wire).contains("chrome"));
+        assert_eq!(pc.1.open(wire), Some(text));
+        let audio = Frame::Binary(vec![1, 2, 3]);
+        let Frame::Binary(wire) = pc.0.seal(&audio) else { panic!("binary") };
+        assert_eq!(phone.1.open(&wire), Some(audio));
+    }
+
+    #[test]
+    fn wrong_code_replay_and_changes_are_refused() {
+        let (mut pc, mut phone) = pair(CODE, CODE);
+        let Frame::Binary(wire) = phone.0.seal(&Frame::Text("lock".into())) else { panic!() };
+        let mut changed = wire.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_eq!(pc.1.open(&changed), None);
+        assert!(pc.1.open(&wire).is_some());
+        assert_eq!(pc.1.open(&wire), None, "the same frame twice");
+        let (mut pc, mut stranger) = pair(CODE, "ABCDEFGHJKLMNPQRSTUW");
+        let Frame::Binary(wire) = stranger.0.seal(&Frame::Text("lock".into())) else { panic!() };
+        assert_eq!(pc.1.open(&wire), None);
+    }
+
+    /// The phone's Dart code checks these same bytes
+    /// (phone-app/test/secure_link_test.dart).
+    #[test]
+    fn known_bytes_shared_with_the_phone() {
+        let ready = json!({"n": "f0e0d0c0b0a090807060504030201000"});
+        let (mut seal, _) = connect(CODE, PHONE, &ready).unwrap();
+        let Frame::Binary(wire) = seal.seal(&Frame::Text("hi".into())) else { panic!() };
+        let hex: String = wire.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "5344583101000000000000003e1a792489a72d803f2231804c83feb23ffae6");
+    }
+
+    #[test]
+    fn saved_commands_expire() {
+        let mut bytes = vec![7u8; 12];
+        let body = json!({"id": "c9", "text": "lock", "ts": 1_000_000}).to_string();
+        bytes.extend(
+            derive(CODE, "saved-command")
+                .encrypt(Nonce::from_slice(&[7u8; 12]), body.as_bytes())
+                .unwrap(),
+        );
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(open_saved_command(CODE, &hex, 1_060_000).unwrap()["id"], "c9");
+        assert!(open_saved_command(CODE, &hex, 1_000_000 + 17 * 60 * 1000).is_none());
+        assert!(open_saved_command("OTHERCODE", &hex, 1_060_000).is_none());
+    }
+}
