@@ -935,6 +935,8 @@ export component AppWindow inherits Window {
     in property <string> pc-address: "";
     in-out property <string> relay-url: "";
     in-out property <bool> relay-on: false;
+    /// Switched on while there is no relay address yet.
+    in-out property <bool> relay-wanted: false;
     in property <string> relay-status: "";
     in property <bool> relay-connected: false;
     // Why the relay is down, in plain words (empty = no problem).
@@ -1463,9 +1465,12 @@ export component AppWindow inherits Window {
                         desc: "";
                         ToggleRow {
                             title: "Use away from home";
-                            desc: "Reach this PC on mobile data too. Goes through the SayDesk relay, encrypted.";
+                            desc: "Reach this PC on mobile data too. Goes through your own relay, encrypted.";
                             checked <=> root.relay-on;
-                            toggled(on) => { root.save-relay(on ? root.relay-url : ""); }
+                            toggled(on) => {
+                                root.relay-wanted = on && root.relay-url == "";
+                                if (!root.relay-wanted) { root.save-relay(on ? root.relay-url : ""); }
+                            }
                         }
                         if root.relay-on: HorizontalLayout {
                             spacing: 8px;
@@ -1484,6 +1489,7 @@ export component AppWindow inherits Window {
                             good: root.relay-connected;
                             text: root.relay-connected ? "Relay connected."
                                 : root.relay-problem != "" ? "Relay not connected. " + root.relay-problem
+                                : root.relay-wanted ? "Paste your relay address and press Save address."
                                 : root.relay-on ? "Connecting to the relay…"
                                 : "Off. Phone and PC must share the same Wi-Fi.";
                         }
@@ -2995,9 +3001,10 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        ToggleRow {
+                        // Without an address there is nothing to switch on yet.
+                        if root.relay-url != "" && !root.relay-wanted: ToggleRow {
                             title: "Use away from home";
-                            desc: "Reach this PC on mobile data too. Goes through the SayDesk relay, encrypted.";
+                            desc: "Reach this PC on mobile data too. Goes through your own relay, encrypted.";
                             checked <=> root.relay-on;
                             toggled(on) => { root.save-relay(on ? root.relay-url : ""); }
                         }

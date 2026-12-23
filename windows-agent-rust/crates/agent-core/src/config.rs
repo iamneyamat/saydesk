@@ -99,8 +99,13 @@ where
 }
 
 pub const DEFAULT_PORT: u16 = 8765;
-pub const DEFAULT_RELAY_URL: &str =
-    "";
+/// Empty in the public build: everybody uses a relay of their own.
+/// To build for yourself with your address already filled in, set
+/// SAYDESK_DEFAULT_RELAY before `cargo build`.
+pub const DEFAULT_RELAY_URL: &str = match option_env!("SAYDESK_DEFAULT_RELAY") {
+    Some(url) => url,
+    None => "",
+};
 const PAIRING_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

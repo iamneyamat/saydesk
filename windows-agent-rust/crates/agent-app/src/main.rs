@@ -175,7 +175,11 @@ fn refresh(app: &AppWindow, state: &AppState) {
             app.set_clarify_question("".into());
         }
     }
-    app.set_relay_on(!st.relay_url.is_empty());
+    // Switched on, but no address yet: stay open so it can be typed.
+    if !st.relay_url.is_empty() {
+        app.set_relay_wanted(false);
+    }
+    app.set_relay_on(!st.relay_url.is_empty() || app.get_relay_wanted());
     app.set_relay_connected(st.relay_connected);
     app.set_relay_problem(st.relay_problem.into());
     app.set_pairing_code(grouped_code(&st.pairing_code).into());
