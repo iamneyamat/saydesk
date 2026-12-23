@@ -18,7 +18,7 @@ A command is not one guess. It is a loop:
 3. The brain chooses **one** action.
 4. The action runs. The brain looks at a new screenshot and verifies
    what really happened.
-5. Repeat until done, stuck, stopped, or the step limit (default 15).
+5. Repeat until done, stuck, stopped, or the step limit (60 in the app).
 
 Understanding the messy words is the model's job. The system prompt
 (`system_prompt()` in brain.rs) tells the brain: infer the real goal
@@ -97,6 +97,10 @@ Strongest connected brain first, free fallback:
 
 If the strong brain errors mid-task (quota, network), the same step
 falls through to the next connected brain so the task keeps moving.
+In the app the full order is ChatGPT, Claude Code, Claude API key,
+OpenAI API key, other service, Gemini, Antigravity CLI, Ollama.
+Private mode uses only a model on this PC.
+
 The user always sees which brain is working, in progress and status:
 
 - `Brain: ChatGPT`
@@ -193,7 +197,7 @@ phone: `Brain: ChatGPT`, `Looking at the screen`, `Opening Chrome`,
 `Clicking the search box`, `Waiting for your OK on the phone`,
 `Let me try another way`, `Done: YouTube is open and the song is
 playing.` Step progress frames also carry `step`, `maxSteps` and
-`durationMs`, so the desk and phone can show "Step 3 of 15 · 1.2 s";
+`durationMs`, so the desk and phone can show "Step 3 of 60 · 1.2 s";
 the action log and History show how long each action took.
 
 ## Built-ins around the brain
@@ -238,7 +242,7 @@ the action log and History show how long each action took.
   never leave the PC. Free-tier provider terms may use content to
   improve their products; say this in onboarding. Recipes and
   built-in commands need no provider at all.
-- **Step limit.** Default 15 steps, then the loop stops and says so,
+- **Step limit.** 60 steps in the app, then the loop stops and says so,
   instead of running away. The user can say "continue".
 - **One question maximum.** If the goal is still unclear after one
   answer, the loop stops and asks the user to say it again more

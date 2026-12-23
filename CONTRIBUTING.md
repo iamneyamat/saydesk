@@ -18,8 +18,8 @@ Open an issue and include:
 3. Add a test with the exact command string when you fix command understanding.
 4. Run the tests before opening the pull request:
    - PC app: `cd windows-agent-rust && cargo test --workspace`
-   - Phone app: `cd phone-app && flutter test`
-   - Relay: `node --test relay/test/relay.test.mjs
+   - Phone app: `cd phone-app && flutter analyze && flutter test --exclude-tags golden`. The `golden` tests compare screenshots and match only on the Windows PC they were made on.
+   - Relay: `node --test relay/test/relay.test.mjs`
 5. Describe what you tested on a real PC or phone, and what you could not test.
 
 ## Rules that keep SayDesk safe
@@ -31,9 +31,25 @@ Open an issue and include:
 - The PC and phone apps use the same wording for the same thing. UI text is simple English; commands may be Bangla, English, or Banglish.
 - Do not add a Claude.ai subscription login. Anthropic does not allow third-party apps to offer it. Claude Code and API keys are the supported routes.
 
-## Good first areas
+## Help wanted
 
-- More Bangla and Banglish command coverage, with tests.
-- Local Whisper speech-to-text, especially Bangla accuracy.
-- Wake word, macOS and Linux ports, signed installer and auto-update.
-- Documentation and screenshots.
+Good first changes:
+
+- More ways to say a command in Bangla and Banglish. Add the phrase to
+  `windows-agent-rust/crates/agent-core/tests/phrase_list.txt` with a fix
+  in `parser.rs`.
+- Trying SayDesk on other PCs and phones and reporting what breaks.
+- English versions of the design notes that are only in Bangla.
+
+Bigger jobs. Please open an issue first so we can agree on the approach:
+
+- **Local speech-to-text (Whisper).** Voice now needs Gemini. Nothing is
+  started. Bangla accuracy and speed on an ordinary PC are the hard part.
+- **Wake word.** There is none on the PC or the phone. The model must be
+  free to ship under MIT.
+- **Waking a sleeping PC.** `agent-core/src/wake.rs` decides when to check
+  the relay, but nothing in the app runs it yet.
+- **macOS and Linux.** `agent-core` has a `Platform` trait; only the
+  Windows side is real. On other systems most commands return an error.
+- **Signed installer and automatic updates.** The installer script is
+  `windows-agent-rust/installer/SayDesk.iss`. A certificate costs money.

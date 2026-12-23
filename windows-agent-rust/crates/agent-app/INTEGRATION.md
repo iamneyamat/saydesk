@@ -81,7 +81,10 @@ logged. Retry only 429/503 with backoff. Gemini models:
 `gemini-3.5-flash-lite` primary, `gemini-3.8-flash` fallback/vision,
 `gemini-live-1` live voice.
 
-## Still stubbed / known limits (honest list)
+## Known limits
+
+Written during the Rust port. Items known to be fixed were removed on
+2026-12-23; check the code before relying on the rest.
 
 - **Phone-originated brain goals** (unknown phone text): progress,
   clarification and confirmations go to the phone only; the GUI loop
@@ -91,15 +94,9 @@ logged. Retry only 429/503 with backoff. Gemini models:
 - **Phone-voice housekeeping confirm** shows on the phone only, not
   the GUI banner (no core confirm-observer hook). Desk-voice
   housekeeping asks the GUI only, not the phone.
-- **Permission toggles** do not gate phone structured commands or
-  brain-loop executor steps (core has no permission-config hook);
-  gated commands still always ask for confirmation on those paths.
 - **Wake poll**: wake settings persist, but `AgentHandle` never arms
   the waitable timer or runs the relay wake-poll loop (core-side
   missing loop), so wake-from-sleep is not functional yet.
-- **Speak-replies / wake-phrase toggles** persist only; there is no
-  TTS or wake-phrase listener. Desk live-voice replies always play
-  on the PC speaker (Windows).
 - **Checklist** power/sign-in rows have no real done-state (core has
   no read API); they open the ms-settings page and stay unchecked.
   Only the relay row is real.
@@ -119,8 +116,6 @@ logged. Retry only 429/503 with backoff. Gemini models:
   synchronous ureq inside the future; 4 runtime workers mitigate).
   Planner errors reach the brain loop as transport-wrapped text
   (the formatted message still carries status + fix hint).
-- **Ollama** is detected on the Connect AI screen but is not in the
-  brain router/planner set.
 - **Gemini key storage split**: the GUI store (Windows Credential
   Manager) is what planner/voice use; the v1 DPAPI
   `gemini-key.dpapi` file core can read is not migrated, so the key
@@ -129,6 +124,4 @@ logged. Retry only 429/503 with backoff. Gemini models:
   in flight is not exposed by the dispatcher.
 - One pending GUI confirm and one pending clarification at a time;
   a second registration resolves the first as denied/no-answer.
-- Windows runtime behavior is unverified: the crate type-checks for
-  `x86_64-pc-windows-gnu` (stub mingw, no link) and tests run on
-  Linux against the stub platform.
+- Tried on one Windows 11 PC so far.

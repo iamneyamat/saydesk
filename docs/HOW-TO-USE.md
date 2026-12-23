@@ -1,12 +1,12 @@
 # SayDesk যেভাবে চালাবেন
 
-PC 2.4.0 আর phone 1.4.0-এর জন্য লেখা। PC আর phone দুটোতেই নতুন version বসান। পুরোনো phone app-এর mic-এর শব্দ PC-তে পৌঁছাত না।
+PC 2.4.1 আর phone 1.4.0-এর জন্য লেখা। PC আর phone দুটোতেই নতুন version বসান। পুরোনো phone app-এর mic-এর শব্দ PC-তে পৌঁছাত না।
 
 ## ১. একবারই করতে হবে
 
 1. PC-তে SayDesk খুলুন। বাঁ দিকে **Connect AI** চাপুন, Gemini-র **Get free key** দিয়ে key নিন, বসিয়ে **Save and check** চাপুন। আগে বসানো থাকলে আর লাগবে না।
 2. **Pair phone** খুলুন। Phone app দিয়ে QR scan করুন।
-3. বাইরে থেকে চালাতে চাইলে ওই page-এই **Use away from home** চালু করুন। তারপর phone app একবার একই Wi-Fi-তে খুলুন।
+3. বাইরে থেকে চালাতে চাইলে আগে নিজের relay বসান: [relay/DEPLOY.md](../relay/DEPLOY.md)। তারপর ওই page-এ **Use away from home** চালু করুন, relay-র ঠিকানা বসিয়ে **Save address** চাপুন, আর phone দিয়ে QR আবার scan করুন।
 
 ## ২. PC-তে মুখে বলা
 

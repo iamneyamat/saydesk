@@ -55,13 +55,13 @@ Opensky তখন 0.9.6 [3]।
 | MCP server (অন্য AI assistant এই app দিয়ে screen চালাবে) | — | ✓ `mikuda mcp`, একই safety rule [2] | — README-তে পাইনি | ✓ `saydesk mcp`: catalog-এর নিরাপদ অংশটুকুই tool হিসেবে, gate আর masking একই থাকে | আছে, সীমাসহ: raw keystroke/mouse আর clipboard পড়া MCP দিয়ে দেওয়া হয় না |
 | CLI থেকে command (`app "request"`, doctor) | — | ✓ `doctor`, `try …` [2] | ✓ `npm run cli -- "request"` [3] | ✓ `saydesk doctor` (mic/screen/provider/relay/hotkey check), `saydesk try "…"` | আছে |
 | Phone থেকে remote control (বাইরে থেকে, mobile data) | — | — | — | ✓ phone app + relay (CGNAT-এ outbound), phone overlay bubble, dual-surface confirmation | **আমাদের সবচেয়ে বড় এগিয়ে থাকা জায়গা** — তিনজনের কেউই phone remote দেয় না |
-| PC sleep থেকে জাগিয়ে কাজ (wake polling) | — | — | — | ✓ waitable timer + relay poll; shutdown থেকে wake নেই | আছে (sleep পর্যন্ত)। Shutdown wake = WoL, shared IP-তে কঠিন, আগেই optional/পরে ঠিক করা |
+| PC sleep থেকে জাগিয়ে কাজ (wake polling) | — | — | — | — timer আর relay poll-এর code আছে, কিন্তু app সেটা চালায় না | নেই। PC sleep বা shutdown-এ থাকলে phone থেকে পৌঁছানো যায় না |
 | দ্বিতীয় display বাছাই | — doc-এ পাইনি | — doc-এ পাইনি | ✓ "Screen to share until you quit" [3] | ✓ কোন monitor brain দেখবে Settings-এ বাছাই করা যায়; screenshot-এও `monitor? all\|primary` | আছে |
 | কাজ চলার সময় অন্য app-এ typing চালিয়ে যাওয়া | ✓ follow-up type করা যায় [1] | — doc-এ পাইনি | ✓ typing চালানো যায়, তবে typing agent থামায় [3] | ◐ desk window-তে type করা যায়; আপনি typing শুরু করলে brain pause হয় | আংশিক। সত্যিকারের আলাদা input channel Windows-এ কঠিন; pause-টাই এখনকার নিরাপদ পথ |
 | Voice reply / মুখে উত্তর | ✓ on-screen text + voice [1] | ✓ "in words and out loud" [2] | ◐ live-এ reply bar-এ text [3] | ✓ Gemini Live-এ voice reply, ৮টা voice থেকে বাছাই (PC); **Write on screen** mode-এ কথা বলে না, উপরে ছোট করে লেখে (PC + phone); brain/catalog পথে Windows TTS দিয়ে পড়ে শোনানোর setting | আছে, সীমাসহ: Bangla TTS voice-এর মান PC-তে কোন voice install আছে তার ওপর নির্ভর করে, যাচাই বাকি |
 | Dry run (plan দেখবে, কিছু করবে না) | — doc-এ পাইনি | — doc-এ পাইনি | — README-তে পাইনি | ✓ dry-run mode: plan ধাপে ধাপে দেখায়, PC-তে কিছুই হয় না | আছে |
 | Demo mode (AI ছাড়া নমুনা plan) | — doc-এ পাইনি | — doc-এ পাইনি | ◐ setup-এ practice request [3] | ✓ wizard আর Settings-এ "Try demo (no AI, nothing changes)": নমুনা plan দেখায়, কিছুই চালায় না; `demo` command-ও আছে | আছে। নমুনা plan-টা যে নমুনাই, সেটা পরিষ্কার লেখা থাকে |
-| History-তে প্রতিটা কাজের সময় | — doc-এ পাইনি | — doc-এ পাইনি | — README-তে পাইনি | ✓ action log আর History-তে প্রতিটা কাজ কতক্ষণ লাগল দেখায়; brain step-এর সময় phone/desk progress-এও যায় ("Step 3 of 15 · 1.2 s") | আছে |
+| History-তে প্রতিটা কাজের সময় | — doc-এ পাইনি | — doc-এ পাইনি | — README-তে পাইনি | ✓ action log আর History-তে প্রতিটা কাজ কতক্ষণ লাগল দেখায়; brain step-এর সময় phone/desk progress-এও যায় ("Step 3 · 1.2 s") | আছে |
 | বহু ভাষা UI / command | ◐ ChatGPT-র ভাষা [1] | ◐ English+Bangla built-in [2] | ✓ README 74 ভাষা, UI English/Korean/Chinese [3] | ◐ Bangla/Banglish/English command; UI English | আংশিক। Bangla UI যোগ করা বাকি; command-এর দিক থেকে আমরা Bangla-তে এগিয়ে |
 | Installer, auto-update, signed | ✓ ChatGPT app-এর ভেতরে [1] | ◐ installer আছে, unsigned beta [2] | ✓ signed + notarized (Mac), প্রতিদিন background update [3] | ◐ Windows installer আছে (`windows-agent-rust/installer/SayDesk.iss`, Inno Setup); signed না, auto-update নেই | আংশিক। Signing certificate-এর খরচ আর update channel — ছাড়ার আগে সিদ্ধান্ত লাগবে। Unsigned হলে SmartScreen warning আসবে |
 | Open at login | — | — doc-এ পাইনি | ✓ Settings-এ, mic/screen নিজে চালু হয় না [3] | ✓ autostart (HKCU Run key) | আছে |
@@ -78,9 +78,8 @@ Opensky তখন 0.9.6 [3]।
 3. **Sensitive-screen masking, fail-closed** — masked ছবি provider-এ যায় না; নিজের বেছে দেওয়া app-ও কখনো capture হয় না।
 4. **Routine শেখা** — অভ্যাস দেখে প্রস্তাব, scheduler।
 5. **Bangla/Banglish built-in parser + 73-command catalog** — Mikuda-রও Bangla আছে [2], কিন্তু housekeeping (recycle bin, temp, Wi-Fi, dark mode, zip, rename, timer, record) সহ এই গভীরতা ওদের doc-এ নেই।
-6. **Sleep থেকে wake হয়ে relay poll** — দূর থেকে কাজ পাঠানো যায় PC ঘুমিয়ে থাকলেও।
-7. **Recipe নিজে শেখে, parameter বদলে replay হয়, শেষে নিজে যাচাই করে** — Opensky workflow-র চেয়ে এক ধাপ এগিয়ে, কারণ ওদেরটা হাতে save করতে হয় [3]।
-8. **Dry run + demo** — AI connect করার আগেই দেখে নেওয়া যায় app কীভাবে কাজ করে, কিছু না বদলে।
+6. **Recipe নিজে শেখে, parameter বদলে replay হয়, শেষে নিজে যাচাই করে** — Opensky workflow-র চেয়ে এক ধাপ এগিয়ে, কারণ ওদেরটা হাতে save করতে হয় [3]।
+7. **Dry run + demo** — AI connect করার আগেই দেখে নেওয়া যায় app কীভাবে কাজ করে, কিছু না বদলে।
 
 ## যা এখনো নেই, কারণসহ
 
@@ -88,10 +87,10 @@ Opensky তখন 0.9.6 [3]।
 2. **Wake word desk-এ** — ready model-এর licence আটকায়, custom model train করা বাকি, always-listening mic-এর privacy প্রশ্নও আছে। Hotkey আর phone overlay দিয়েই এখন চলছে।
 3. **সত্যিকারের আলাদা pointer** — Opensky-র মতো background pointer নেই; আপনি mouse/typing ধরলে brain pause হয়। পুরোটা করতে গেলে Windows input layer নিয়ে বড় কাজ।
 4. **Bundled local model এক click-এ** — Ollama দিয়ে model pull app থেকেই হয়, কিন্তু app-এর সঙ্গে 1–2 GB model bundle করা হয়নি। Bangla মান আর দুর্বল PC-তে গতি যাচাই বাকি।
-5. **Signed installer + auto-update** — installer আছে, কিন্তু signed না (SmartScreen warning আসবে) আর auto-update নেই। Certificate-এর খরচের সিদ্ধান্ত আপনার।
+5. **Signed installer + auto-update** — installer আছে, কিন্তু signed না (SmartScreen warning আসবে) আর auto-update নেই। Certificate-এর খরচ আছে।
 6. **Mac/Linux port** — platform layer নতুন করে লিখতে হবে; এখনকার target Windows PC + Android phone-ই।
 7. **Bangla UI** — command Bangla/Banglish/English তিনটাই বোঝে, কিন্তু app-এর লেখা English। String তালিকা আলাদা করে Bangla করা বাকি।
-8. **Shutdown থেকে wake** — WoL লাগবে, shared IP/CGNAT-এ বাইরে থেকে পৌঁছানো কঠিন। আগেই optional/পরে ঠিক করা আছে। Sleep থেকে wake হয়।
+8. **Sleep বা shutdown থেকে wake** — sleep-এর জন্য timer আর relay poll-এর code লেখা আছে, app-এ জোড়া হয়নি। Shutdown-এ WoL লাগবে, shared IP/CGNAT-এ বাইরে থেকে পৌঁছানো কঠিন।
 
 **আমাদের হাতে নেই:** Skydive-মানের live-video গতি — ওটা OpenAI-র
 model/inference-এর ব্যাপার [1]; আমাদের কাছের পথ Gemini Live, যেটা আছেই।

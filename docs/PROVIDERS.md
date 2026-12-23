@@ -1,5 +1,7 @@
 # SayDesk — AI provider design
 
+> এটা শুরুর দিকের গবেষণা, পুরোনো পরিকল্পনাসহ রাখা। এখন app-এ কী আছে আর কীভাবে বসাবেন: [SETUP-AI.md](SETUP-AI.md)।
+
 লেখা: ২০ ডিসেম্বর ২০২৬। এই doc-এর তথ্য ওই তারিখে Opensky আর Mikuda-র আসল GitHub repo/README পড়ে যাচাই করা। যেখানে README-তে সরাসরি পাইনি, সেখানে আলাদা করে লিখে দিয়েছি কোনটা অন্য source থেকে জানা, আর কোনটা এখনো যাচাই হয়নি।
 
 মূল সিদ্ধান্তটা আগে বলে রাখি: **v0.1-এ আসল চলবে দুটো option — (ক) কোনো AI ছাড়া built-in command, আর (খ) user-এর নিজের Gemini free API key।** বাকিগুলো Settings-এ দেখানো গেলেও v0.1-এ চালু করা ঠিক হবে না। কেন, সেটা নিচে একটা একটা করে বলা আছে।
@@ -78,16 +80,6 @@ PC-তেই model চালালে খরচ শূন্য আর screen �
 | (গ) ChatGPT/Codex subscription | পরে | Codex CLI বসানো + sign in + protocol, পরীক্ষা ছাড়া ছাড়া যাবে না |
 | (ঘ) Claude | পরে | API key-তে খরচ আছে; subscription login app-এ বসানো Anthropic-এর শর্তে আটকায় |
 | (ঙ) Local model | পরে | বড় download, PC-র শক্তি অনুযায়ী ফল বদলায়, Bangla মান পরীক্ষা বাকি |
-
-## ৪. Muse-র সঙ্গে সরাসরি connect করা যাবে কিনা
-
-User-এর প্রশ্নটা ছিল, Muse-কে সরাসরি এই app-এর AI হিসেবে connect করা যায় কিনা। সৎ উত্তর: **phone app-এর ভেতরে Muse subscription login বসিয়ে চালানোর কোনো যাচাই করা পথ আমি পাইনি।** Muse হলো Meta-র personal agent; এর doc-এ তৃতীয় পক্ষের app-এর জন্য API key বা login দিয়ে Muse চালানোর কথা নেই।
-
-যা যা পাওয়া গেছে, আলাদা করে বলছি:
-
-- **উল্টো দিকের connection সম্ভব হতে পারে:** Muse নিজে বাইরের service-এর সঙ্গে connect করতে পারে custom connector/MCP দিয়ে। মানে ভবিষ্যতে আমাদের relay-র জন্য MCP server বানালে, user Muse-কে বললে Muse সেই পথে PC-তে command পাঠাতে পারবে, permission মেনে। এটা "app-এর ভেতরে Muse" না, এটা "Muse থেকে আমাদের app-কে ডাকা"। v0.1-এর কাজ না, পরে ভাবা যাবে।
-- **Meta Model API:** Muse-র পেছনের model family API দিয়ে পাওয়া যায় বলে doc-এ আছে, কিন্তু সেটা টাকা দিয়ে কিনতে হয়। খরচ শূন্য রাখার শর্তের সঙ্গে এটা মেলে না, তাই v0.1-এ না।
-- বাইরে কিছু তৃতীয় পক্ষের service Muse account দিয়ে চালানোর দাবি করে, সেগুলো Meta-র নিজের পথ না, টাকাও লাগে, account-এর credential অন্যের হাতে যাওয়ার ঝুঁকিও থাকে। ওই পথে যাওয়া হবে না।
 
 ## ৫. Opensky/Mikuda থেকে code নিলে নিয়ম
 

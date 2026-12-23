@@ -2,11 +2,11 @@
 
 <p align="center"><img src="assets/logo.png" alt="SayDesk mascot" width="180"></p>
 
-**SayDesk is a voice assistant that uses your Windows PC for you.** Say what you want in Bangla, English, or Banglish, and it opens apps, writes, clicks, and types while you watch. It works at the PC, and it also works from your phone when you are away from home, even if your home internet has a shared IP (CGNAT). It is free, MIT licensed, and the PC app is written in Rust.
+**SayDesk is a voice assistant that uses your Windows PC for you.** Say what you want in Bangla, English, or Banglish, and it opens apps, writes, clicks, and types while you watch. It works at the PC, and it also works from your phone when you are away from home, even if your home internet has a shared IP (CGNAT). It is free and MIT licensed.
 
-**Download:** see [Releases](../../releases) for `SayDesk-Setup.exe` (Windows) and the phone APK (Android).
+**Download:** see [Releases](../../releases) for `SayDesk-Setup.exe` (Windows 10 or 11, 64-bit) and the phone APK (Android 7 or newer).
 
-> **This is an early release.** The owner uses it on his own PC and phone, and the main paths work there. Other PCs, other phones, and long messy tasks will still find rough edges. Bug reports with the exact words you said help the most.
+> **This is an early release.** It has been tried on very few machines: mainly one Windows PC and one Android phone. Expect rough edges on other hardware. Everyday commands and short tasks work best; long jobs can go wrong, click the wrong thing, or stop halfway. Bug reports with the exact words you said help the most.
 
 ## What it looks like
 
@@ -16,18 +16,24 @@
 
 ![Live voice screen](docs/screenshots/live.png)
 
-*Live voice at the PC. Nothing is heard until you press Start listening. On the phone, the same brain answers, with the PC screen shown live and a red Stop button always in reach.*
+*Live voice at the PC. The microphone stays off until you press Talk or the hotkey.*
+
+<p align="center"><img src="docs/screenshots/phone-command.png" alt="Phone app, Command tab" width="260"> &nbsp; <img src="docs/screenshots/phone-live.png" alt="Phone app, full screen view of the PC" width="260"></p>
+
+*The phone app: a job running on the left, the PC screen with typing keys on the right. Stop is always there.*
+
+More pictures: [docs/screenshots](docs/screenshots).
 
 ## How it works
 
-1. **You say it.** At the PC, press Talk or the hotkey and speak, or type. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
-2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" run locally with no AI at all. Bigger jobs go to the AI you connected.
+1. **You say it.** At the PC, press Talk or `Ctrl+Shift+Space` and speak, or type. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
+2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (73 of them) and need no AI when you type them. Speaking at the PC needs a free Gemini key, because Gemini does the listening. Bigger jobs go to the AI you connected.
 3. **It does it.** It looks at the screen, takes one step, checks the result, and continues until the job is done. Progress shows in plain words.
-4. **It tells you** what happened, on screen and, if you turn it on, out loud.
+4. **It tells you** what happened, out loud or only in writing. You choose in Settings, under "How SayDesk answers".
 
 ## You stay in control
 
-- Deleting, emptying the Recycle Bin, sending, paying, restarting, and shutting down wait for your Yes first, on the PC notch, the phone bubble, or a notification.
+- Deleting, emptying the Recycle Bin, sending, paying, restarting, and shutting down wait for your Yes first, on the PC or on the phone. You can also say yes.
 - Moving the mouse or typing pauses it. Esc twice, or the Stop button, stops it at once.
 - Password, OTP, and banking screens are masked by default, and you can list apps that are never captured.
 - Private mode blocks every cloud service. Built-in commands still work.
@@ -35,31 +41,34 @@
 
 ## Connect an AI (optional, your own account or key)
 
-Built-in commands need no AI. For bigger tasks, connect one of these in Settings. Keys are stored in Windows Credential Manager on your PC, never in this repo and never sent anywhere except to that provider.
+Built-in commands need no AI. For bigger tasks, open **Connect AI** on the left side of the PC app and set up one of these. Keys are stored in Windows Credential Manager on your PC and are sent only to the service they belong to.
 
-- **Gemini** with a free key from Google AI Studio. This also powers live voice. Easiest place to start: get the key, paste it in Settings, press Talk.
-- **ChatGPT** with the official Sign in with ChatGPT flow. No key to copy.
-- **Claude Code** by connecting the real Claude Code program, or a Claude API key.
-- **Other providers** through an OpenAI-compatible endpoint (OpenRouter, DeepSeek, Groq, and similar), or a **local model** through Ollama, where nothing leaves your PC.
+- **Gemini** with a free key from Google AI Studio. This also powers live voice. Start here if you are unsure.
+- **ChatGPT** by signing in with your own account in the browser, or an **OpenAI API key**.
+- **Claude** with a Claude API key, or through the Claude Code program if you already use it on this PC.
+- **Other providers** with an OpenAI-compatible address (OpenRouter, DeepSeek, Groq, and similar), or a **local model** through Ollama, where nothing leaves your PC.
 
 Step-by-step instructions for every option, including what to do when a key is rejected or a limit runs out: [docs/SETUP-AI.md](docs/SETUP-AI.md).
 
 ## Install
 
-1. Download `SayDesk-Setup.exe` from [Releases](../../releases) and run it. Next, Next, Install. The installer is not code-signed yet, so Windows SmartScreen may warn you; choose "More info" then "Run anyway" if you trust the download.
-2. The first-run wizard walks you through connecting an AI (optional), testing the microphone, choosing the floating window style, and pairing your phone.
-3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the pairing QR code on the PC. On the same Wi-Fi, that is all you need.
+1. Download `SayDesk-Setup.exe` from [Releases](../../releases) and run it. It installs for your user only and needs no admin password. **The installer is not code-signed**, so Windows SmartScreen will probably say "Windows protected your PC". That means Windows cannot tell who made the file; it is not proof that the file is safe. If you downloaded it from this page and trust it, choose "More info", then "Run anyway". If you would rather not, build it yourself (below).
+2. The first-run setup has seven short steps: welcome, connect an AI (optional), voice and mic test, theme, floating style, pair your phone, and a few commands to try. You can skip any of them.
+3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from **Pair phone** on the PC. If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
+
+A full guide in Bangla, with example commands: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md).
 
 ### Using it away from home
 
-Home connections often use a shared IP, so the phone cannot reach the PC directly. SayDesk solves this with a small relay: the PC and the phone both connect out to the relay, and the relay passes messages between them. Traffic between your phone and PC is encrypted.
+Home connections often use a shared IP, so the phone cannot reach the PC directly. SayDesk solves this with a small relay: the PC and the phone both connect out to the relay, and the relay passes messages between them. The phone and the PC encrypt their messages before sending, so the relay cannot read them.
 
-The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloudflare account by following [`relay/DEPLOY.md`](relay/DEPLOY.md) (about ten minutes, no card needed), then paste your relay address in the PC app under Pair phone, "Use away from home", and scan the QR code again. There is no shared public relay; yours is only for your devices.
+The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloudflare account by following [`relay/DEPLOY.md`](relay/DEPLOY.md) (no card needed). Then in the PC app open **Pair phone**, turn on **Use away from home**, paste your relay address, press **Save address**, and scan the QR code again with the phone. There is no shared public relay; yours is only for your devices. The PC must be on and awake: SayDesk cannot wake a sleeping PC yet.
 
 ## What leaves your computer
 
-- Built-in commands and private mode: nothing leaves the PC.
-- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. Gemini live voice sends your voice to Google while you talk.
+- Typed built-in commands and Private mode: nothing goes to any AI service.
+- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. Live voice sends your voice to Google while it is on, and pictures of your screen too unless you turn off "Live voice sees my screen". Private screens are left out.
+- On the free Gemini tier, Google says it may use what you send to improve its products. Use a paid key or a local model if that matters to you.
 - Through the relay, messages pass through your own Cloudflare Worker, encrypted between phone and PC.
 - API keys stay in Windows Credential Manager. Pairing codes stay on your devices.
 
@@ -69,17 +78,17 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **What is SayDesk?** A free, open-source voice assistant for a Windows PC, with an Android phone app for using the same PC from anywhere. Commands work in Bangla, English, and Banglish.
 
-**Does it need an AI subscription?** No. Built-in commands are free and local. For bigger tasks you can use a free Gemini key, your own ChatGPT or Claude access, another provider key, or a local model.
+**Does it need an AI subscription?** No. Typed built-in commands need nothing, and a free Gemini key adds voice. For bigger tasks you can use the same Gemini key, your own ChatGPT or Claude access, another provider key, or a local model.
 
 **Can it work when I am outside?** Yes, through your own relay (see above). It works on mobile data and needs no router settings or port forwarding.
 
 **Is there a Mac or Linux version?** Not yet. The PC app is Windows only and the phone app is Android only. Help with ports is welcome.
 
-**Why does Windows warn about the installer?** It is not code-signed yet. Signing certificates cost money; that is on the roadmap.
+**Why does Windows warn about the installer?** It is not code-signed yet. A signing certificate costs money and the project has none. The APK is not from the Play Store either, so Android asks before installing it.
 
 ## Build it yourself
 
-You need [Rust](https://rustup.rs) for the PC app and [Flutter](https://flutter.dev) for the phone app.
+You need [Rust](https://rustup.rs) for the PC app (on Windows, rustup also asks for the Visual Studio C++ build tools), and [Flutter](https://flutter.dev) with the Android SDK for the phone app.
 
 ```
 cd windows-agent-rust
@@ -87,22 +96,22 @@ cargo test --workspace
 cargo build --release -p agent-app
 ```
 
-The installer script is `windows-agent-rust/installer/SayDesk.iss` (Inno Setup). For the phone:
+The app is then at `target/release/saydesk.exe`. The installer script is `windows-agent-rust/installer/SayDesk.iss` (Inno Setup). For the phone:
 
 ```
 cd phone-app
-flutter test
+flutter test --exclude-tags golden
 flutter build apk --release
 ```
 
-For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflows in `.github/workflows/` build the Windows app and the APK on every push that touches them.
+For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflows in `.github/workflows/` build the Windows app and the APK on every push that touches them. An APK you build yourself has a different signing key, so remove the installed one first.
 
 ## Project layout
 
-- `windows-agent-rust/` — the PC app (Rust + Slint), including the notch mascot and the brain loop.
-- `phone-app/` — the Android app (Flutter), including the floating bubble and live screen.
-- `relay/` — the Cloudflare Worker relay for away-from-home use.
-- `docs/` — how the brain, providers, and relay security work, plus the feature list.
+- `windows-agent-rust/`: the PC app (Rust and Slint), including the notch and the brain loop.
+- `phone-app/`: the Android app (Flutter), including the floating bubble and live screen.
+- `relay/`: the Cloudflare Worker relay for away-from-home use.
+- `docs/`: setup, usage, and design notes. Several of the design notes are in Bangla.
 
 ## Help make it better
 

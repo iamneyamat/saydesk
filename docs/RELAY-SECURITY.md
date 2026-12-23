@@ -1,8 +1,8 @@
 # SayDesk — Relay আর Security Design
 
-তারিখ: ২০ ডিসেম্বর ২০২৬। অবস্থা: design, এখনো deploy হয়নি, আসল PC/phone দিয়ে পরীক্ষা হয়নি।
+তারিখ: ২০ ডিসেম্বর ২০২৬। এটা প্রথম দিকের design note। এখন আসলে কী চলে সেটা ঠিক নিচের অংশে, আর বসানোর ধাপ [relay/DEPLOY.md](../relay/DEPLOY.md)-তে।
 
-> **২২ ডিসেম্বর ২০২৬, এখন code-এ যা আছে:** নিচের design-এর WebRTC, আলাদা device key আর TURN বানানো হয়নি। Phone আর PC দুটোই relay-তে WebSocket খোলে, আর সব message pairing code থেকে বানানো key দিয়ে encrypt হয়ে যায় (`agent-core/src/secure.rs`, `phone-app/lib/connection/`)। Relay শুধু আকার, সময় আর IP দেখে। PC-তে Pair phone > "Use away from home" চালু করলেই relay চলে, ঠিকানা লিখতে হয় না। আসল relay দিয়ে test code-এ মাপা: connect ১.২ থেকে ১.৪ সেকেন্ড, command-এর উত্তর ০.২ থেকে ০.৩ সেকেন্ড। আসল phone আর mobile data-তে পরীক্ষা বাকি। কোনটা খোলা আছে: `security-audit.md`-এর শুরুর table।
+> **২২ ডিসেম্বর ২০২৬, এখন code-এ যা আছে:** নিচের design-এর WebRTC, আলাদা device key আর TURN বানানো হয়নি। Phone আর PC দুটোই relay-তে WebSocket খোলে, আর সব message pairing code থেকে বানানো key দিয়ে encrypt হয়ে যায় (`agent-core/src/secure.rs`, `phone-app/lib/connection/`)। Relay শুধু আকার, সময় আর IP দেখে। PC-তে Pair phone > "Use away from home" চালু করে নিজের relay-র ঠিকানা বসিয়ে Save address চাপলে relay চলে। আসল relay দিয়ে test code-এ মাপা: connect ১.২ থেকে ১.৪ সেকেন্ড, command-এর উত্তর ০.২ থেকে ০.৩ সেকেন্ড। আসল phone আর mobile data-তে পরীক্ষা বাকি। কোনটা খোলা আছে: `security-audit.md`-এর শুরুর table।
 
 মূল কথা এক লাইনে: বাসার internet shared IP (CGNAT) হলেও সমস্যা নেই, কারণ PC-ও বাইরে থেকে আসা connection-এর জন্য অপেক্ষা করবে না, phone-ও না। দুইটাই নিজে থেকে বাইরের একটা ঠিকানায় connection খুলবে, সেখানে প্রথমে দেখা হবে, তারপর হয় সরাসরি নিজেদের মধ্যে কথা হবে, না হলে মাঝখানের relay দিয়ে যাবে। Router-এ কোনো setting বদলাতে হবে না, port forward লাগবে না, TP-Link router যেমন আছে তেমনই থাকবে।
 
@@ -229,7 +229,7 @@ Server তখন যা দেখতে পাবে: কোন room-এ কখ�
 
 ## যা এখনো বাকি / যাচাই হয়নি
 
-- Signaling code লেখা হয়েছে, deploy হয়নি, আসল phone-PC দিয়ে পরীক্ষা হয়নি।
+- Signaling code লেখা হয়েছে। প্রত্যেকে নিজের Cloudflare account-এ deploy করে নেন।
 - Cloudflare TURN চালু করতে card লাগে কিনা জানা যায়নি, account খুলে দেখতে হবে।
 - বাসার CGNAT-এ সরাসরি P2P মেলে কিনা, নাকি প্রতিবার relay লাগে, সেটা আসল network-এ পরীক্ষা না করে বলা যাবে না। Design দুইটার জন্যই তৈরি।
 - Ed25519 আর X25519 কোন library দিয়ে হবে, সেটা PC (Windows) আর phone (Android) code লেখার সময় ঠিক হবে। Windows-এর নিজের CNG আর Android Keystore-এ সব algorithm সমানভাবে পাওয়া যায় না, এটা code শুরুর আগে যাচাই করতে হবে।

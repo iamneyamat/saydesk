@@ -13,7 +13,7 @@ live-voice hook, and command execution entries
 |---|---|
 | `protocol` | Wire types, v1 phone-compatible JSON, result whitelist forwarding, pairing payload, `Frame` (text/binary) |
 | `parser` | Bangla/Banglish/English fuzzy parser, ported 1:1 from v1 `CommandParser.cs` (same normalization, folding, priority order) + v2 housekeeping intents |
-| `catalog` | 42 commands: 25 v1 + 17 housekeeping, with gated/dangerous flags |
+| `catalog` | 73 commands, with gated/dangerous flags |
 | `dispatcher` | Routing, permission gate (confirm broadcast hub), action log, routine recording, provider planner hook + plan validation, vision-click two-step, stop switch |
 | `server` | Direct LAN WS + legacy HTTP on one port (8765), per-session queue, status push on lock-state change, adaptive stream, voice routing |
 | `relay` | Relay client: exact v1 HMAC scheme, register, challenge/proof, keepalive, backoff, bridge session, binary verbatim, wake-poll collection |
@@ -33,8 +33,8 @@ live-voice hook, and command execution entries
   bypass rules, scroll-silent-success, screenshot result+frame.
 - Relay derivation byte-exact (room/verifier/proofs; test vectors from
   the phone app's cross-checked tests). Pairing code never sent to the
-  relay. Frames are still plaintext to the Worker (no E2E yet — same
-  honest limit as v1).
+  relay. Frames are encrypted between the PC and the phone
+  (`secure.rs`); the relay passes on what it cannot read.
 - Parser: all **160** v1 SelfTest cases ported and passing, plus the
   3 suggestion checks. Nothing dropped.
 - Config/history/DPAPI paths and keys unchanged, so an upgrade keeps
@@ -76,26 +76,19 @@ Screenshot capture is Windows-only. Secret store is in-memory only
 off Windows (never writes a plaintext key). All core logic tests run
 on Linux: `cargo test -p agent-core`.
 
-## Windows verification still needed (real PC)
+## Tried on a real PC, and not
 
-The Windows code type-checks for `x86_64-pc-windows-gnu`
-(`cargo check --target x86_64-pc-windows-gnu`; on the dev VM this
-needed a stub `x86_64-w64-mingw32-gcc` because ring's build script
-requires a C compiler — no linking was done). Runtime behavior is
-**not yet verified** for:
+Tried on one Windows 11 PC: opening and closing apps, typing (Bangla
+too), clicking and scrolling by name, screenshots, volume, and the
+relay. `tests/real_pc.rs` holds those checks; they are skipped by
+default because they take over the screen.
 
-- Screenshot via PowerShell System.Drawing (multi-monitor bounds,
-  JPEG quality params, speed at 10 fps stream).
-- Core Audio volume COM script (set/get/mute), media-key fallback.
-- Brightness WMI (laptop panels; external monitors usually fail —
-  error is honest), Wi-Fi adapter detection + admin requirement.
-- Clipboard Win32 round-trip, SendInput typing of Bangla, key combos.
-- Foreground/password-field masking facts, input-desktop lock state.
-- SHEmptyRecycleBin, dark-mode registry, autostart Run key, DPAPI
-  key file compatibility with the v1 file.
-- Waitable-timer wake from Sleep (depends on the Windows "Allow wake
-  timers" power setting, which the app does not change).
-- Relay against the deployed Worker from a real phone on mobile data.
+Not tried, or known to depend on the machine:
+
+- More than one monitor, and scaling set differently on each.
+- Brightness on external monitors (usually refused; the error says so).
+- Turning Wi-Fi off and on, which can need administrator rights.
+- Waking from sleep: `wake.rs` has the rules, but nothing runs them.
 
 ## Deliberate deviations / notes
 
@@ -104,7 +97,7 @@ requires a C compiler — no linking was done). Runtime behavior is
   English. GUI UI is English only; spoken commands unchanged.
 - `language` config key kept for compatibility; new configs default
   to `"en"`.
-- LAN IP for QR uses the UDP-route trick (single best address), not
+- LAN address for the QR code uses the UDP-route trick (single best address), not
   v1's full interface ranking.
 - Timestamps are local ISO-8601 with offset (chrono), 7 fractional
   digits like v1.
