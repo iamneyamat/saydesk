@@ -37,10 +37,12 @@
 
 Built-in commands need no AI. For bigger tasks, connect one of these in Settings. Keys are stored in Windows Credential Manager on your PC, never in this repo and never sent anywhere except to that provider.
 
-- **Gemini** with a free key from Google AI Studio. This also powers live voice.
-- **ChatGPT** with the official Sign in with ChatGPT flow.
+- **Gemini** with a free key from Google AI Studio. This also powers live voice. Easiest place to start: get the key, paste it in Settings, press Talk.
+- **ChatGPT** with the official Sign in with ChatGPT flow. No key to copy.
 - **Claude Code** by connecting the real Claude Code program, or a Claude API key.
-- **Other providers** through an OpenAI-compatible endpoint (OpenRouter, DeepSeek, Groq, and similar), or a **local model** through Ollama.
+- **Other providers** through an OpenAI-compatible endpoint (OpenRouter, DeepSeek, Groq, and similar), or a **local model** through Ollama, where nothing leaves your PC.
+
+Step-by-step instructions for every option, including what to do when a key is rejected or a limit runs out: [docs/SETUP-AI.md](docs/SETUP-AI.md).
 
 ## Install
 
