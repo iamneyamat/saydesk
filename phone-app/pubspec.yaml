@@ -1,0 +1,35 @@
+name: remote_pc_agent
+description: "SayDesk phone app: talk or type to control your Windows PC from anywhere, see its live screen."
+publish_to: 'none'
+
+version: 1.4.0+6
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # PC agent-এর সঙ্গে সরাসরি WebSocket connection (একই Wi-Fi / local network)
+  web_socket_channel: 3.0.3
+  # Pairing QR code scan
+  mobile_scanner: 7.5.1
+  # কথা বলে command দেওয়া (phone-এর নিজের speech recognition)
+  speech_to_text: 7.5.0
+  # ভাষা আর pairing তথ্য মনে রাখা
+  shared_preferences: 2.5.6
+  cryptography: 2.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # SayDesk mascot (glossy speech-bubble creature)
+    - assets/logo.png

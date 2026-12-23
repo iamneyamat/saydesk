@@ -1,0 +1,25 @@
+# Build output
+**/target/
+**/build/
+**/.dart_tool/
+**/bin/
+**/obj/
+publish/
+node_modules/
+.wrangler/
+
+# Secrets and local config — never commit these
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.env
+.env.*
+!.env.example
+relay-config.json
+config.json
+*.key
+*.pem
+
+# Runtime files (logs stay on the PC)
+logs/
+*.log

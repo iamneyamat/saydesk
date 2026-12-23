@@ -1,0 +1,39 @@
+# Contributing to SayDesk
+
+Thanks for helping. SayDesk is small, and a clear bug report is as valuable as code.
+
+## Report a bug
+
+Open an issue and include:
+
+- The exact words you said or typed (Bangla, English, or Banglish, exactly as given).
+- What you expected, and what happened instead.
+- Whether you were at the PC or on the phone, same Wi-Fi or away from home.
+- A screenshot if the problem is visible. Hide pairing codes, keys, and personal content first.
+
+## Send code
+
+1. Fork the repo and make a branch.
+2. Keep changes focused: one fix or one feature per pull request.
+3. Add a test with the exact command string when you fix command understanding.
+4. Run the tests before opening the pull request:
+   - PC app: `cd windows-agent-rust && cargo test --workspace`
+   - Phone app: `cd phone-app && flutter test`
+   - Relay: `node --test relay/test/relay.test.mjs
+5. Describe what you tested on a real PC or phone, and what you could not test.
+
+## Rules that keep SayDesk safe
+
+- No dead buttons and no "Coming soon" placeholders. If a control is shown, it must work.
+- Permission gates stay on every path: desk, phone, brain, routines, and live voice.
+- Sensitive-screen masking stays fail-closed.
+- Secrets never go in code, logs, issues, or chat. Keys belong in Windows Credential Manager or your own relay secrets.
+- The PC and phone apps use the same wording for the same thing. UI text is simple English; commands may be Bangla, English, or Banglish.
+- Do not add a Claude.ai subscription login. Anthropic does not allow third-party apps to offer it. Claude Code and API keys are the supported routes.
+
+## Good first areas
+
+- More Bangla and Banglish command coverage, with tests.
+- Local Whisper speech-to-text, especially Bangla accuracy.
+- Wake word, macOS and Linux ports, signed installer and auto-update.
+- Documentation and screenshots.
