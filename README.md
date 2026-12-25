@@ -135,8 +135,6 @@ Things that need help most: trying the Whisper voice with real microphones and a
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). You can use, copy, change, and share SayDesk, including in your own projects, as long as the copyright and licence notice stay with it. It comes with no warranty.
 
-The PC app's window is made with [Slint](https://slint.dev). Speech on the PC uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a [Bangla model by SayedShaun](https://huggingface.co/SayedShaun/bengali-whisper-medium-ggml), downloaded only when you ask for them.
-
-[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)
+Speech on the PC can use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a [Bangla model by SayedShaun](https://huggingface.co/SayedShaun/bengali-whisper-medium-ggml), downloaded only when you ask for them.
