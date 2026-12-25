@@ -33,6 +33,11 @@ pub fn parse_hotkey(text: &str) -> Result<(u32, u32), String> {
     let mut key: Option<u32> = None;
     for part in text.split('+') {
         let part = part.trim().to_lowercase();
+        if key.is_some() && !matches!(part.as_str(),
+            "ctrl" | "control" | "alt" | "shift" | "win" | "windows" | "super")
+        {
+            return Err("Choose one main key with your modifiers.".into());
+        }
         match part.as_str() {
             "ctrl" | "control" => mods |= 0x0002, // MOD_CONTROL
             "alt" => mods |= 0x0001,              // MOD_ALT
@@ -110,37 +115,41 @@ mod windows_impl {
     struct Active {
         mods: u32,
         vk: u32,
-        key: TalkKey,
+        quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
         thread: u32,
         running: JoinHandle<()>,
     }
 
     static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
+    #[cfg(test)]
+    pub(super) fn check_active_callback() {
+        let active = ACTIVE.lock().unwrap();
+        let thread = active.as_ref().unwrap().thread;
+        unsafe { PostThreadMessageW(thread, WM_HOTKEY, WPARAM(1), LPARAM(0)) }.unwrap();
+    }
+
     pub fn register(mods: u32, vk: u32, key: TalkKey) -> Result<(), String> {
         let mut active = ACTIVE.lock().unwrap();
-        // The old one goes first: it may be the same keys again.
-        let before = active.take().map(|old| {
+        if active.as_ref().is_some_and(|a| (a.mods, a.vk) == (mods, vk) && !a.running.is_finished()) {
+            return Ok(());
+        }
+        // Reserve first. A conflict must never drop the working binding.
+        let new = start(mods, vk, key)?;
+        if let Some(old) = active.replace(new) {
+            old.quitting.store(true, std::sync::atomic::Ordering::Release);
             // SAFETY: plain message to a thread of this process.
             let _ = unsafe { PostThreadMessageW(old.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
             let _ = old.running.join();
-            (old.mods, old.vk, old.key)
-        });
-        match start(mods, vk, key) {
-            Ok(new) => {
-                *active = Some(new);
-                Ok(())
-            }
-            Err(e) => {
-                *active = before.and_then(|(mods, vk, key)| start(mods, vk, key).ok());
-                Err(e)
-            }
         }
+        Ok(())
     }
 
     fn start(mods: u32, vk: u32, key: TalkKey) -> Result<Active, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
-        let mine = key.clone();
+        let mine = key;
+        let quitting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = quitting.clone();
         let running = std::thread::spawn(move || unsafe {
             // MOD_NOREPEAT (0x4000): one event per physical press.
             // No window: hotkey messages go to this thread's queue,
@@ -155,20 +164,18 @@ mod windows_impl {
                 Ok(()) => {
                     let _ = tx.send(Ok(GetCurrentThreadId()));
                 }
-                Err(_) => {
-                    let _ = tx.send(Err(
-                        "That hotkey is already used by another app. Pick another one."
-                            .to_string(),
-                    ));
+                Err(error) => {
+                    let _ = tx.send(Err(format!("Windows could not register the shortcut. {error}")));
                     return;
                 }
             }
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 if msg.message == WM_HOTKEY {
                     let down_since = Instant::now();
                     (mine.pressed)();
                     while GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0
+                        && !stop.load(std::sync::atomic::Ordering::Acquire)
                         && down_since.elapsed() < Duration::from_secs(120)
                     {
                         std::thread::sleep(Duration::from_millis(20));
@@ -183,7 +190,7 @@ mod windows_impl {
         let thread = rx
             .recv()
             .unwrap_or_else(|_| Err("Hotkey could not start.".into()))?;
-        Ok(Active { mods, vk, key, thread, running })
+        Ok(Active { mods, vk, quitting, thread, running })
     }
 }
 
@@ -198,17 +205,32 @@ mod tests {
         assert!(parse_hotkey("Ctrl+Shift").is_err());
         assert!(parse_hotkey("Space").is_err());
         assert!(parse_hotkey("Ctrl+Banana").is_err());
+        assert!(parse_hotkey("Ctrl+A+Space").is_err());
     }
 
     #[cfg(windows)]
     #[test]
     fn a_new_hotkey_replaces_the_old_one_at_once() {
-        let nothing: HotkeyCallback = Arc::new(|| {});
-        let key = TalkKey { pressed: nothing.clone(), released: nothing };
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let key = TalkKey {
+            pressed: Arc::new(move || { let _ = tx.send(()); }),
+            released: Arc::new(|| {}),
+        };
         // Rare keys, so nothing on this PC has them.
         register("Ctrl+Alt+Shift+F11", key.clone()).unwrap();
         register("Ctrl+Alt+Shift+F11", key.clone()).expect("the same keys again");
         register("Ctrl+Alt+Shift+F10", key.clone()).unwrap();
+        // A conflict must keep the old callback alive. Only exercise
+        // this test thread and its own listener, never the real mic.
+        unsafe { RegisterHotKey(None, 45, HOT_KEY_MODIFIERS(7), 0x7a) }.unwrap();
+        let conflict = register("Ctrl+Alt+Shift+F11", key.clone());
+        unsafe { UnregisterHotKey(None, 45) }.unwrap();
+        assert!(conflict.is_err());
+        windows_impl::check_active_callback();
+        rx.recv_timeout(std::time::Duration::from_secs(2)).expect("old shortcut still dispatches");
         // The old keys are free: they can be taken again.
         register("Ctrl+Alt+Shift+F11", key).unwrap();
     }

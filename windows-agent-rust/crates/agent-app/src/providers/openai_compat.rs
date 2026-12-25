@@ -469,6 +469,15 @@ pub fn pick_default_model(models: &[String]) -> Option<String> {
 /// Text out of a chat-completions answer (string content, or the
 /// array-of-parts shape some providers return).
 pub fn extract_chat_text(v: &serde_json::Value) -> String {
+    let text = chat_text(v);
+    // Some models think aloud first; only what follows is the answer.
+    match text.rfind("</think>") {
+        Some(end) => text[end + "</think>".len()..].trim().to_string(),
+        None => text,
+    }
+}
+
+fn chat_text(v: &serde_json::Value) -> String {
     let content = &v["choices"][0]["message"]["content"];
     if let Some(s) = content.as_str() {
         return s.trim().to_string();
@@ -489,6 +498,50 @@ pub fn extract_chat_text(v: &serde_json::Value) -> String {
         .to_string()
 }
 
+/// Models that said they cannot look at pictures. They get the list
+/// and the words of the screen instead, without asking them twice.
+static TEXT_ONLY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub fn is_text_only(base_url: &str, model: &str) -> bool {
+    TEXT_ONLY.lock().unwrap().contains(&format!("{base_url} {model}"))
+}
+
+/// Did this model refuse the picture (and not the request)? Then it is
+/// remembered as text only.
+pub fn refused_picture(base_url: &str, model: &str, error: &str) -> bool {
+    let e = error.to_lowercase();
+    let refused = ["400", "404", "415", "422", "500"].iter().any(|c| e.contains(&format!("error {c}")))
+        && ["image", "vision", "multimodal", "multi-modal", "modalit", "content must be a string",
+            "expected a string", "expected string", "unknown variant"]
+            .iter()
+            .any(|w| e.contains(w));
+    if refused {
+        TEXT_ONLY.lock().unwrap().insert(format!("{base_url} {model}"));
+    }
+    refused
+}
+
+/// Every provider speaks the same language with its own dialect: drop
+/// or rename the setting this one complains about. False when the
+/// complaint is about something else.
+fn suit(body: &mut serde_json::Value, error: &str) -> bool {
+    let e = error.to_lowercase();
+    if !["error 400", "error 422"].iter().any(|c| e.contains(c)) {
+        return false;
+    }
+    let Some(body) = body.as_object_mut() else { return false };
+    if e.contains("max_tokens") || e.contains("max_completion_tokens") {
+        if let Some(most) = body.remove("max_tokens") {
+            body.insert("max_completion_tokens".into(), most);
+            return true;
+        }
+        return body.remove("max_completion_tokens").is_some();
+    }
+    (e.contains("temperature") || e.contains("unsupported") || e.contains("not supported"))
+        && body.remove("temperature").is_some()
+}
+
 /// One chat-completions call. `messages` is the OpenAI shape.
 pub fn chat_completion(
     base_url: &str,
@@ -506,17 +559,24 @@ pub fn chat_completion(
         return Err("Pick a model first (press List models, or type the model name).".into());
     }
     let url = format!("{}/chat/completions", detected.base_url);
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model.trim(),
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": max_tokens,
     });
-    let resp = super::call_with_retry(&detected.name, key, &|_| {}, || {
-        auth_headers(ureq::post(&url), &detected, key)
-            .timeout(timeout)
-            .send_json(body.clone())
-    })?;
+    let mut tries = 0;
+    let resp = loop {
+        let answer = super::call_with_retry(&detected.name, key, &|_| {}, || {
+            auth_headers(ureq::post(&url), &detected, key)
+                .timeout(timeout)
+                .send_json(body.clone())
+        });
+        match answer {
+            Err(e) if tries < 3 && suit(&mut body, &e) => tries += 1,
+            other => break other?,
+        }
+    };
     let v: serde_json::Value = resp
         .into_json()
         .map_err(|_| format!("{} answered, but the answer was not clear.", detected.name))?;
@@ -828,6 +888,41 @@ mod http_tests {
             }
         });
         format!("http://{addr}/v1")
+    }
+
+    /// The words real providers use when a setting does not suit them.
+    #[test]
+    fn a_request_is_made_to_suit_the_provider() {
+        let mut body = serde_json::json!({"max_tokens": 9, "temperature": 0.2});
+        assert!(suit(&mut body, "OpenAI error 400: Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."));
+        assert_eq!(body["max_completion_tokens"], 9);
+        assert!(suit(&mut body, "OpenAI error 400: Unsupported value: 'temperature' does not support 0.2 with this model."));
+        assert!(body.get("temperature").is_none());
+        assert!(!suit(&mut body, "Groq error 401: Invalid API Key"));
+        assert!(!suit(&mut body, "Groq error 400: messages is too long"));
+    }
+
+    #[test]
+    fn a_model_that_cannot_see_is_told_in_words() {
+        for (model, error) in [
+            ("a", "DeepSeek error 400: Failed to deserialize the JSON body into the target type: messages[1]: unknown variant `image_url`, expected `text`"),
+            ("b", "OpenRouter error 404: No endpoints found that support image input"),
+            ("c", "Groq error 400: messages[1].content must be a string"),
+        ] {
+            assert!(!is_text_only("base", model));
+            assert!(refused_picture("base", model, error), "{error}");
+            assert!(is_text_only("base", model));
+        }
+        let busy = super::super::format_provider_error("X", 404, "{}", "");
+        assert!(!refused_picture("base", "d", &busy));
+        assert!(!refused_picture("base", "d", &super::super::format_provider_error("X", 500, "{}", "")));
+        assert!(!refused_picture("base", "d", &super::super::format_provider_error("X", 400, "{}", "")));
+    }
+
+    #[test]
+    fn thinking_aloud_is_not_the_answer() {
+        let v = serde_json::json!({"choices":[{"message":{"content":"<think>{maybe}</think>\n{\"action\":\"done\"}"}}]});
+        assert_eq!(extract_chat_text(&v), "{\"action\":\"done\"}");
     }
 
     #[test]

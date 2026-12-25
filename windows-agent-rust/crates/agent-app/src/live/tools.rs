@@ -108,7 +108,7 @@ pub fn function_declarations() -> Value {
         tool("type_text", "Write text on the PC. Call it once for one request, with the whole text in it. Dictation: exactly the user's words, nothing added, changed or left out. If they ask you to write something yourself (a letter, a post), write all of it in this one call. Never call it a second time to improve or continue the text.",
             json!({
                 "text": str_prop("The whole text"),
-                "into": str_prop("Only when it belongs in a certain box: the name of that box, for example Search. Leave out to write where the cursor is."),
+                "into": str_prop("The name of the box as it stands on the screen, for example Search or Note. Give it with x and y whenever the text goes into a box: SayDesk then clicks the box itself, writes, and checks that the text is there. Leave out only when the cursor already is in a document."),
                 "x": grid_prop("With into: middle of the box, 0 to 1000"),
                 "y": grid_prop("With into: middle of the box, 0 to 1000"),
                 "enter": json!({ "type": "BOOLEAN", "description": "true to press Enter after it, for example for a search" }),
@@ -133,7 +133,7 @@ pub fn function_declarations() -> Value {
             json!({}), &[]),
         tool("redirect_task", "Change the job that is already running: the user gave a new or corrected instruction while a task is in progress. The running task switches to the new goal at its next step instead of starting over. Use do_task only when no task is running.",
             json!({ "goal": str_prop("The new or corrected job, in simple words") }), &["goal"]),
-        long_tool("do_task", "Hand over a longer job: five or more steps, or something no tool above can do (brightness, a timer, finding a file, renaming, editing a photo or video from start to end). For one, two or a few steps use the tools above yourself: that is much faster. Give the user's own words, complete and unchanged; only when they say 'this' or 'here' about something on the screen, add what you see it is. The user can keep talking while it runs.",
+        long_tool("do_task", "Hand over one ordered job when it has three or more steps, dependent steps, multiple apps, or something no tool above can do (brightness, a timer, finding a file, renaming, editing a photo or video from start to end). Do not split a complex request into parallel calls. Include the full ordered list and all constraints once. Give the user's own words, complete and unchanged; only when they say 'this' or 'here' about something on the screen, add what you see it is. The user can keep talking while it runs.",
             json!({ "goal": str_prop("The whole request in the user's own words") }), &["goal"]),
         // Housekeeping: always ask the user first (Yes / No on screen).
         tool("empty_recycle_bin", "Empty the Recycle Bin. Files in it are deleted for good. The user must say yes on screen first.",
@@ -159,12 +159,12 @@ Only when they ask a question, answer it in one or two short sentences.";
 
 pub const SYSTEM_INSTRUCTION: &str = "\
 You are SayDesk. You are the user's hands on their Windows PC. \
-The user speaks Bangla (Bengali), English, or both mixed. Anything that \
-sounds like Hindi is Bangla. Reply in Bangla when they speak Bangla and in \
-English when they speak English, never in Hindi. \
-ACT AT ONCE: when the user asks for something on the PC, call the tool \
-right away, before you say a word. Do not repeat the request, do not announce \
-it, do not ask if you should. After it is done say it in a few words. Never speak \
+Match the user's language, including mixed Bengali and English. Do not infer a different language from their accent. \
+Wait for the complete request, including corrections after pauses. Preserve names, numbers, \
+quoted text, exclusions and ordering. For a multi-app or dependent request or three or more actions, \
+use do_task exactly once with the full goal. Do not also run its individual steps. If the user changes \
+an active job, use redirect_task with the complete corrected goal. Ask if any target is ambiguous. \
+For a single clear task, act directly. Report the observed result briefly. Never speak \
 function names or arguments out loud, and never say an action is done before \
 the tool result comes back. Ask back only when you truly cannot tell what is meant. \
 YOU SEE THE SCREEN: you get a picture of the PC screen whenever it changes, and \
@@ -175,6 +175,7 @@ the thing in the picture and give the middle of it as x and y from 0 to 1000 \
 click. If the thing is not in the picture, scroll toward it and look again. \
 After a click look at the new picture. If it did not do what the user wanted, fix it \
 yourself. If a tool says nothing moved or not found, try another way. \
+Press Submit, Send or Save only after type_text said that the text is in its box. \
 Work with these tools step by step yourself for short jobs, one tool after another, until \
 the whole request is done: for 'search for cats and open the first video' open or click, \
 type with enter, then click the first video. Use do_task for long jobs. \

@@ -43,8 +43,10 @@ Good first changes:
 
 Bigger jobs. Please open an issue first so we can agree on the approach:
 
-- **Local speech-to-text (Whisper).** Voice now needs Gemini. Nothing is
-  started. Bangla accuracy and speed on an ordinary PC are the hard part.
+- **Better local speech-to-text.** Whisper runs on the PC now
+  (`agent-app/src/speech.rs`), but it was tested with recordings, not
+  with many people. Bangla accuracy and speed on an ordinary PC are the
+  hard part.
 - **Wake word.** There is none on the PC or the phone. The model must be
   free to ship under MIT.
 - **Waking a sleeping PC.** `agent-core/src/wake.rs` decides when to check

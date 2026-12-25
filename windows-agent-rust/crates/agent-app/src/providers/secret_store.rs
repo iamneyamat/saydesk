@@ -20,6 +20,89 @@ use std::sync::{Arc, Mutex};
 
 pub const SERVICE: &str = "RemotePcAgent";
 
+// Windows Credential Manager limits each individual value. Keep the
+// complete ChatGPT record in the same protected store, publishing a short
+// index only after all pieces have been written and read back.
+#[cfg(any(windows, test))]
+struct RecordStore<S>(S, Mutex<()>);
+
+#[cfg(any(windows, test))]
+fn parts(index: &str) -> Option<Vec<String>> {
+    let (generation, count) = index.strip_prefix("saydesk-v1:")?.split_once(':')?;
+    let count: usize = count.parse().ok()?;
+    if !(1..=128).contains(&count) || generation.len() != 16 ||
+        !generation.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some((0..count).map(|i| format!("{KEY_CHATGPT_RECORD}.{generation}.{i}")).collect())
+}
+
+#[cfg(any(windows, test))]
+impl<S: SecretStore> SecretStore for RecordStore<S> {
+    fn get(&self, name: &str) -> Option<String> {
+        if name != KEY_CHATGPT_RECORD { return self.0.get(name); }
+        let _lock = self.1.lock().unwrap();
+        let raw = self.0.get(name)?;
+        if !raw.starts_with("saydesk-v1:") { return Some(raw); }
+        parts(&raw)?.iter().map(|k| self.0.get(k)).collect::<Option<String>>()
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if name != KEY_CHATGPT_RECORD { return self.0.set(name, value); }
+        let _lock = self.1.lock().unwrap();
+        let previous = self.0.get(name).and_then(|s| parts(&s)).unwrap_or_default();
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|_| "Could not prepare protected storage.")?;
+        let mut chunks = Vec::new();
+        let mut rest = value;
+        while !rest.is_empty() {
+            let mut n = rest.len().min(1024);
+            while !rest.is_char_boundary(n) { n -= 1; }
+            chunks.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        let index = format!("saydesk-v1:{:016x}:{}", u64::from_le_bytes(bytes), chunks.len());
+        let keys = parts(&index).ok_or("The account record is too large.")?;
+        let result = (|| {
+            for (key, chunk) in keys.iter().zip(chunks) {
+                self.0.set(key, chunk)?;
+                if self.0.get(key).as_deref() != Some(chunk) {
+                    return Err("Windows could not verify the saved sign-in.".to_string());
+                }
+            }
+            self.0.set(name, &index)?;
+            if self.0.get(name).as_deref() != Some(index.as_str()) {
+                return Err("Windows could not verify the saved account index.".to_string());
+            }
+            Ok(())
+        })();
+        for key in if result.is_ok() { previous } else { keys } {
+            let _ = self.0.delete(&key);
+        }
+        result
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        if name != KEY_CHATGPT_RECORD { return self.0.delete(name); }
+        let _lock = self.1.lock().unwrap();
+        let keys = self.0.get(name).and_then(|s| parts(&s)).unwrap_or_default();
+        for key in keys { self.0.delete(&key)?; }
+        self.0.delete(name)
+    }
+    fn describe(&self) -> &'static str { self.0.describe() }
+}
+
+#[test]
+fn account_record_roundtrip() {
+    let s = RecordStore(MemoryStore::default(), Mutex::new(()));
+    s.0.set(KEY_CHATGPT_RECORD, "old").unwrap();
+    assert_eq!(s.get(KEY_CHATGPT_RECORD).unwrap(), "old");
+    let value = "account বাংলা".repeat(800);
+    s.set(KEY_CHATGPT_RECORD, &value).unwrap();
+    assert_eq!(s.get(KEY_CHATGPT_RECORD).unwrap(), value);
+    let old = parts(&s.0.get(KEY_CHATGPT_RECORD).unwrap()).unwrap();
+    s.set(KEY_CHATGPT_RECORD, "updated").unwrap();
+    assert!(old.iter().all(|k| s.0.get(k).is_none()));
+    s.delete(KEY_CHATGPT_RECORD).unwrap();
+    assert!(s.get(KEY_CHATGPT_RECORD).is_none());
+}
+
 pub const KEY_GEMINI: &str = "gemini_api_key";
 pub const KEY_CLAUDE: &str = "claude_api_key";
 pub const KEY_OPENAI: &str = "openai_api_key";
@@ -40,7 +123,7 @@ pub trait SecretStore: Send + Sync {
 
 pub fn default_store() -> Arc<dyn SecretStore> {
     #[cfg(windows)]
-    let inner: Arc<dyn SecretStore> = Arc::new(WindowsKeyringStore);
+    let inner: Arc<dyn SecretStore> = Arc::new(RecordStore(WindowsKeyringStore, Mutex::new(())));
     #[cfg(not(windows))]
     let inner: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
     Arc::new(CachedStore::new(inner))

@@ -1337,6 +1337,11 @@ impl Dispatcher {
                 step,
                 max_steps,
                 system_prompt: prompt.clone(),
+                items: Vec::new(),
+                words: Vec::new(),
+                screen_rect: (0, 0, 1000, 1000),
+                window: None,
+                notes: Vec::new(),
             };
             let step_started = Instant::now();
             let (decision, _identity) = match runtime
@@ -2355,7 +2360,30 @@ impl Dispatcher {
     /// Type, and when asked first click the box ("in the search box")
     /// and press Enter after it: one spoken sentence, one step.
     async fn type_text(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
+        let fill = || crate::platform::FillText {
+            text: param_string(params, "text").unwrap_or_default(),
+            enter: param_bool(params, "enter", false),
+            append: params.get("append").and_then(|v| v.as_bool()),
+        };
+        // The AI chose a box from the list.
+        if let Some(item) = params.get("item") {
+            let item: crate::elements::ScreenItem = serde_json::from_value(item.clone())
+                .map_err(|_| CmdError::new("bad_params", "That box is not known."))?;
+            return self.platform.fill_item(&item, &fill(), params).await;
+        }
         if let Some(into) = param_string(params, "into").filter(|t| !t.trim().is_empty()) {
+            // The box itself, written in and checked. Only a box Windows
+            // does not list is clicked by its look.
+            let point = |key: &str| params.get(key).and_then(|v| v.as_f64());
+            let screen = self.platform.virtual_screen();
+            let near = point("x").zip(point("y")).map(|(x, y)| map_normalized(x, y, screen));
+            let (items, _) = self.platform.screen_items(false).await;
+            if let Some(at) = crate::elements::best_box(&into, near, &items) {
+                let mut mouse = Map::new();
+                mouse.insert("animate".into(), json!("fast"));
+                mouse.insert("guardUserInput".into(), json!(false));
+                return self.platform.fill_item(&items[at], &fill(), &mouse).await;
+            }
             let mut click = Map::new();
             click.insert("target".into(), json!(into));
             for key in ["x", "y"] {
@@ -3253,7 +3281,7 @@ fn allowed_params(command: &str) -> Option<&'static [&'static str]> {
         | "shutdown_pc" | "show_desktop" | "open_task_manager" | "open_settings"
         | "empty_temp_files" | "wifi_status" => &[],
         "clipboard_set" => &["text"],
-        "type_text" => &["text", "into", "x", "y", "enter", "join"],
+        "type_text" => &["text", "into", "x", "y", "enter", "join", "item", "append"],
         "open_url" => &["url"],
         "mouse_move" => &["x", "y"],
         "mouse_click" => &["button", "x", "y", "double"],
@@ -3401,7 +3429,10 @@ fn validate_step_safety(step: &PlanStep) -> Result<(), String> {
             let host = crate::platform::host_of(&validated).to_lowercase();
             if host == "localhost" || host.starts_with("127.") || host.starts_with("10.")
                 || host.starts_with("192.168.") || host.starts_with("169.254.")
-                || validated.contains('@')
+                // A name before the address hides where it leads; a
+                // channel page ("/@name") is fine.
+                || validated.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next())
+                    .is_some_and(|place| place.contains('@'))
             {
                 return Err("Plan URL must be a public website.".into());
             }

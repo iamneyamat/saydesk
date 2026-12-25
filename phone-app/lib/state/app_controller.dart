@@ -87,7 +87,7 @@ class AppController extends ChangeNotifier {
   final AppLanguage _language = AppLanguage.english;
 
   /// Language for the in-app dictation mic: 'bn_BD' or 'en_US'.
-  String _voiceLocaleId = 'bn_BD';
+  String _voiceLocaleId = 'en_US';
   PairingInfo? _pairing;
   LinkState _linkState = LinkState.disconnected;
   PcState _pcState = PcState.unknown;
@@ -97,6 +97,15 @@ class AppController extends ChangeNotifier {
   int _frameWidth = 0;
   int _frameHeight = 0;
   DateTime? _frameAt;
+  bool _masked = false;
+  bool get canPoint {
+    final at = _frameAt;
+    if (at == null || _masked || _frameWidth <= 0 || _frameHeight <= 0) {
+      return false;
+    }
+    final age = DateTime.now().difference(at);
+    return isConnected && !age.isNegative && age <= const Duration(seconds: 5);
+  }
 
   bool _liveEnabled = false;
   int _liveFps = 2;
@@ -227,6 +236,7 @@ class AppController extends ChangeNotifier {
   /// null when no session is starting/live.
   int? _voiceSessionId;
   bool _voiceReady = false;
+  bool _sessionQuiet = false;
   int _voiceSeq = 0;
   Timer? _voiceStartTimer;
 
@@ -317,7 +327,9 @@ class AppController extends ChangeNotifier {
   /// pairing থাকলে নিজে নিজে connect করা।
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    _voiceLocaleId = prefs.getString('voiceLocale') ?? 'bn_BD';
+    _voiceLocaleId = prefs.getString('voiceLocale') == 'bn_BD'
+        ? 'bn_BD'
+        : 'en_US';
     _quietVoice = prefs.getBool('quietVoice') ?? false;
     final savedSettings = prefs.getString('pcSettings');
     if (savedSettings != null) {
@@ -630,7 +642,18 @@ class AppController extends ChangeNotifier {
           _connection?.send(_streamMessage(enabled: true));
         }
         _notify();
-      case FrameReceived(:final bytes, :final width, :final height):
+      case FrameReceived(
+        :final bytes,
+        :final width,
+        :final height,
+        :final masked,
+      ):
+        if (masked ||
+            (_frameAt != null &&
+                (width != _frameWidth || height != _frameHeight))) {
+          _clearAnnotation();
+        }
+        _masked = masked;
         _frameBytes = bytes;
         _frameWidth = width;
         _frameHeight = height;
@@ -790,7 +813,7 @@ class AppController extends ChangeNotifier {
       case PongReceived():
         break;
       case VoiceReady(:final sessionId):
-        if (sessionId == null || sessionId == _voiceSessionId) {
+        if (_currentVoice(sessionId) && !_voiceReady) {
           _voiceStartTimer?.cancel();
           _voiceReady = true;
           // Send the words captured while the PC was starting.
@@ -803,7 +826,7 @@ class AppController extends ChangeNotifier {
           _notify();
         }
       case VoiceError(:final sessionId, :final message):
-        if (sessionId == null || sessionId == _voiceSessionId) {
+        if (_currentVoice(sessionId)) {
           final reason = (message != null && message.isNotEmpty)
               ? message
               : 'Voice could not start on the PC.';
@@ -814,39 +837,61 @@ class AppController extends ChangeNotifier {
           }
         }
       case VoiceStateChanged(:final sessionId, :final state, :final message):
-        if (sessionId == null || sessionId == _voiceSessionId) {
+        if (_currentVoice(sessionId)) {
           if (state == 'ended') {
             _endVoiceSession();
           } else {
             unawaited(_overlay.voiceState(state, message: message));
           }
         }
-      case VoiceTranscript(:final role, :final text, :final isFinal):
-        if (isFinal) {
+      case VoiceTranscript(
+        :final sessionId,
+        :final role,
+        :final text,
+        :final isFinal,
+      ):
+        if (_currentVoice(sessionId) && isFinal) {
           _liveWords = role == 'assistant' ? text : 'You said: $text';
           _addLog(role == 'assistant' ? LogKind.ok : LogKind.sent, text);
           unawaited(_overlay.voiceTranscript(role, text));
           _notify();
         }
-      case VoiceFlush():
-        unawaited(_overlay.flushPlayback());
+      case VoiceFlush(:final sessionId):
+        if (_currentVoice(sessionId)) unawaited(_overlay.flushPlayback());
       case VoiceAudioReceived(:final frame):
         final decoded = decodeVoiceFrame(frame);
         if (decoded != null &&
             decoded.kind == VoiceFrame.kindReply &&
-            (decoded.sessionId == _voiceSessionId || _voiceSessionId == null)) {
+            !_sessionQuiet &&
+            _voiceReady &&
+            decoded.sessionId == _voiceSessionId) {
           _overlay.playReplyAudio(decoded.pcm);
         }
     }
   }
 
+  // Older PCs omit the id. Even those events require an active session.
+  bool _currentVoice(int? id) =>
+      voiceActive && !_phoneSpeechOn && (id == null || id == _voiceSessionId);
+
+  void _clearPicture() {
+    _clearAnnotation();
+    _frameBytes = null;
+    _frameWidth = _frameHeight = 0;
+    _frameAt = null;
+    _masked = false;
+  }
+
   /// The PC cannot be reached any more: nothing on screen may still
   /// look alive.
   void _onPcGone() {
+    _clearPicture();
     _pingTimer?.cancel();
     _delivery.disconnected();
     if (_voiceSessionId != null) {
       _endVoiceSession(error: 'Connection to the PC was lost.');
+    } else {
+      unawaited(phoneSpeech.stop());
     }
     _confirmQueue.clear();
     _routineQueue.clear();
@@ -957,7 +1002,7 @@ class AppController extends ChangeNotifier {
     _annotation = annotation;
     _annotationAt = DateTime.now();
     _annotationTimer?.cancel();
-    _annotationTimer = Timer(const Duration(seconds: 60), () {
+    _annotationTimer = Timer(const Duration(seconds: 6), () {
       _annotation = null;
       _annotationAt = null;
       _notify();
@@ -976,10 +1021,14 @@ class AppController extends ChangeNotifier {
   }
 
   void dismissAnnotation() {
+    _clearAnnotation();
+    _notify();
+  }
+
+  void _clearAnnotation() {
     _annotationTimer?.cancel();
     _annotation = null;
     _annotationAt = null;
-    _notify();
   }
 
   void dismissNotice() {
@@ -1305,6 +1354,7 @@ class AppController extends ChangeNotifier {
     bool rightButton = false,
     bool doubleClick = false,
   }) {
+    if (!canPoint || !x.isFinite || !y.isFinite) return false;
     return _send({
       ...PhoneMessages.click(
         _nextId(),
@@ -1320,7 +1370,7 @@ class AppController extends ChangeNotifier {
   /// wheel-এর notch: ধনাত্মক = উপরে, ঋণাত্মক = নিচে। x, y দিলে
   /// আঙুলের নিচের window-টাই scroll হবে।
   bool sendScroll(int amount, {double? x, double? y}) {
-    if (amount == 0) return false;
+    if (amount == 0 || !canPoint) return false;
     return _send({
       'type': 'action',
       'id': _nextId(),
@@ -1332,15 +1382,19 @@ class AppController extends ChangeNotifier {
   }
 
   /// Press at one place, let go at another: move a window, mark text.
-  bool sendDrag(Offset from, Offset to) => _send({
-    'type': 'action',
-    'id': _nextId(),
-    'action': 'drag',
-    'x': from.dx.clamp(0.0, 1.0),
-    'y': from.dy.clamp(0.0, 1.0),
-    'toX': to.dx.clamp(0.0, 1.0),
-    'toY': to.dy.clamp(0.0, 1.0),
-  });
+  bool sendDrag(Offset from, Offset to) =>
+      canPoint &&
+      from.isFinite &&
+      to.isFinite &&
+      _send({
+        'type': 'action',
+        'id': _nextId(),
+        'action': 'drag',
+        'x': from.dx.clamp(0.0, 1.0),
+        'y': from.dy.clamp(0.0, 1.0),
+        'toX': to.dx.clamp(0.0, 1.0),
+        'toY': to.dy.clamp(0.0, 1.0),
+      });
 
   /// Type [text] as it is into the app in front on the PC. The words
   /// stay out of the activity log: this may be a password.
@@ -1382,6 +1436,8 @@ class AppController extends ChangeNotifier {
   /// বড় Stop button: PC-কে সব কাজ বন্ধ করতে বলা, live-ও বন্ধ।
   /// Connected না থাকলে false ফেরত দেয়, ভুয়া সফল দেখায় না।
   bool stopAll() {
+    _clearPicture();
+    if (!_phoneSpeechOn) unawaited(phoneSpeech.stop());
     if (_voiceSessionId != null) {
       _send(PhoneMessages.voiceStop(_voiceSessionId!));
       _endVoiceSession();
@@ -1629,6 +1685,7 @@ class AppController extends ChangeNotifier {
     var sessionId = DateTime.now().millisecondsSinceEpoch & 0x7fffffff;
     if (sessionId == 0) sessionId = 1; // contract: positive 31-bit
     _voiceSessionId = sessionId;
+    _sessionQuiet = _quietVoice;
     _liveWords = null;
     _voiceReady = false;
     _voiceSeq = 0;
@@ -1641,7 +1698,7 @@ class AppController extends ChangeNotifier {
     _recentMic.clear();
     _recentMicAt = null;
     final sent = _send(
-      PhoneMessages.voiceStart(_nextId(), sessionId, quiet: _quietVoice),
+      PhoneMessages.voiceStart(_nextId(), sessionId, quiet: _sessionQuiet),
     );
     if (!sent) {
       _endVoiceSession(error: 'Not connected to the PC.');
@@ -1671,7 +1728,7 @@ class AppController extends ChangeNotifier {
     _voiceStartTimer?.cancel();
     _micBuffer.clear();
     _phoneSpeechOn = true;
-    bool mine() => _phoneSpeechOn && _voiceSessionId == sessionId;
+    bool mine() => !_disposed && _phoneSpeechOn && _voiceSessionId == sessionId;
     var words = '';
     void finish() {
       if (!mine()) return;
@@ -1686,19 +1743,22 @@ class AppController extends ChangeNotifier {
       sendCommand(text);
     }
 
-    if (!await phoneSpeech.init()) {
-      if (mine()) _endVoiceSession(error: reason);
-      return;
-    }
-    if (!mine()) return;
-    await _overlay.phoneSpeech();
     try {
+      if (!await phoneSpeech.init()) {
+        if (mine()) _endVoiceSession(error: reason);
+        return;
+      }
+      if (!mine()) return;
+      await _overlay.phoneSpeech();
+      if (!mine()) return;
       await phoneSpeech.start(
         localeId: _voiceLocaleId,
-        onWords: (heard, _) {
-          if (!mine() || heard.isEmpty) return;
-          words = heard;
-          unawaited(_overlay.voiceTranscript('user', heard));
+        onWords: (heard, isFinal) {
+          if (!mine()) return;
+          if (isFinal) words = heard;
+          if (heard.isNotEmpty) {
+            unawaited(_overlay.voiceTranscript('user', heard));
+          }
         },
         onDone: finish,
       );
@@ -1780,6 +1840,11 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _annotationTimer?.cancel();
+    _noticeTimer?.cancel();
+    _phoneSpeechOn = false;
+    _voiceSessionId = null;
+    unawaited(phoneSpeech.stop());
     _voiceStartTimer?.cancel();
     unawaited(_overlayActionSub?.cancel());
     unawaited(_micAudioSub?.cancel());

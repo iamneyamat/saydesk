@@ -4,7 +4,8 @@
 //! and fallback, masked-screen privacy, and the step limit.
 
 use agent_core::brain::*;
-use agent_core::dispatcher::{AskResult, ProviderError};
+use agent_core::dispatcher::{AskResult, PlanOutcome, ProviderError, ProviderPlanner};
+use agent_core::elements::{ElementKind, ScreenItem};
 use agent_core::platform::{BoxFuture, CancelToken, Capture, InputSnapshot};
 use agent_core::protocol::CmdError;
 use serde_json::Map;
@@ -20,6 +21,8 @@ struct MockScreen {
     monitors: Mutex<Vec<String>>,
     title: Mutex<Option<String>>,
     clipboard: Mutex<Option<String>>,
+    front: Mutex<Option<(i64, String)>>,
+    items: Mutex<Vec<ScreenItem>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,11 +43,19 @@ impl MockScreen {
             monitors: Mutex::new(Vec::new()),
             title: Mutex::new(None),
             clipboard: Mutex::new(None),
+            front: Mutex::new(None),
+            items: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl ScreenSource for MockScreen {
+    fn front_window<'a>(&'a self) -> BoxFuture<'a, Option<(i64, String)>> {
+        Box::pin(async move { self.front.lock().unwrap().clone() })
+    }
+    fn items<'a>(&'a self) -> BoxFuture<'a, (Vec<ScreenItem>, Vec<String>)> {
+        Box::pin(async move { (self.items.lock().unwrap().clone(), vec!["secret words".into()]) })
+    }
     fn foreground_title<'a>(&'a self) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move { self.title.lock().unwrap().clone() })
     }
@@ -316,7 +327,7 @@ async fn multi_step_success_with_progress_and_recipe_save() {
     assert_eq!(outcome.brain_label.as_deref(), Some("ChatGPT"));
     assert_eq!(planner.call_count(), 5, "one brain call per step incl. verify/done");
     assert!(harness.phone.saw("AI: ChatGPT"));
-    assert!(harness.phone.saw("Looking at the screen"));
+    assert!(!harness.phone.saw("Looking at the screen"), "only what matters is told");
     assert!(harness.phone.saw("Opening Chrome"));
     assert!(harness.phone.saw("Done: YouTube is open"));
     // Complex success is saved as a recipe.
@@ -606,8 +617,8 @@ async fn provider_error_falls_back_to_gemini_free() {
     )
     .await;
     assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
-    assert_eq!(outcome.brain_label.as_deref(), Some("Gemini free"));
-    assert!(phone.saw("AI: Gemini free - long tasks may struggle"));
+    assert_eq!(outcome.brain_label.as_deref(), Some("Gemini"));
+    assert!(phone.saw("AI: Gemini"));
 }
 
 #[tokio::test]
@@ -629,6 +640,17 @@ async fn no_brain_no_recipe_is_honest() {
     .await;
     assert_eq!(outcome.status, BrainStatus::NoBrain);
     assert!(outcome.message.contains("Connect ChatGPT, Claude or Gemini"));
+}
+
+#[tokio::test]
+async fn masked_screen_cannot_receive_a_guessed_click() {
+    let planner = chatgpt(vec![decision(click("Save")), decision(BrainAction::Cannot {
+        message: "The screen is hidden.".into(),
+    })]);
+    let mut harness = Harness::new(planner);
+    harness.screen = MockScreen::new(ScreenMode::Masked);
+    let _ = harness.run("click Save").await;
+    assert!(harness.executor.actions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1503,4 +1525,178 @@ async fn one_dropped_connection_does_not_end_the_job() {
     let outcome = harness.run("chrome kholo").await;
     assert_eq!(outcome.status, BrainStatus::ProviderError);
     assert_eq!(planner.call_count(), 1);
+}
+
+// ---- things picked from the list, plans of several steps, memory -----
+
+/// A scripted AI that also keeps everything it was told.
+struct Watcher {
+    script: ScriptedPlanner,
+    seen: Mutex<Vec<StepRequest>>,
+}
+
+impl ProviderPlanner for Watcher {
+    fn name(&self) -> &str {
+        self.script.name()
+    }
+    fn plan<'a>(&'a self, text: &'a str) -> BoxFuture<'a, PlanOutcome> {
+        self.script.plan(text)
+    }
+}
+
+impl StepPlanner for Watcher {
+    fn identity(&self) -> BrainIdentity {
+        self.script.identity()
+    }
+    fn plan_step<'a>(
+        &'a self,
+        request: &'a StepRequest,
+    ) -> BoxFuture<'a, Result<StepDecision, ProviderError>> {
+        self.seen.lock().unwrap().push(request.clone());
+        self.script.plan_step(request)
+    }
+}
+
+/// The answers are written the way a real AI writes them.
+fn answering(answers: &[&str]) -> (Arc<Watcher>, Harness) {
+    let decisions = answers.iter().map(|a| Ok(parse_step_decision(a).unwrap())).collect();
+    let watcher = Arc::new(Watcher {
+        script: ScriptedPlanner::new("ChatGPT", BrainIdentity::chatgpt(), decisions),
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut harness = Harness::new(chatgpt(vec![]));
+    harness.router = BrainRouter::new(vec![watcher.clone()]);
+    *harness.screen.front.lock().unwrap() = Some((7, "chrome.exe".into()));
+    *harness.screen.items.lock().unwrap() = vec![
+        thing("Title", ElementKind::Field, 100),
+        thing("Note", ElementKind::Field, 200),
+        thing("Submit", ElementKind::Button, 300),
+        thing("Delete note", ElementKind::Button, 400),
+    ];
+    (watcher, harness)
+}
+
+fn thing(name: &str, kind: ElementKind, y: i64) -> ScreenItem {
+    ScreenItem { name: name.into(), kind, rect: (50, y, 200, 30), window: 7, ..Default::default() }
+}
+
+/// What was done, in short: "fill Note=hello", "click Submit".
+fn deeds(harness: &Harness) -> Vec<String> {
+    let told = |item: &Option<Box<ScreenItem>>| item.as_ref().map(|i| i.name.clone()).unwrap_or_default();
+    let actions = harness.executor.actions.lock().unwrap();
+    actions
+        .iter()
+        .map(|a| match a {
+            BrainAction::Fill { item, text, .. } => format!("fill {}={text}", told(item)),
+            BrainAction::ClickItem { item, .. } => format!("click {}", told(item)),
+            other => other.progress_label(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_note_is_written_and_then_submitted_with_one_question_to_the_ai() {
+    let (ai, harness) = answering(&[
+        r#"{"action":"fill","id":2,"text":"hello","then":[{"action":"click","id":3}]}"#,
+        r#"{"action":"done","message":"Submitted."}"#,
+    ]);
+    let outcome = harness.run("write hello in the note box and submit").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(deeds(&harness), ["fill Note=hello", "click Submit"]);
+    assert_eq!(ai.seen.lock().unwrap().len(), 2, "the click needed no new question");
+    assert!(harness.phone.confirm_messages.lock().unwrap().is_empty(), "the user already said submit");
+}
+
+#[tokio::test]
+async fn when_writing_fails_submit_is_not_pressed() {
+    let (_, mut harness) = answering(&[
+        r#"{"action":"fill","id":2,"text":"hello","then":[{"action":"click","id":3}]}"#,
+        r#"{"action":"fill","id":2,"text":"hello"}"#,
+        r#"{"action":"done","message":"Written."}"#,
+    ]);
+    // Both the step and its own second try fail.
+    harness.executor = MockExecutor::failing(2);
+    let outcome = harness.run("write hello in the note box and submit").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert!(!deeds(&harness).contains(&"click Submit".to_string()), "{:?}", deeds(&harness));
+}
+
+#[tokio::test]
+async fn a_number_that_is_not_in_the_list_touches_nothing() {
+    let (ai, harness) = answering(&[
+        r#"{"action":"click","id":99}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.run("click it").await;
+    assert!(deeds(&harness).is_empty());
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[1].history[0].result.contains("no number 99"), "{}", seen[1].history[0].result);
+}
+
+#[tokio::test]
+async fn only_a_box_is_written_in_and_never_a_password() {
+    let (_, harness) = answering(&[
+        r#"{"action":"fill","id":3,"text":"hello"}"#,
+        r#"{"action":"fill","id":1,"text":"hello"}"#,
+    ]);
+    harness.screen.items.lock().unwrap()[0].password = true;
+    let outcome = harness.run("write hello").await;
+    assert_eq!(outcome.status, BrainStatus::Failed);
+    assert!(deeds(&harness).is_empty());
+}
+
+#[tokio::test]
+async fn what_was_noted_on_one_screen_is_told_on_the_next() {
+    let (ai, harness) = answering(&[
+        r#"{"action":"open_url","url":"https://example.com/two","note":"price is 42"}"#,
+        r#"{"action":"scroll","amount":-3}"#,
+        r#"{"action":"done","message":"42"}"#,
+    ]);
+    harness.run("tell me the price").await;
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[0].notes.is_empty());
+    assert_eq!(seen[1].notes, ["price is 42"]);
+    assert_eq!(seen[2].notes, ["price is 42"], "it stays remembered");
+    assert!(seen[2].user_prompt(true).contains("price is 42"));
+}
+
+#[tokio::test]
+async fn a_masked_screen_is_not_told_in_words_either() {
+    let (ai, harness) = answering(&[r#"{"action":"done","message":"ok"}"#]);
+    *harness.screen.mode.lock().unwrap() = ScreenMode::Masked;
+    *harness.screen.title.lock().unwrap() = Some("My bank".into());
+    harness.run("what is this").await;
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[0].screen.is_none() && seen[0].items.is_empty());
+    assert!(seen[0].words.is_empty() && seen[0].window.is_none());
+}
+
+#[tokio::test]
+async fn deleting_is_always_asked_and_submit_only_when_the_user_did_not_say_it() {
+    for (goal, id, asked) in [
+        ("delete the note", 4, true),
+        ("submit it", 3, false),
+        ("look around", 3, true),
+    ] {
+        let click = format!(r#"{{"action":"click","id":{id}}}"#);
+        let (_, harness) = answering(&[&click, r#"{"action":"done","message":"ok"}"#]);
+        let outcome = harness.run(goal).await;
+        assert_eq!(!harness.phone.confirm_messages.lock().unwrap().is_empty(), asked, "{goal}");
+        // The phone says no here, so an asked step must not have run.
+        assert_eq!(outcome.status == BrainStatus::Denied, asked, "{goal}");
+        assert_eq!(deeds(&harness).is_empty(), asked, "{goal}");
+    }
+}
+
+#[tokio::test]
+async fn an_ai_that_saves_twice_is_told_it_already_did() {
+    let (ai, harness) = answering(&[
+        r#"{"action":"click","id":3}"#,
+        r#"{"action":"click","id":3}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.run("submit it").await;
+    let seen = ai.seen.lock().unwrap();
+    assert!(!seen[1].user_prompt(true).contains("already did"));
+    assert!(seen[2].user_prompt(true).contains("already did this at step 1"));
 }

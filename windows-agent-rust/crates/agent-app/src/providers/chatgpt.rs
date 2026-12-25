@@ -21,10 +21,12 @@
 //!
 //! Tokens live only in the secret store and are never logged.
 //!
-//! UNVERIFIED (needs a real ChatGPT plan sign-in to confirm): the JWKS
-//! URL below, the refresh-token grant fields, and the plan model name.
+//! The request rules of the plan route, the refresh fields and the model
+//! list were checked against the official pages on 2026-12-25.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
+#[cfg(test)]
+use std::io::Read;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -38,14 +40,14 @@ use super::SecretStore;
 pub const AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
 pub const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 pub const ISSUER: &str = "https://auth.openai.com";
-/// UNVERIFIED: standard OIDC JWKS location for the issuer.
+/// Published in the issuer’s OpenID discovery metadata.
 pub const JWKS_URL: &str = "https://auth.openai.com/.well-known/jwks.json";
 pub const RESOURCE: &str = "https://api.openai.com/v1";
 pub const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 pub const AGENT_NAME_HINT: &str = "SayDesk";
 pub const CALLBACK_PORT: u16 = 1455;
-/// UNVERIFIED: model name available on the ChatGPT plan via Responses.
+/// Used until the user picks another model from their own list.
 pub const CHATGPT_PLAN_MODEL: &str = "gpt-6-luna";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -163,6 +165,7 @@ pub fn sign_out(store: &Arc<dyn SecretStore>) -> Result<(), String> {
 struct Callback {
     code: String,
     client_id: Option<String>,
+    browser: std::net::TcpStream,
 }
 
 /// Run the full sign-in. Blocking: call from a worker thread.
@@ -226,7 +229,10 @@ pub fn sign_in(
     super::open_url(&auth_url)?;
     on_status("Waiting for you to finish signing in in the browser...");
 
-    let callback = wait_for_callback(&listener, &state)?;
+    let mut callback = wait_for_callback(&listener, &state)?;
+    // A valid redirect only starts the exchange. The browser must not
+    // claim success until the verified record survives a store read-back.
+    let result = (|| -> Result<ChatGptRecord, String> {
     let issued_client_id = if is_registration {
         callback.client_id.clone().ok_or_else(|| {
             "Sign-in did not finish. OpenAI did not return the app ID. Please try again."
@@ -257,6 +263,14 @@ pub fn sign_in(
         .map_err(|_| "Could not save the sign-in safely.".to_string())?;
     store.set(KEY_CHATGPT_RECORD, &json)?;
     Ok(record)
+    })();
+    let _ = callback.browser.set_write_timeout(Some(Duration::from_secs(2)));
+    if result.is_ok() {
+        reply(&mut callback.browser, 200, "ChatGPT is connected. Return to SayDesk.");
+    } else {
+        reply(&mut callback.browser, 400, "Connection incomplete. Return to SayDesk for details and retry.");
+    }
+    result
 }
 
 fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<Callback, String> {
@@ -289,7 +303,7 @@ fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<Cal
                     .nth(1)
                     .unwrap_or("")
                     .to_string();
-                if !path.starts_with("/auth/callback") {
+                if path.split('?').next() != Some("/auth/callback") {
                     reply(&mut stream, 404, "Not found.");
                     continue;
                 }
@@ -329,12 +343,7 @@ fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<Cal
                 }
                 match code {
                     Some(code) => {
-                        reply(
-                            &mut stream,
-                            200,
-                            "Signed in. You can close this tab and go back to SayDesk.",
-                        );
-                        return Ok(Callback { code, client_id });
+                        return Ok(Callback { code, client_id, browser: stream });
                     }
                     None => {
                         reply(&mut stream, 400, "This sign-in link is not valid.");
@@ -350,13 +359,34 @@ fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<Cal
     }
 }
 
+#[test]
+fn callback_waits_for_storage_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream.write_all(b"GET /auth/callback?state=test&client_id=sample&code=example HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    });
+    let mut cb = wait_for_callback(&listener, "test").unwrap();
+    assert_eq!(cb.client_id.as_deref(), Some("sample"));
+    reply(&mut cb.browser, 400, "Connection incomplete.");
+    drop(cb);
+    let page = client.join().unwrap();
+    assert!(page.contains("Connection incomplete."));
+    assert!(!page.contains("Signed in"));
+}
+
 fn reply(stream: &mut std::net::TcpStream, status: u16, message: &str) {
     let body = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>SayDesk</title></head>\
          <body style=\"font-family:sans-serif;padding:40px\"><h2>SayDesk</h2><p>{message}</p></body></html>"
     );
     let resp = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -400,8 +430,7 @@ fn token_response(
     }
 }
 
-/// Refresh the access token. UNVERIFIED grant fields (standard OAuth
-/// refresh shape); confirm against a real plan sign-in.
+/// Refresh the access token (and the rotating refresh token).
 pub fn refresh(
     store: &Arc<dyn SecretStore>,
     record: &ChatGptRecord,
@@ -418,8 +447,15 @@ pub fn refresh(
             ("refresh_token", &record.refresh_token),
             ("resource", RESOURCE),
         ]);
-    let token = token_response(resp)
-        .map_err(|_| "ChatGPT sign-in ended. Please sign in again.".to_string())?;
+    // Only a refused refresh token means signing in again; a dropped
+    // connection must not look like a lost account.
+    let token = token_response(resp).map_err(|e| {
+        if ["error 400", "error 401", "error 403"].iter().any(|c| e.contains(c)) {
+            "ChatGPT sign-in ended. Press Sign in again.".to_string()
+        } else {
+            e
+        }
+    })?;
     let mut updated = record.clone();
     if let Some(at) = token["access_token"].as_str() {
         updated.access_token = at.to_string();
@@ -466,11 +502,10 @@ fn record_from_token(
         .map(|s| s.to_string())
         .collect();
 
-    let (subject, email) = if id_token.is_empty() {
-        (String::new(), String::new())
-    } else {
-        validate_id_token(&id_token, client_id, nonce)?
-    };
+    let (subject, email) = validate_id_token(&id_token, client_id, nonce)?;
+    if subject.is_empty() || access_token.is_empty() {
+        return Err("OpenAI did not return a verified account. Sign in again.".into());
+    }
     if let Some(prev) = existing {
         if !prev.subject.is_empty() && !subject.is_empty() && prev.subject != subject {
             return Err(
@@ -569,69 +604,249 @@ fn validate_id_token(
     ))
 }
 
-/// One Responses API call on the user's ChatGPT plan (text in, text out).
-/// Preview limits force store=false and stream=true, so we read the
-/// event stream and collect the text.
+/// One Responses API call on the user's ChatGPT plan.
+///
+/// The plan route is stricter than the pay-per-use API: `input` must be
+/// a list, `store` false and `stream` true, and `temperature` or
+/// `max_output_tokens` are refused (developers.openai.com/siwc/
+/// token-sharing-open-source/preview-limitations).
 pub fn plan_text(
     store: &Arc<dyn SecretStore>,
+    instructions: &str,
     input: serde_json::Value,
 ) -> Result<String, String> {
-    let mut record = saved_record(store)
-        .ok_or("ChatGPT is not connected. Use Continue with ChatGPT first.")?;
-    if !record.plan_usage_enabled() {
-        return Err("ChatGPT plan use is not turned on for this app.".into());
-    }
-    if !record.access_token_fresh() {
-        record = refresh(store, &record)?;
-    }
-    let body = serde_json::json!({
-        "model": CHATGPT_PLAN_MODEL,
-        "input": input,
-        "store": false,
-        "stream": true,
-    });
-    let access = record.access_token.clone();
-    let resp = super::call_with_retry("ChatGPT", &access, &|msg| {
-        super::log_provider_error(msg);
-    }, || {
-        ureq::post("https://api.openai.com/v1/responses")
-            .set("Authorization", &format!("Bearer {access}"))
-            .timeout(Duration::from_secs(120))
-            .send_json(body.clone())
-    })
-    .map_err(|e| {
-        if e.contains("error 401") || e.contains("error 403") {
-            format!("{e} Your ChatGPT sign-in may have ended: press Continue with ChatGPT again.")
-        } else {
-            e
+    let record = fresh_record(store, false)?;
+    let body = plan_body(&plan_model(), instructions, input);
+    let url = format!("{RESOURCE}/responses");
+    let send = |access: &str| ask_patiently(&url, access, &body, [20, 60]);
+    match send(&record.access_token) {
+        // The token ended early: take a new one once, then ask again.
+        Err(e) if e.contains("error 401") => {
+            let record = fresh_record(store, true)?;
+            send(&record.access_token).map_err(|e| {
+                format!("{e} Press Sign in again if this keeps happening.")
+            })
         }
-    })?;
-    let mut text = String::new();
-    let reader = BufReader::new(resp.into_reader());
-    for line in reader.lines() {
-        let line = line.map_err(|_| "The ChatGPT answer stopped early.".to_string())?;
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" || data.is_empty() {
-            continue;
-        }
-        if let Ok(event) = serde_json::from_str::<serde_json::Value>(data) {
-            if event["type"].as_str() == Some("response.output_text.delta") {
-                if let Some(delta) = event["delta"].as_str() {
-                    text.push_str(delta);
-                }
-            }
-        }
-    }
-    if text.trim().is_empty() {
-        Err("ChatGPT gave no answer. Please try again.".into())
-    } else {
-        Ok(text.trim().to_string())
+        other => other,
     }
 }
 
-// Keep Read in scope for into_reader users on all targets.
-#[allow(dead_code)]
-fn _unused(_: &dyn Read) {}
+/// Now and then the service takes a question and then says nothing. An
+/// answer normally starts within seconds, so after `quiet` seconds of
+/// silence the question is asked anew, once, with more patience.
+fn ask_patiently(
+    url: &str,
+    access: &str,
+    body: &serde_json::Value,
+    quiet: [u64; 2],
+) -> Result<String, String> {
+    let ask = |quiet: u64| {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(quiet))
+            .timeout_write(Duration::from_secs(60))
+            .build();
+        let resp = super::call_with_retry("ChatGPT", access, &super::log_provider_error, || {
+            agent.post(url).set("Authorization", &format!("Bearer {access}")).send_json(body.clone())
+        })?;
+        read_answer(BufReader::new(resp.into_reader()))
+    };
+    match ask(quiet[0]) {
+        Err(e) if e.contains("stopped early") || e.contains("timed out") => {
+            super::log_provider_error("ChatGPT went quiet; asking again");
+            ask(quiet[1])
+        }
+        other => other,
+    }
+}
+
+fn plan_body(model: &str, instructions: &str, input: serde_json::Value) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "input": input,
+        // One small step at a time needs no long thinking.
+        "reasoning": { "effort": "low" },
+        "store": false,
+        "stream": true,
+    });
+    if !instructions.trim().is_empty() {
+        body["instructions"] = instructions.into();
+    }
+    body
+}
+
+/// The model the user picked, or the everyday one.
+pub fn plan_model() -> String {
+    super::model_choice("chatgpt").unwrap_or_else(|| CHATGPT_PLAN_MODEL.to_string())
+}
+
+/// The saved sign-in with an access token that still works. Refreshing
+/// swaps the refresh token too, so only one caller may do it at a time.
+fn fresh_record(store: &Arc<dyn SecretStore>, force: bool) -> Result<ChatGptRecord, String> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let before = saved_record(store).map(|r| r.access_token);
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let record = saved_record(store)
+        .ok_or("ChatGPT is not connected. Press Continue with ChatGPT first.")?;
+    if !record.plan_usage_enabled() {
+        return Err("ChatGPT plan use is not turned on for this app.".into());
+    }
+    let already_new = before.as_ref() != Some(&record.access_token);
+    if record.access_token_fresh() && (!force || already_new) {
+        return Ok(record);
+    }
+    refresh(store, &record)
+}
+
+/// The models this account may use: (name to send, name to show).
+pub fn plan_models(store: &Arc<dyn SecretStore>) -> Result<Vec<(String, String)>, String> {
+    let record = fresh_record(store, false)?;
+    let resp = super::call_with_retry("ChatGPT", &record.access_token, &|_| {}, || {
+        ureq::get(&format!("{RESOURCE}/models"))
+            .set("Authorization", &format!("Bearer {}", record.access_token))
+            .timeout(Duration::from_secs(20))
+            .call()
+    })?;
+    let v: serde_json::Value = resp.into_json().unwrap_or_default();
+    Ok(models_from(&v))
+}
+
+fn models_from(v: &serde_json::Value) -> Vec<(String, String)> {
+    v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"].as_str().is_none_or(|shown| shown == "list"))
+        .filter_map(|m| {
+            let slug = m["slug"].as_str()?;
+            Some((slug.to_string(), m["display_name"].as_str().unwrap_or(slug).to_string()))
+        })
+        .collect()
+}
+
+/// Collect the streamed text. Only `response.completed` means the
+/// answer is whole; anything else is an error the user should see.
+fn read_answer(reader: impl BufRead) -> Result<String, String> {
+    let mut text = String::new();
+    let began = std::time::Instant::now();
+    for line in reader.lines() {
+        // Signs of life without an answer do not count for ever.
+        if began.elapsed() > Duration::from_secs(120) {
+            return Err("ChatGPT took too long. Try again.".into());
+        }
+        let line = line.map_err(|_| "The ChatGPT answer stopped early. Try again.".to_string())?;
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim()) else { continue };
+        match event["type"].as_str().unwrap_or("") {
+            "response.output_text.delta" => text.push_str(event["delta"].as_str().unwrap_or("")),
+            "response.completed" => {
+                return match text.trim() {
+                    "" => Err("ChatGPT gave no answer. Please try again.".into()),
+                    answer => Ok(answer.to_string()),
+                };
+            }
+            "response.failed" | "error" => {
+                let error = [&event["response"]["error"], &event["error"], &event]
+                    .into_iter()
+                    .find(|e| e["message"].is_string() || e["code"].is_string())
+                    .cloned()
+                    .unwrap_or_default();
+                let code = error["code"].as_str().unwrap_or("");
+                let said = super::plan_problem(code).map(str::to_string).unwrap_or_else(|| {
+                    let message = error["message"].as_str().unwrap_or("no reason given");
+                    format!("ChatGPT could not answer: {}", super::sanitize_provider_text(message, ""))
+                });
+                super::log_provider_error(&format!("ChatGPT stream failed {code}: {said}"));
+                return Err(said);
+            }
+            "response.incomplete" => {
+                return Err("ChatGPT stopped before the answer was whole. Try again.".into());
+            }
+            _ => {}
+        }
+    }
+    Err("The ChatGPT answer stopped early. Try again.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plan_request_has_the_shape_the_service_asks_for() {
+        let body = plan_body("m", "be brief", super::super::planner::openai_input("hi", None));
+        assert!(body["input"].is_array(), "a bare text is refused with error 400");
+        assert_eq!(body["input"][0]["content"][0]["text"], "hi");
+        assert_eq!(body["instructions"], "be brief");
+        assert_eq!((&body["store"], &body["stream"]), (&false.into(), &true.into()));
+        for refused in ["temperature", "max_output_tokens", "top_p", "user", "metadata"] {
+            assert!(body.get(refused).is_none(), "{refused} is refused on the plan route");
+        }
+    }
+
+    #[test]
+    fn only_a_completed_answer_counts() {
+        let read = |lines: &str| read_answer(std::io::Cursor::new(lines.to_string()));
+        let delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n";
+        let done = "data: {\"type\":\"response.completed\"}\n";
+        assert_eq!(read(&format!("{delta}\n{done}")).unwrap(), "OK");
+        assert!(read(delta).unwrap_err().contains("stopped early"));
+        let limit = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"x\"}}}\n";
+        assert!(read(limit).unwrap_err().contains("limit"));
+        assert!(read("data: {\"type\":\"error\",\"message\":\"bad\"}\n").unwrap_err().contains("bad"));
+    }
+
+    /// The service takes the first question, starts and goes silent.
+    /// The second one is answered.
+    #[test]
+    fn a_silent_service_is_asked_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for (nth, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0u8; 8192]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.created\"}\n");
+                if nth > 0 {
+                    let _ = stream.write_all(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\ndata: {\"type\":\"response.completed\"}\n");
+                }
+                // Closing with part of the question unread would reset the
+                // connection and could lose the answer.
+                open.push(stream);
+            }
+        });
+        let began = std::time::Instant::now();
+        let answer = ask_patiently(&url, "x", &serde_json::json!({}), [1, 5]);
+        assert_eq!(answer.unwrap(), "OK");
+        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn hidden_models_are_left_out() {
+        let v = serde_json::json!({ "models": [
+            { "slug": "a", "display_name": "A", "visibility": "list" },
+            { "slug": "b", "display_name": "B", "visibility": "hide" }
+        ] });
+        assert_eq!(models_from(&v), [("a".to_string(), "A".to_string())]);
+    }
+
+    /// The saved sign-in answers, with and without a picture.
+    #[test]
+    #[ignore = "uses the ChatGPT plan saved on this PC"]
+    fn real_chatgpt_answers() {
+        let store = super::super::default_store();
+        println!("models: {:?}", plan_models(&store));
+        for _ in 0..3 {
+            let began = std::time::Instant::now();
+            let said = plan_text(
+                &store,
+                "Reply with one word.",
+                super::super::planner::openai_input("Reply with only: OK", None),
+            );
+            println!("{:?} {said:?}", began.elapsed());
+            assert!(said.unwrap().contains("OK"));
+        }
+    }
+}

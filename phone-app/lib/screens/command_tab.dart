@@ -87,6 +87,7 @@ class _CommandTabState extends State<CommandTab> {
     }
 
     if (_listening) {
+      _spoken = false;
       await _voice.stop();
       if (mounted) setState(() => _listening = false);
       return;

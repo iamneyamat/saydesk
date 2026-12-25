@@ -157,6 +157,17 @@ impl InputSnapshot {
     }
 }
 
+/// What to do with a text box.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FillText {
+    pub text: String,
+    /// Press Enter once the text is there.
+    pub enter: bool,
+    /// After the old text (true) or instead of it (false). None = a
+    /// one-line box is replaced, a page of text is added to.
+    pub append: Option<bool>,
+}
+
 pub trait Platform: Send + Sync {
     /// Execute one OS command from the catalog. Dispatcher-handled
     /// commands (ping/help/stop/routines/vision confirm) never arrive.
@@ -240,6 +251,42 @@ pub trait Platform: Send + Sync {
     /// What is at this point of the screen, if it has a name.
     fn element_at<'a>(&'a self, _x: i64, _y: i64) -> BoxFuture<'a, Option<crate::elements::Found>> {
         Box::pin(async { None })
+    }
+
+    /// The user's window in front: its number and its program.
+    fn front_window(&self) -> Option<(i64, String)> {
+        None
+    }
+
+    /// Everything in the window in front that can be clicked or
+    /// written in, and (for an AI without eyes) the words on it.
+    fn screen_items<'a>(
+        &'a self,
+        _with_words: bool,
+    ) -> BoxFuture<'a, (Vec<crate::elements::ScreenItem>, Vec<String>)> {
+        Box::pin(async { (Vec::new(), Vec::new()) })
+    }
+
+    /// Where a listed thing is this moment, checked to be reachable.
+    /// The error says in plain words why it must not be clicked.
+    fn find_item<'a>(
+        &'a self,
+        _item: &'a crate::elements::ScreenItem,
+    ) -> BoxFuture<'a, Result<crate::elements::Found, String>> {
+        Box::pin(async { Err("This PC cannot find things by number.".to_string()) })
+    }
+
+    /// Put text into a listed box and check that it arrived. `mouse`
+    /// are the parameters of the click into it (speed, guard).
+    fn fill_item<'a>(
+        &'a self,
+        _item: &'a crate::elements::ScreenItem,
+        _fill: &'a FillText,
+        _mouse: &'a Map<String, Value>,
+    ) -> BoxFuture<'a, CmdResult> {
+        Box::pin(async {
+            Err(CmdError::new("not_supported", "This PC cannot fill boxes by number."))
+        })
     }
 
     /// The user's own mouse/keyboard state right now (pause-on-input).
@@ -545,7 +592,10 @@ pub mod shared {
             format!("https://{raw}")
         };
         let host = host_of(&url);
-        if host.is_empty() || !host.contains('.') || url.chars().any(|c| c.is_whitespace()) {
+        if host.is_empty()
+            || !(host.contains('.') || host == "localhost")
+            || url.chars().any(|c| c.is_whitespace())
+        {
             return Err(CmdError::new("bad_url", format!("'{raw}' does not look like a web address.")));
         }
         Ok(url)
@@ -694,15 +744,48 @@ pub mod shared {
             return Err(CmdError::new("not_found", format!("I could not find '{path}'.")));
         }
         let zip_target = source.with_extension("zip");
+        if zip_target.exists() {
+            return Err(CmdError::new("already_exists", "A ZIP with this name already exists. Rename it first."));
+        }
         #[cfg(windows)]
         {
-            let script = format!(
-                "Compress-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                source.display().to_string().replace('\'', "''"),
-                zip_target.display().to_string().replace('\'', "''"),
-            );
+            // Windows PowerShell can inherit a module path without Compress-Archive.
+            // Use the framework directly. Pass literal Unicode paths as data and
+            // publish only a completed archive, without replacing a racing writer.
+            let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$source = $env:SAYDESK_ZIP_SOURCE
+$target = $env:SAYDESK_ZIP_TARGET
+function Add-ZipItem($item, $entry) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Linked files and folders cannot be archived.'
+    }
+    if ($item -is [IO.DirectoryInfo]) {
+        [void]$zip.CreateEntry($entry + '/')
+        foreach ($child in $item.EnumerateFileSystemInfos()) {
+            if ($child.Attributes -band [IO.FileAttributes]::Hidden) { continue }
+            Add-ZipItem $child ($entry + '/' + $child.Name)
+        }
+    } else {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.FullName, $entry)
+    }
+}
+$item = Get-Item -LiteralPath $source -Force
+$temp = [IO.Path]::Combine([IO.Path]::GetDirectoryName($target), [IO.Path]::GetRandomFileName())
+$zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    try { Add-ZipItem $item $item.Name } finally { $zip.Dispose() }
+    [IO.File]::Move($temp, $target)
+} catch {
+    [IO.File]::Delete($temp)
+    throw
+}
+"#;
             let status = crate::platform::quiet_command("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("SAYDESK_ZIP_SOURCE", &source)
+                .env("SAYDESK_ZIP_TARGET", &zip_target)
                 .status()
                 .map_err(|e| CmdError::new("zip_failed", e.to_string()))?;
             if !status.success() {
@@ -712,7 +795,7 @@ pub mod shared {
         #[cfg(not(windows))]
         {
             // Stored (no compression) ZIP written by hand: enough for
-            // tests/dev; Windows uses Compress-Archive above.
+            // tests/dev; Windows uses the framework above.
             write_stored_zip(&source, &zip_target)
                 .map_err(|e| CmdError::new("zip_failed", e.to_string()))?;
         }
@@ -735,7 +818,7 @@ pub mod shared {
                 source.to_path_buf(),
             ));
         }
-        let mut out = std::fs::File::create(target)?;
+        let mut out = std::fs::OpenOptions::new().create_new(true).write(true).open(target)?;
         let mut central: Vec<(String, u32, u32, u32)> = Vec::new(); // name, crc, size, offset
         let mut offset: u32 = 0;
         for (name, path) in &files {

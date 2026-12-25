@@ -2,7 +2,7 @@ name: remote_pc_agent
 description: "SayDesk phone app: talk or type to control your Windows PC from anywhere, see its live screen."
 publish_to: 'none'
 
-version: 1.4.0+6
+version: 1.4.2+8
 
 environment:
   sdk: ^3.13.7

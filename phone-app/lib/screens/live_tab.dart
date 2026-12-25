@@ -28,7 +28,13 @@ class _LiveTabState extends State<LiveTab> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(sent ? s.clickSent : s.notConnectedAction),
+        content: Text(
+          sent
+              ? s.clickSent
+              : widget.controller.isConnected && !widget.controller.canPoint
+              ? s.refreshScreen
+              : s.notConnectedAction,
+        ),
         duration: const Duration(seconds: 1),
       ),
     );

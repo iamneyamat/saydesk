@@ -33,5 +33,8 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=ui/app.slint");
+    println!("cargo:rerun-if-changed=ui/notch.slint");
+    println!("cargo:rerun-if-changed=ui/icons");
+    println!("cargo:rerun-if-changed=../../assets/logo.png");
     println!("cargo:rerun-if-changed=../../assets/app.ico");
 }

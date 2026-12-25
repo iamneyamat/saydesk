@@ -214,6 +214,51 @@ impl Platform for WindowsPlatform {
         })
     }
 
+    fn front_window(&self) -> Option<(i64, String)> {
+        let window = win_apps::current_window()?;
+        Some((window.id() as i64, window.program))
+    }
+
+    fn screen_items<'a>(
+        &'a self,
+        with_words: bool,
+    ) -> BoxFuture<'a, (Vec<crate::elements::ScreenItem>, Vec<String>)> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::win_elements::usable(with_words))
+                .await
+                .unwrap_or_default()
+        })
+    }
+
+    fn find_item<'a>(
+        &'a self,
+        item: &'a crate::elements::ScreenItem,
+    ) -> BoxFuture<'a, Result<crate::elements::Found, String>> {
+        let item = item.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let _ = win_apps::give_keys_to_user_app();
+                crate::win_elements::locate(&item)
+            })
+            .await
+            .unwrap_or_else(|_| Err("The window did not answer. Try again.".into()))
+        })
+    }
+
+    fn fill_item<'a>(
+        &'a self,
+        item: &'a crate::elements::ScreenItem,
+        fill: &'a crate::platform::FillText,
+        mouse: &'a Map<String, Value>,
+    ) -> BoxFuture<'a, CmdResult> {
+        let (item, fill, mouse) = (item.clone(), fill.clone(), mouse.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || fill_item(&item, &fill, &mouse))
+                .await
+                .unwrap_or_else(|_| Err(CmdError::new("failed", "The window did not answer. Try again.")))
+        })
+    }
+
     fn speak_text(&self, text: &str) -> Result<(), String> {
         speak_text(text)
     }
@@ -870,7 +915,16 @@ fn open_url(params: &Map<String, Value>) -> CmdResult {
             json!({"url": url}),
         ));
     }
-    shell_open(&url)?;
+    // The user is in a browser already: the new tab belongs there, not
+    // in another one that happens to be the default.
+    let here = win_apps::current_window()
+        .map(|w| w.program.to_lowercase())
+        .filter(|p| ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi"].contains(&p.as_str()))
+        .and_then(|p| app_paths_lookup(&format!("{p}.exe")));
+    let address = format!("\"{}\"", url.replace('"', "%22"));
+    if !here.is_some_and(|path| shell_run(&path.display().to_string(), Some(&address)).is_ok()) {
+        shell_open(&url)?;
+    }
     Ok(HandlerOutput::with_data(format!("Opened {host}."), json!({"url": url})))
 }
 
@@ -1707,8 +1761,9 @@ impl Drop for ThroughNotch {
 /// The user may still hold the talk key or the mouse on SayDesk's
 /// microphone. With Ctrl down a scroll turns into a zoom, a click opens
 /// a new tab and typed letters become shortcuts. So wait until the
-/// hands are off, and in the end let go of the keys for them.
-fn wait_for_hands() {
+/// hands are off. Never release keys held by the user.
+fn wait_for_hands() -> Result<(), CmdError> {
+    let original = foreground();
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     // Shift, Ctrl, Alt, both Windows keys.
     const HELD: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
@@ -1716,17 +1771,27 @@ fn wait_for_hands() {
     let began = std::time::Instant::now();
     while HELD.into_iter().any(down) || down(0x01) {
         if began.elapsed() > Duration::from_millis(2_500) {
-            for vk in HELD.into_iter().filter(|vk| down(*vk)) {
-                send_key(vk, true);
-            }
-            return;
+            return Err(CmdError::new("user_input", "Release the mouse and modifier keys to continue."));
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    check_foreground(original)
+}
+
+fn foreground() -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
+}
+
+fn check_foreground(expected: isize) -> Result<(), CmdError> {
+    if expected == 0 || foreground() != expected {
+        return Err(CmdError::new("user_input", "The active window changed. Check the target before continuing."));
+    }
+    Ok(())
 }
 
 fn mouse_click(params: &Map<String, Value>) -> CmdResult {
-    wait_for_hands();
+    wait_for_hands()?;
+    let target_window = foreground();
     let button = param_string(params, "button").unwrap_or_else(|| "left".into());
     let double = param_bool(params, "double", false);
     // Pause-on-input guard: when the caller says where the agent last
@@ -1758,7 +1823,11 @@ fn mouse_click(params: &Map<String, Value>) -> CmdResult {
             mouse_speed_param(params),
             param_bool(params, "guardUserInput", true),
         )?;
+        if input_snapshot().cursor != Some((x, y)) {
+            return Err(CmdError::new("user_input", "The pointer did not reach the target."));
+        }
     }
+    check_foreground(target_window)?;
     const LEFTDOWN: u32 = 0x0002;
     const LEFTUP: u32 = 0x0004;
     const RIGHTDOWN: u32 = 0x0008;
@@ -1782,7 +1851,7 @@ fn mouse_click(params: &Map<String, Value>) -> CmdResult {
             MouseSpeed::Instant => MouseSpeed::Fast,
             speed => speed,
         };
-        let moved = mouse_move_guarded(x, y, speed, false);
+        let moved = mouse_move_guarded(x, y, speed, param_bool(params, "guardUserInput", true));
         std::thread::sleep(Duration::from_millis(80));
         // Never leave the button down, whatever happened on the way.
         send_input(&[mouse_input(up, 0, 0, 0)])?;
@@ -1833,7 +1902,7 @@ fn mouse_scroll(params: &Map<String, Value>) -> CmdResult {
     let amount = param_int(params, "amount", -5).clamp(-100, 100);
     let axis = param_string(params, "axis").unwrap_or_else(|| "vertical".into());
     let horizontal = axis == "horizontal";
-    wait_for_hands();
+    wait_for_hands()?;
     let direction = match (horizontal, amount >= 0) {
         (true, true) => "right",
         (true, false) => "left",
@@ -1999,22 +2068,20 @@ fn key_press(params: &Map<String, Value>) -> CmdResult {
     if !(has("win") || has("printscreen") || (has("alt") && has("tab"))) {
         win_apps::give_keys_to_user_app().map_err(|m| CmdError::new("no_window", m))?;
     }
-    wait_for_hands();
+    wait_for_hands()?;
     key_combo(&parts)?;
     Ok(HandlerOutput::msg(format!("Pressed {}.", keys.trim())))
 }
 
 fn type_text(params: &Map<String, Value>) -> CmdResult {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, VIRTUAL_KEY,
-    };
     // Only spaces is nothing to type, but a space in front of a word is
     // part of what was asked: it keeps two pieces of text apart.
     require_string(params, "text", "The text to type")?;
     let mut text = param_string(params, "text").unwrap_or_default();
     let char_count = text.chars().count();
     let target = win_apps::give_keys_to_user_app().map_err(|m| CmdError::new("no_window", m))?;
-    wait_for_hands();
+    let window = foreground();
+    wait_for_hands()?;
     let letters = if char_count == 1 { "1 letter".to_string() } else { format!("{char_count} letters") };
     if param_bool(params, "join", false)
         && crate::elements::needs_space(crate::win_elements::letter_before_cursor(), &text)
@@ -2031,9 +2098,42 @@ fn type_text(params: &Map<String, Value>) -> CmdResult {
     // One letter goes in as a key. Everything longer is pasted: keys sent
     // in a row are mixed up by some apps (", yes" became ",ssss" in the
     // Windows 11 Notepad).
-    if text.chars().count() >= 2 && !target.as_ref().is_some_and(|w| is_console(&w.program)) && paste(&text) {
+    check_foreground(window)?;
+    let console = target.as_ref().is_some_and(|w| is_console(&w.program));
+    // On a button or a bare page the letters go nowhere, or press the
+    // page's shortcuts. Say so instead of claiming it was written.
+    if !console {
+        if let Some(cursor) = crate::win_elements::cursor() {
+            if cursor.password {
+                return Err(CmdError::new("password_box", "That is a password box. Please type it yourself."));
+            }
+            if cursor.takes_text == Some(false) {
+                return Err(CmdError::new(
+                    "no_text_box",
+                    "Nothing was written: the cursor is in no text box. Say which box to write in.",
+                ));
+            }
+        }
+    }
+    if text.chars().count() >= 2 && !console && paste(&text, window) {
+        let shown = crate::win_elements::cursor_text();
+        if shown.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            std::thread::sleep(Duration::from_millis(500));
+            if crate::win_elements::cursor_text().is_some_and(|t| t.trim().is_empty()) {
+                return Err(CmdError::new("text_not_there", "The text did not arrive. The box is still empty."));
+            }
+        }
         return Ok(done);
     }
+    send_letters(&text, window)?;
+    Ok(done)
+}
+
+/// One key after the other, for short texts and command windows.
+fn send_letters(text: &str, window: isize) -> Result<(), CmdError> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, VIRTUAL_KEY,
+    };
     let mut inputs: Vec<INPUT> = Vec::new();
     let mut push = |vk: u16, scan: u16, flags: u32| {
         inputs.push(INPUT {
@@ -2065,17 +2165,128 @@ fn type_text(params: &Map<String, Value>) -> CmdResult {
     // One letter at a time: an app looks up which letter it was a
     // little after the key came, and by then it must still be that one.
     for letter in inputs.chunks(2) {
+        check_foreground(window)?;
         send_input(letter)?;
         std::thread::sleep(Duration::from_millis(12));
     }
-    Ok(done)
+    Ok(())
+}
+
+/// Click into a box, put the text in, look whether it is there, and
+/// only then press Enter. Never writes anywhere else.
+fn fill_item(
+    item: &crate::elements::ScreenItem,
+    fill: &crate::platform::FillText,
+    mouse: &Map<String, Value>,
+) -> CmdResult {
+    use crate::elements::{holds_many_lines, text_arrived, ElementKind};
+    let label = item.label();
+    if item.password {
+        return Err(CmdError::new("password_box", "That is a password box. Please type it yourself."));
+    }
+    if !matches!(item.kind, ElementKind::Field | ElementKind::Choice) {
+        return Err(CmdError::new("not_a_box", format!("\"{label}\" is not a box to write in.")));
+    }
+    win_apps::give_keys_to_user_app().map_err(|m| CmdError::new("no_window", m))?;
+    let mut inside = false;
+    for round in 0..2 {
+        let found = crate::win_elements::locate(item).map_err(|m| CmdError::new("not_found", m))?;
+        let mut click = mouse.clone();
+        if round > 0 {
+            // The mouse is where the first click left it.
+            click.remove("guardX");
+            click.remove("guardY");
+        }
+        click.insert("x".into(), json!(found.x));
+        click.insert("y".into(), json!(found.y));
+        mouse_click(&click)?;
+        let mut waited = 0;
+        while waited < 700 {
+            std::thread::sleep(Duration::from_millis(60));
+            waited += 60;
+            let Some(cursor) = crate::win_elements::cursor() else { continue };
+            let (x, y, w, h) = cursor.rect;
+            let here = (x - 6..=x + w + 6).contains(&found.x) && (y - 6..=y + h + 6).contains(&found.y);
+            if cursor.password {
+                return Err(CmdError::new("password_box", "That is a password box. Please type it yourself."));
+            }
+            if here && cursor.takes_text != Some(false) {
+                inside = true;
+                break;
+            }
+        }
+        if inside || item.kind == ElementKind::Choice {
+            break;
+        }
+    }
+    let window = foreground();
+    if item.kind == ElementKind::Choice {
+        // An open list jumps to what is typed; Enter takes it.
+        send_letters(&fill.text, window)?;
+        std::thread::sleep(Duration::from_millis(120));
+        key_combo(&["enter"])?;
+        std::thread::sleep(Duration::from_millis(200));
+        return match crate::win_elements::cursor_text() {
+            Some(now) if !text_arrived(&fill.text, &now) => Err(CmdError::new(
+                "not_chosen",
+                format!("\"{label}\" now says \"{}\", not \"{}\". Open it and click the entry.", now.trim(), fill.text),
+            )),
+            _ => Ok(HandlerOutput::msg(format!("Chose \"{}\" in \"{label}\".", fill.text))),
+        };
+    }
+    if !inside {
+        return Err(CmdError::new(
+            "no_cursor",
+            format!("The cursor did not go into \"{label}\", so nothing was written."),
+        ));
+    }
+    let old = crate::win_elements::cursor_text();
+    if text_is(&old, &fill.text) {
+        // Already there from a step before: once is enough.
+    } else {
+        if old.as_deref().is_none_or(|t| !t.trim().is_empty()) {
+            if fill.append.unwrap_or_else(|| holds_many_lines(item)) {
+                key_combo(&["ctrl", "end"])?;
+            } else {
+                key_combo(&["ctrl", "a"])?;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        check_foreground(window)?;
+        if fill.text.chars().count() < 2 || !paste(&fill.text, window) {
+            send_letters(&fill.text, window)?;
+        }
+        let mut now = None;
+        for _ in 0..14 {
+            std::thread::sleep(Duration::from_millis(70));
+            now = crate::win_elements::cursor_text();
+            if now.as_deref().is_none_or(|t| text_arrived(&fill.text, t)) {
+                break;
+            }
+        }
+        if let Some(now) = now.filter(|t| !text_arrived(&fill.text, t)) {
+            let shown: String = now.trim().chars().take(80).collect();
+            return Err(CmdError::new(
+                "text_not_there",
+                format!("The text did not arrive in \"{label}\". It holds \"{shown}\"."),
+            ));
+        }
+    }
+    let mut message = format!("Wrote it in \"{label}\" and checked it is there.");
+    if fill.enter {
+        check_foreground(window)?;
+        key_combo(&["enter"])?;
+        message.push_str(" Pressed Enter.");
+    }
+    Ok(HandlerOutput::msg(message))
+}
+
+fn text_is(old: &Option<String>, wanted: &str) -> bool {
+    old.as_deref().is_some_and(|t| !t.trim().is_empty() && t.trim() == wanted.trim())
 }
 
 /// Black command windows warn about pasted lines, so there it is typed.
-fn is_console(program: &str) -> bool {
-    ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole"]
-        .contains(&program.to_lowercase().as_str())
-}
+use crate::win_apps::is_console;
 
 /// What was copied before SayDesk borrowed the clipboard, and the
 /// clipboard's number at that time.
@@ -2085,7 +2296,7 @@ static BORROWED: std::sync::Mutex<Option<(u32, String)>> = std::sync::Mutex::new
 /// autocorrect and word suggestions change what was said, and a key the
 /// user touches meanwhile lands in the middle. What the user had copied
 /// comes back a moment later. False = it did not go in; type it.
-fn paste(text: &str) -> bool {
+fn paste(text: &str, window: isize) -> bool {
     use windows::Win32::System::DataExchange::{
         CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     };
@@ -2114,7 +2325,7 @@ fn paste(text: &str) -> bool {
     }
     let mine = number();
     *BORROWED.lock().unwrap() = Some((mine, before));
-    let sent = key_combo(&["ctrl", "v"]).is_ok();
+    let sent = check_foreground(window).is_ok() && key_combo(&["ctrl", "v"]).is_ok();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1_500));
         let mut borrowed = BORROWED.lock().unwrap();
@@ -2137,7 +2348,9 @@ fn paste(text: &str) -> bool {
             return sent;
         }
     }
-    false
+    // A slow application may still process Ctrl+V. Never type the same
+    // text a second time on an inconclusive accessibility read.
+    sent
 }
 
 // ---- housekeeping -------------------------------------------------------------

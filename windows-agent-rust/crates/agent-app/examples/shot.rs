@@ -204,6 +204,54 @@ fn main() {
     if std::env::var("SHOT_EMPTY").is_err() {
         sample_data(&app);
     }
+    if std::env::var_os("SHOT_CHANGED").is_some() {
+        app.set_page(7);
+        render(&format!("{outdir}/settings-tall.ppm"), w, 3500);
+        app.set_page(3);
+        app.set_voice_engine("Whisper Base".into());
+        app.set_local_status("Ready on this PC. Review the transcript before running it.".into());
+        app.set_reviewing_voice(true);
+        app.set_voice_draft("Open my notes, find this week's checklist, then show me what's still pending.".into());
+        render(&format!("{outdir}/dictation.ppm"), w, 980);
+        drop(app);
+        let bar = FloatingBar::new().unwrap();
+        bar.set_style_name("Minimal".into());
+        bar.set_still(true);
+        bar.invoke_collapse();
+        assert!(!bar.get_open());
+        render(&format!("{outdir}/minimal.ppm"), 520, 360);
+        use slint::platform::{WindowEvent, PointerEventButton};
+        use std::cell::Cell;
+        let mic = Rc::new(Cell::new(0));
+        let pen = Rc::new(Cell::new(0));
+        let drag = Rc::new(Cell::new(false));
+        let m = mic.clone();
+        bar.on_mic(move || m.set(m.get() + 1));
+        let p = pen.clone();
+        bar.on_draw(move || p.set(p.get() + 1));
+        let d = drag.clone();
+        bar.on_drag_by(move |x, _| d.set(x > 3.0));
+        let tap = |offset: f32, distance: f32| {
+            let x = (520.0 - bar.get_shape_width()) * 0.5 + offset;
+            let position = slint::LogicalPosition::new(x, 22.0);
+            let button = PointerEventButton::Left;
+            bar.window().dispatch_event(WindowEvent::PointerMoved { position });
+            bar.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+            let position = slint::LogicalPosition::new(x + distance, 22.0);
+            bar.window().dispatch_event(WindowEvent::PointerMoved { position });
+            bar.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        tap(18.0, 8.0);
+        assert!(drag.get() && !bar.get_open(), "drag must not expand the pill");
+        tap(54.0, 0.0);
+        tap(92.0, 0.0);
+        assert_eq!((mic.get(), pen.get()), (1,1), "minimal controls did not dispatch");
+        tap(129.0, 0.0);
+        assert!(bar.get_open(), "expand button");
+        render(&format!("{outdir}/minimal-open.ppm"), 520, 360);
+        println!("PASS drag, talk, pen, expand");
+        return;
+    }
     let names = ["home","pair","connect","live","permissions","history","away","settings"];
     for (i, name) in names.iter().enumerate() {
         app.set_page(i as i32);
@@ -241,6 +289,11 @@ fn main() {
         }
         app.set_wizard_open(false);
     }
+    app.set_page(3);
+    app.set_voice_engine("Whisper Base".into());
+    app.set_reviewing_voice(true);
+    app.set_voice_draft("Open my notes, find this week's checklist, then show me what's still pending.".into());
+    render(&format!("{outdir}/dictation.ppm"), w, h);
     drop(app);
     // The notch: resting in every state, then the panel. The window is
     // always 560 x 360; a light backdrop shows what is see-through.
@@ -316,6 +369,12 @@ fn main() {
     slint::platform::update_timers_and_animations();
     assert!(!bar.get_open(), "Esc closes it under the mouse");
     // The same panel in a plain window.
+    bar.set_style_name("Minimal".into());
+    bar.invoke_collapse();
+    assert!(!bar.get_open());
+    render(&format!("{outdir}/minimal.ppm"), (520.0 * scale) as u32, nh);
+    bar.invoke_peek();
+    render(&format!("{outdir}/minimal-open.ppm"), (520.0 * scale) as u32, nh);
     bar.set_style_name("Floating bar".into());
     render(&format!("{outdir}/bar-floating.ppm"), (520.0 * scale) as u32, (bar.get_target_height() * scale) as u32);
     drop(bar);
@@ -332,6 +391,11 @@ fn main() {
     overlay.set_ring_x(20.0);
     render(&format!("{outdir}/overlay-show.ppm"), ow, oh);
     overlay.set_show_marker(false);
+    overlay.set_caption_window(true);
+    overlay.set_caption("নিচের Save বাটনে ক্লিক করুন। Your changes are ready.".into());
+    render(&format!("{outdir}/overlay-caption.ppm"), ow, oh);
+    overlay.set_caption("".into());
+    overlay.set_caption_window(false);
     overlay.set_paused(true);
     overlay.set_paused_reason("You took the mouse, so I paused instead of clicking.".into());
     render(&format!("{outdir}/overlay-paused.ppm"), ow, oh);

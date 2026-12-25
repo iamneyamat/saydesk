@@ -1,6 +1,6 @@
 [package]
 name = "agent-app"
-version = "2.4.1"
+version = "2.4.4"
 edition = "2021"
 description = "SayDesk v2 desktop app: Slint GUI, AI providers, Gemini Live voice"
 license = "MIT"
@@ -54,8 +54,10 @@ keyring = { version = "3", features = ["windows-native"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
     "Win32_System_Console",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

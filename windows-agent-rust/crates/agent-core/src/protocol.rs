@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 pub const AGENT_NAME: &str = "RemotePcAgent";
-pub const AGENT_VERSION: &str = "2.4.1";
+pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_WS_MESSAGE_BYTES: usize = 1_000_000;
 pub const MAX_RELAY_FRAME_BYTES: usize = 4 * 1024 * 1024;
 

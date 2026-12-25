@@ -213,6 +213,15 @@ pub fn windows_of(name: &str) -> Vec<AppWindow> {
         .collect()
 }
 
+pub use crate::elements::is_console;
+
+pub fn is_console_window(window: isize) -> bool {
+    let mut pid = 0u32;
+    // SAFETY: `pid` outlives the call.
+    unsafe { GetWindowThreadProcessId(HWND(window as *mut core::ffi::c_void), Some(&mut pid)) };
+    is_console(&program_of(pid))
+}
+
 fn front_handle() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }

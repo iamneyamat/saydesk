@@ -530,10 +530,15 @@ pub async fn run_session(
                 }
             }
             Some("voice_start") => {
-                let session_id = obj
+                let Some(session_id) = obj
                     .and_then(|o| o.get("sessionId"))
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|id| *id != 0) else {
+                    send(json!({"type":"voice_error", "sessionId":0,
+                        "message":"Choose a valid voice session."}).to_string());
+                    continue;
+                };
                 // Second voice_start replaces the first.
                 if let (Some(old), Some(handler)) = (voice_session.take(), dispatcher.live_voice()) {
                     tokio::spawn(async move { handler.stop(old).await });
@@ -590,6 +595,11 @@ pub async fn run_session(
                     }
                 }
             }
+            // Ignore delayed controls from the previous conversation.
+            // Older phones that omit the id still control their current session.
+            Some("voice_interrupt" | "voice_stop")
+                if obj.and_then(|o| o.get("sessionId")).is_some_and(|id|
+                    id.as_u64() != voice_session.map(u64::from)) => continue,
             Some("voice_interrupt") => {
                 if let (Some(sid), Some(handler)) = (voice_session, dispatcher.live_voice()) {
                     // Phone already flushed locally; cover in-flight audio.

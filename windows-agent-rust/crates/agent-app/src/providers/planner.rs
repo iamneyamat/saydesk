@@ -100,10 +100,9 @@ the user can do, in simple words. Never a bare sorry.";
 pub const BRAIN_SYSTEM_PROMPT: &str = "\
 You are the brain of SayDesk. You control a Windows PC one step \
 at a time and verify from the screen after each step.\n\
-The user speaks messy, roundabout Bangla, Banglish (Bangla in English \
-letters), English, or a mix, often by voice with mistakes. Work out what \
-they really want, not the literal words. App and file names may be said \
-in English inside Bangla sentences. If the goal is truly unclear, ask ONE \
+Accept any language, including mixed Bangla and English voice input. Preserve quoted text, \
+names, numbers and dependencies. Follow the complete request in order. Apply later corrections, \
+do not repeat a step, and never invent an omitted target. If the goal is truly unclear, ask ONE \
 short clarification question instead of guessing.\n\
 Reply with ONLY one JSON object, no other text:\n\
 {\"steps\":[{\"command\":\"open_app\",\"params\":{\"name\":\"chrome\"}}],\"message\":\"short plain reply\"}\n\
@@ -323,7 +322,7 @@ impl GeminiPlanner {
 
 impl StepPlanner for GeminiPlanner {
     fn name(&self) -> &str {
-        "Gemini free"
+        "Gemini"
     }
     fn strength_note(&self) -> &str {
         "Free and fast. Good for everyday commands; hard multi-step jobs may need ChatGPT or Claude."
@@ -376,15 +375,15 @@ impl StepPlanner for ClaudeCodePlanner {
     fn strength_note(&self) -> &str {
         "Very strong. Uses your Claude plan through Claude Code on this PC."
     }
-    fn plan(&self, goal: &str, context: &str, _shot: Option<&Screenshot>) -> BrainOutcome {
-        let prompt = format!(
-            "{BRAIN_SYSTEM_PROMPT}\n\n{}",
-            user_prompt(goal, context)
-        );
-        match super::claude_code_plan(&prompt) {
+    fn plan(&self, goal: &str, context: &str, shot: Option<&Screenshot>) -> BrainOutcome {
+        match self.complete(BRAIN_SYSTEM_PROMPT, &user_prompt(goal, context), shot) {
             Ok(text) => parse_brain_reply(&text),
             Err(e) => BrainOutcome::Error(e),
         }
+    }
+    fn locate(&self, target: &str, shot: &Screenshot) -> Result<Option<Located>, String> {
+        let text = self.complete(LOCATE_SYSTEM, &locate_prompt(target), Some(shot))?;
+        Ok(parse_located(&text, target))
     }
 }
 
@@ -604,7 +603,9 @@ pub fn pick_brain_with(secrets: &Arc<dyn SecretStore>, private: bool) -> BrainIn
             planner: None,
         };
     }
-    if let Some(rec) = super::chatgpt::saved_record(secrets) {
+    let claude_first = super::CLAUDE_READY.load(std::sync::atomic::Ordering::Acquire)
+        && super::model_choice("first").as_deref() == Some("claude_code");
+    if let Some(rec) = super::chatgpt::saved_record(secrets).filter(|_| !claude_first) {
         if rec.plan_usage_enabled() {
             let p = ChatGptPlanner {
                 secrets: secrets.clone(),
@@ -616,7 +617,7 @@ pub fn pick_brain_with(secrets: &Arc<dyn SecretStore>, private: bool) -> BrainIn
             };
         }
     }
-    if super::find_binary("claude").is_some() {
+    if super::CLAUDE_READY.load(std::sync::atomic::Ordering::Acquire) {
         let p = ClaudeCodePlanner;
         return BrainInfo {
             name: p.name().into(),
@@ -708,16 +709,22 @@ impl GeminiPlanner {
 }
 
 /// The user's side of a request in OpenAI's shape, with the picture.
-fn openai_input(user: &str, shot: Option<&Screenshot>) -> serde_json::Value {
-    let Some(shot) = shot else { return serde_json::json!(user) };
-    serde_json::json!([{ "role": "user", "content": [
-        { "type": "input_text", "text": user },
-        { "type": "input_image", "image_url": format!(
-            "data:image/{};base64,{}",
-            shot.format,
-            base64::engine::general_purpose::STANDARD.encode(&shot.bytes)
-        ) }
-    ] }])
+/// Always a list: the ChatGPT plan route refuses a bare text.
+pub fn openai_input(user: &str, shot: Option<&Screenshot>) -> serde_json::Value {
+    let mut content = vec![serde_json::json!({ "type": "input_text", "text": user })];
+    if let Some(shot) = shot {
+        content.push(serde_json::json!({
+            "type": "input_image",
+            // Full detail, or small boxes cannot be told apart.
+            "detail": "high",
+            "image_url": format!(
+                "data:image/{};base64,{}",
+                shot.format,
+                base64::engine::general_purpose::STANDARD.encode(&shot.bytes)
+            )
+        }));
+    }
+    serde_json::json!([{ "role": "user", "content": content }])
 }
 
 const LOCATE_SYSTEM: &str = "You locate UI elements in screenshots.";
@@ -740,14 +747,20 @@ impl ChatGptPlanner {
     ) -> Result<String, String> {
         super::chatgpt::plan_text(
             &self.secrets,
-            openai_input(&format!("{system}\n\n{user}"), shot),
+            system,
+            openai_input(user, shot),
         )
     }
 }
 
 impl ClaudeCodePlanner {
-    pub fn complete(&self, system: &str, user: &str) -> Result<String, String> {
-        super::claude_code_plan(&format!("{system}\n\n{user}"))
+    pub fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        shot: Option<&Screenshot>,
+    ) -> Result<String, String> {
+        super::claude_code::ask(system, user, shot)
     }
 }
 
@@ -768,7 +781,7 @@ impl ClaudeApiPlanner {
         }
         let body = serde_json::json!({
             "model": super::CLAUDE_API_MODEL,
-            "max_tokens": 1024,
+            "max_tokens": 4096,
             "system": system,
             "messages": [{ "role": "user", "content": content }]
         });
@@ -781,7 +794,8 @@ impl ClaudeApiPlanner {
                 .send_json(body.clone())
         })?;
         let v: serde_json::Value = resp.into_json().unwrap_or_default();
-        Ok(v["content"][0]["text"].as_str().unwrap_or("").to_string())
+        // The answer may stand behind a block of thinking.
+        Ok(v["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect())
     }
 }
 
@@ -889,7 +903,7 @@ impl CustomPlanner {
                 { "role": "system", "content": system },
                 { "role": "user", "content": user_content }
             ]),
-            1024,
+            4096,
             Duration::from_secs(90),
         )
     }
@@ -986,28 +1000,22 @@ mod core_impl {
         StepPlanner as CoreStepPlanner, StepRequest,
     };
 
-    fn step_user_prompt(request: &StepRequest) -> String {
-        let mut out = format!(
-            "Goal: {}\nStep {} of {}.",
-            request.goal, request.step, request.max_steps
-        );
-        if let Some(note) = &request.screen_note {
-            out.push_str(&format!("\nScreen: {note}"));
-        }
-        if !request.history.is_empty() {
-            out.push_str("\n\nHistory so far:");
-            for record in &request.history {
-                out.push_str(&format!(
-                    "\n{}. {} -> {} ({})",
-                    record.step,
-                    record.progress,
-                    record.result,
-                    if record.ok { "ok" } else { "failed" }
-                ));
-            }
-        }
-        out.push_str("\n\nChoose the ONE next action as JSON.");
-        out
+
+    /// An answer in plain words is no answer yet: show it to the AI and
+    /// ask for the JSON at once, before anyone calls it a broken line.
+    fn decide(
+        user: &str,
+        mut ask: impl FnMut(&str) -> Result<String, String>,
+    ) -> Result<agent_core::brain::StepDecision, String> {
+        let text = ask(user)?;
+        parse_step_decision(&text).or_else(|why| {
+            let said: String = text.trim().chars().take(600).collect();
+            let again = format!(
+                "{user}\n\nYou just answered: \"{said}\"\nThat was not usable ({why}). \
+                 Reply with ONE JSON object only. What you want to remember goes in \"note\"."
+            );
+            parse_step_decision(&ask(&again)?)
+        })
     }
 
     macro_rules! impl_core_step_planner {
@@ -1027,7 +1035,7 @@ mod core_impl {
                     'a,
                     Result<agent_core::brain::StepDecision, ProviderError>,
                 > {
-                    let user = step_user_prompt(request);
+                    let user = request.user_prompt(CoreStepPlanner::sees_screen(self));
                     let shot = request.screen.as_ref().map(|c| Screenshot {
                         bytes: c.bytes.clone(),
                         format: c.format.clone(),
@@ -1038,18 +1046,9 @@ mod core_impl {
                         &str,
                         Option<&Screenshot>,
                     ) -> Result<String, String> = $complete;
-                    let system = format!(
-                        "{}{}",
-                        request.system_prompt,
-                        NEVER_GIVE_UP_PRINCIPLE
-                    );
-                    let result = complete(
-                        self,
-                        &system,
-                        &user,
-                        shot.as_ref(),
-                    )
-                    .and_then(|text| parse_step_decision(&text))
+                    let result = decide(&user, |user| {
+                        complete(self, &request.system_prompt, user, shot.as_ref())
+                    })
                     .map_err(|e| {
                         ProviderError::transport(StepPlanner::name(self), e)
                     });
@@ -1074,8 +1073,8 @@ mod core_impl {
     impl_core_step_planner!(
         ClaudeCodePlanner,
         BrainIdentity::custom("Claude Code", BrainStrength::Strong, None),
-        |_| false,
-        |p: &ClaudeCodePlanner, system, user, _shot| p.complete(system, user)
+        |_| true,
+        |p: &ClaudeCodePlanner, system, user, shot| p.complete(system, user, shot)
     );
     impl_core_step_planner!(
         ClaudeApiPlanner,
@@ -1105,7 +1104,8 @@ mod core_impl {
             "Local model",
             BrainStrength::Standard,
             Some("runs on this PC; Bangla may be shaky".into())
-        ),
+        )
+        .with_local(true),
         |p: &OllamaPlanner| super::super::ollama::is_vision_model(&p.model),
         |p: &OllamaPlanner, system, user, shot| p.complete(system, user, shot)
     );
@@ -1118,6 +1118,10 @@ mod core_impl {
                 BrainStrength::Standard,
                 Some(self.settings.model.clone()),
             )
+            .with_local(self.settings.is_local())
+        }
+        fn sees_screen(&self) -> bool {
+            !super::super::openai_compat::is_text_only(&self.settings.base_url, &self.settings.model)
         }
         fn plan_step<'a>(
             &'a self,
@@ -1126,15 +1130,26 @@ mod core_impl {
             'a,
             Result<agent_core::brain::StepDecision, ProviderError>,
         > {
-            let user = step_user_prompt(request);
-            let shot = request.screen.as_ref().map(|c| Screenshot {
-                bytes: c.bytes.clone(),
-                format: c.format.clone(),
-            });
-            let system = format!("{}{}", request.system_prompt, NEVER_GIVE_UP_PRINCIPLE);
-            let result = self
-                .complete(&system, &user, shot.as_ref())
-                .and_then(|text| parse_step_decision(&text))
+            let ask = |sees: bool, user: &str| {
+                let shot = request.screen.as_ref().filter(|_| sees).map(|c| Screenshot {
+                    bytes: c.bytes.clone(),
+                    format: c.format.clone(),
+                });
+                self.complete(&request.system_prompt, user, shot.as_ref())
+            };
+            let (base, model) = (&self.settings.base_url, &self.settings.model);
+            let sees = self.sees_screen();
+            let answer = match decide(&request.user_prompt(sees), |user| ask(sees, user)) {
+                Err(e)
+                    if sees
+                        && request.screen.is_some()
+                        && super::super::openai_compat::refused_picture(base, model, &e) =>
+                {
+                    decide(&request.user_prompt(false), |user| ask(false, user))
+                }
+                other => other,
+            };
+            let result = answer
                 .map_err(|e| ProviderError::transport(StepPlanner::name(self), e));
             Box::pin(async move { result })
         }
@@ -1172,8 +1187,11 @@ mod core_impl {
                 }));
             }
         }
-        if installed("claude") {
+        if super::super::CLAUDE_READY.load(std::sync::atomic::Ordering::Acquire) {
             planners.push(Arc::new(ClaudeCodePlanner));
+            if super::super::model_choice("first").as_deref() == Some("claude_code") {
+                planners.rotate_right(1);
+            }
         }
         if let Some(key) = secrets.get(KEY_CLAUDE) {
             planners.push(Arc::new(ClaudeApiPlanner { api_key: key }));
@@ -1205,6 +1223,105 @@ mod core_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider as picky as the real ones: it refuses the old name
+    /// of the length limit, then the temperature, then the picture,
+    /// then answers in prose, and only then with a step.
+    #[test]
+    #[cfg(feature = "core")]
+    fn a_picky_text_only_provider_still_does_the_step() {
+        use agent_core::brain::{system_prompt, BrainAction, StepPlanner as CoreStepPlanner};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (mut raw, mut buf) = (Vec::new(), [0u8; 8192]);
+                let body: serde_json::Value = loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        if let Ok(body) = serde_json::from_slice(&raw[at + 4..]) {
+                            break body;
+                        }
+                    }
+                    assert!(n > 0, "the request was cut off");
+                };
+                let refuse = |why: &str| serde_json::json!({ "error": { "message": why } });
+                let say = |text: &str| serde_json::json!({ "choices": [{ "message": { "content": text } }] });
+                let (status, answer) = if body.get("max_tokens").is_some() {
+                    ("400 Bad Request", refuse("Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."))
+                } else if body.get("temperature").is_some() {
+                    ("400 Bad Request", refuse("Unsupported value: 'temperature' does not support 0.2 with this model."))
+                } else if body.to_string().contains("image_url") {
+                    ("404 Not Found", refuse("No endpoints found that support image input"))
+                } else if !body.to_string().contains("not usable") {
+                    ("200 OK", say("Sure, I will press Submit now."))
+                } else {
+                    ("200 OK", say("<think>id 1?</think>{\"action\":\"click\",\"id\":1}"))
+                };
+                let last = body.to_string().contains("not usable") && status == "200 OK";
+                asked.push(body);
+                let answer = answer.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                if last {
+                    break;
+                }
+            }
+            asked
+        });
+        let planner = CustomPlanner::new(
+            crate::providers::openai_compat::CustomSettings {
+                base_url: url,
+                model: "picky-model".into(),
+                enabled: true,
+            },
+            String::new(),
+        );
+        let request = agent_core::brain::StepRequest {
+            goal: "press submit".into(),
+            source: agent_core::brain::GoalSource::Phone,
+            screen: Some(agent_core::platform::Capture {
+                bytes: vec![1, 2, 3],
+                format: "jpeg".into(),
+                width: 10,
+                height: 10,
+                masked: false,
+                mask_reason: None,
+            }),
+            screen_note: None,
+            history: Vec::new(),
+            step: 1,
+            max_steps: 9,
+            system_prompt: system_prompt(9),
+            items: vec![agent_core::elements::ScreenItem {
+                name: "Submit".into(),
+                kind: agent_core::elements::ElementKind::Button,
+                rect: (10, 10, 90, 30),
+                ..Default::default()
+            }],
+            words: vec!["Thank you page".into()],
+            screen_rect: (0, 0, 1000, 1000),
+            window: None,
+            notes: Vec::new(),
+        };
+        let step = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(CoreStepPlanner::plan_step(&planner, &request))
+            .unwrap();
+        assert!(matches!(step.action, BrainAction::ClickItem { id: 1, .. }), "{:?}", step.action);
+        assert!(!CoreStepPlanner::sees_screen(&planner), "it is remembered as text only");
+        let asked = server.join().unwrap();
+        let last = asked.last().unwrap().to_string();
+        assert!(last.contains("Submit") && last.contains("Thank you page"), "it gets the screen in words: {last}");
+    }
 
     /// How long each model takes for one step with a picture.
     #[test]

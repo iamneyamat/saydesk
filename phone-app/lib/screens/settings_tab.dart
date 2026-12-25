@@ -51,7 +51,7 @@ class SettingsTab extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
-            const SectionTitle('How SayDesk answers'),
+            const SectionTitle('Live voice replies'),
             const SizedBox(height: 12),
             IntrinsicHeight(
               child: Row(
@@ -61,14 +61,14 @@ class SettingsTab extends StatelessWidget {
                     (
                       false,
                       Icons.record_voice_over_outlined,
-                      'Talk to me',
-                      'Speaks its answers',
+                      'Voice',
+                      'Hear replies aloud',
                     ),
                     (
                       true,
                       Icons.notes_rounded,
-                      'Write on screen',
-                      'Silent, only does the work',
+                      'Text only',
+                      'Read replies silently',
                     ),
                   ]) ...[
                     if (quiet) const SizedBox(width: 12),
@@ -87,8 +87,7 @@ class SettingsTab extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             const Text(
-              'For talking from this phone. Choose the voice itself in the '
-              'PC window, under Settings.',
+              'Applies to your next phone session. Choose a voice in Settings on your PC.',
               style: TextStyle(
                 color: SayDeskColors.textSecondary,
                 fontSize: 13,
@@ -96,7 +95,7 @@ class SettingsTab extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            const SectionTitle('Floating button & voice'),
+            const SectionTitle('Voice controls'),
             const SizedBox(height: 12),
             GlassCard(
               padding: EdgeInsets.zero,
@@ -116,14 +115,13 @@ class SettingsTab extends StatelessWidget {
                 ),
                 title: Text(switch (controller.overlayState.mode) {
                   OverlayMode.off => 'Floating button is off',
-                  OverlayMode.bubble => 'Floating button is showing',
+                  OverlayMode.bubble => 'Floating button is on',
                   OverlayMode.armed => 'Always listening is on',
                   OverlayMode.connecting => 'Starting voice…',
                   OverlayMode.talking => 'Talking to the PC',
                 }, style: const TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: const Text(
-                  'Talk to your PC from any app. Permissions, '
-                  'always listening, battery and privacy notes.',
+                  'Manage microphone access, hands-free listening and notifications.',
                 ),
                 trailing: const Icon(
                   Icons.chevron_right,
@@ -404,11 +402,22 @@ class _AnswerChoice extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  icon,
-                  color: chosen
-                      ? SayDeskColors.lilac
-                      : SayDeskColors.textSecondary,
+                Row(
+                  children: [
+                    Icon(
+                      icon,
+                      color: chosen
+                          ? SayDeskColors.lilac
+                          : SayDeskColors.textSecondary,
+                    ),
+                    const Spacer(),
+                    if (chosen)
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        size: 18,
+                        color: SayDeskColors.lilac,
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 Text(

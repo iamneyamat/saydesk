@@ -11,12 +11,12 @@ Manager. Never paste a key into a chat, an issue, or a screenshot.
 
 ## Option 1: Gemini, free (start here)
 
-One free key gives you both voice and bigger jobs. You need a Google
+One free key gives you both voice that talks back and bigger jobs. You need a Google
 account. You do not need a bank card.
 
-1. In SayDesk, open **Connect AI**. The first card is **Gemini: free
-   key, live voice**.
-2. Press **Get free key**. Your browser opens
+1. In SayDesk, open **Connect AI**. The first card is **Gemini ·
+   Text and live voice**.
+2. Press **Get API key**. Your browser opens
    [Google AI Studio](https://aistudio.google.com/apikey). Sign in with
    your Google account and accept Google's terms if it asks.
 3. Press **Create API key**. If Google asks for a project, choose the
@@ -34,7 +34,8 @@ account. You do not need a bank card.
 If Google does not offer you a key, AI Studio may not be available in
 your country or for your account (work, school, and under-18
 accounts can be blocked). Try a normal personal Google account, or
-use another option below. Live voice works only with Gemini.
+use another option below. To speak without Gemini, see
+[Voice without Gemini](#voice-without-gemini).
 
 **Limits.** Google sets the free limits and changes them. When yours
 runs out, SayDesk says so. Typed built-in commands keep working, and
@@ -57,9 +58,13 @@ leaks, delete it in AI Studio and make a new one.
 3. Go back to SayDesk. The card shows that you are connected. Press
    **Test connection** to be sure.
 
-Use counts against your own ChatGPT plan. SayDesk never sees your
-password. This sign-in has had little testing with real plans; if it
-fails, please open an issue with the message you got.
+4. If you like, choose the model, or leave it on automatic. Press **Use
+   first** to give ChatGPT the work before Claude Code.
+
+ChatGPT sees pictures of your screen and does whole jobs, not only
+single commands. Use counts against your own ChatGPT plan. SayDesk never
+sees your password. If the sign-in or a job fails, please open an issue
+with the message you got.
 
 You can also use an **OpenAI API key** instead, on its own card. That
 is billed by OpenAI per use.
@@ -72,8 +77,11 @@ is billed by OpenAI per use.
 
 **Claude Code, if you already use it.** SayDesk can hand a job to the
 [Claude Code](https://claude.com/claude-code) program installed on your
-PC. Install it and sign in there first, then press **Check Claude
-Code** in SayDesk. SayDesk never sees your Claude sign-in. Read
+PC. Install it and sign in there first (`claude auth login` in a
+terminal), then press **Connect Claude Code** in SayDesk. Choose a
+model: Haiku is fast, Opus is strong. Press **Use first** to give it the
+work before ChatGPT. It sees pictures of your screen and does whole
+jobs. SayDesk never sees your Claude sign-in. Read
 [Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance)
 on using a Claude plan with other software before you choose this. The
 API key is the option meant for apps like this one.
@@ -92,9 +100,11 @@ OpenAI-compatible address.
    `https://openrouter.ai/api/v1`, and paste your **API key**.
 4. Press **List models** and choose one, or type the model name.
 5. Press **Test and save**.
+   Services accept different settings. If one refuses a setting,
+   SayDesk leaves it out and asks again by itself.
 6. Press **Check vision**. It sends one tiny test picture to see if the
-   model can read screenshots. A model that cannot still plans
-   commands, but it cannot look at your screen.
+   model can read screenshots. A model that cannot gets the names of
+   the buttons and the text on the screen instead of a picture.
 
 ## Option 5: A local model with Ollama
 
@@ -107,7 +117,7 @@ Nothing leaves your PC.
    3.2 GB.
 
 Local models are slower and weaker than cloud ones, Bangla may be
-shaky, and an old PC will struggle. Live voice still needs Gemini.
+shaky, and an old PC will struggle.
 
 To block every cloud service, turn on **Private mode** in **Settings**.
 Then only a local model and the built-in commands work.
@@ -115,13 +125,36 @@ Then only a local model and the built-in commands work.
 There is also a card for Google's **Antigravity CLI** (`agy`), for
 people who already use that program.
 
+## Voice without Gemini
+
+A Whisper model listens on your PC. It needs no key and costs nothing.
+
+1. Connect any AI above. The model only writes down what you say; the
+   connected AI does the work. Built-in commands work without one.
+2. Open **Live voice** and choose a model:
+
+   | Model | Use it for | Download |
+   | --- | --- | --- |
+   | Whisper Bengali | Bangla, also mixed with English | 424 MiB |
+   | Whisper Base | English, fastest | 141 MiB |
+   | Whisper Small | English and other languages, more exact | 465 MiB |
+
+3. Press **Get** and wait for the download.
+4. Press **Talk** or `Ctrl+Shift+Space`, say the job, and stop talking.
+   It starts by itself. To read the words first, turn on **Show me the
+   words before running**.
+
+Base and Small write Bangla in the wrong letters. Whisper does not talk
+back; for a spoken conversation use Gemini Live. This is for speaking at
+the PC. The phone uses Gemini, or its own speech recognition.
+
 ## More than one connected?
 
 SayDesk picks by itself, in this order: ChatGPT, Claude Code, Claude
 API key, OpenAI API key, other service, Gemini, Antigravity CLI,
-Ollama. If one fails during a job, it tries the next. There is no
-switch for this yet; to stop using one, remove its key or sign out.
-Live voice always uses Gemini.
+Ollama. **Use first** on the ChatGPT and Claude Code cards decides which
+of those two goes first. If one fails during a job, SayDesk tries the
+next. To stop using one, remove its key or sign out.
 
 ## If something does not work
 
@@ -130,8 +163,10 @@ Live voice always uses Gemini.
   right card. A new Gemini key may need a minute.
 - **"The free limit or rate limit is used up for now"**: wait for the
   reset, or connect another service.
-- **"Live voice needs a free Gemini key"**: live voice works only with
-  Gemini. Do Option 1 even if you use another service for jobs.
+- **Live voice asks for a Gemini key**: Gemini Live is chosen on the
+  Live voice page. Do Option 1, or choose a Whisper model there.
+- **The job stops for a while**: ChatGPT or Claude Code may be slow to
+  answer. SayDesk asks again by itself after about half a minute.
 - **Nothing happens after signing in**: finish in the browser tab that
   opened, with SayDesk still running, then go back to SayDesk.
 

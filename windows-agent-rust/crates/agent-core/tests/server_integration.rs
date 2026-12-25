@@ -263,6 +263,16 @@ async fn ws_session_end_to_end() {
         }
         other => panic!("expected binary reply, got {other:?}"),
     }
+    // A delayed Stop or interrupt for an old call cannot affect this call.
+    for kind in ["voice_interrupt", "voice_stop"] {
+        ws.send(Message::Text(
+            json!({"type":kind,"sessionId":123455}).to_string().into(),
+        )).await.unwrap();
+    }
+    ws.send(Message::Text(json!({"type":"ping","id":"fresh"}).to_string().into()))
+        .await.unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "pong");
+    assert!(voice.stopped.lock().unwrap().is_empty());
     let mic = VoiceFrame {
         kind: KIND_MIC, end_of_turn: false, sequence: 0,
         session_id: 123456, pcm: vec![0u8; 1280],

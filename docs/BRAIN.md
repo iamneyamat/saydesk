@@ -99,7 +99,8 @@ If the strong brain errors mid-task (quota, network), the same step
 falls through to the next connected brain so the task keeps moving.
 In the app the full order is ChatGPT, Claude Code, Claude API key,
 OpenAI API key, other service, Gemini, Antigravity CLI, Ollama.
-Private mode uses only a model on this PC.
+**Use first** on the ChatGPT and Claude Code cards decides which of those
+two goes first. Private mode uses only a model on this PC.
 
 The user always sees which brain is working, in progress and status:
 
@@ -230,8 +231,11 @@ the action log and History show how long each action took.
   pushbacks. A strong brain needs the user to connect ChatGPT
   (sign-in) or Claude in the PC app. The status line always says
   which brain is running so this is never hidden.
-- **Vision clicks can miss.** The brain picks coordinates from a
-  screenshot; small or crowded buttons can be misread. The loop
+- **Vision clicks can miss.** The brain first picks a numbered control
+  from the list Windows gives, and the app checks that this control is
+  under the pointer before it clicks. Where Windows gives no list (games,
+  canvases), it picks a place on the screenshot, and small or crowded
+  buttons can be misread. The loop
   verifies with a fresh screenshot after every step and tries another
   route when nothing changes, and risky clicks ask first, but a wrong
   harmless click can still happen. Stop is always available.

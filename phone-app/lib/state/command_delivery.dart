@@ -57,6 +57,7 @@ class CommandDelivery {
   final Duration waitLimit;
 
   final Map<String, _Item> _items = {};
+  static const maxPending = 100;
   bool _online = false;
   bool _pcConfirms = false;
 
@@ -73,6 +74,7 @@ class CommandDelivery {
     if (_online && !_pcConfirms) return send(message);
     if (!_online && !canWait) return false;
     final id = message['id']! as String;
+    if (_items.containsKey(id) || _items.length >= maxPending) return false;
     final item = _Item({...message, 'needAck': true}, label);
     _items[id] = item;
     item.giveUpTimer = Timer(waitLimit, () {
@@ -128,8 +130,15 @@ class CommandDelivery {
   void onAck(String id) {
     final item = _items[id];
     if (item == null) return;
+    item.ackTimer?.cancel();
+    if (item.confirmed) return;
     item.confirmed = true;
-    item.cancel();
+    item.giveUpTimer?.cancel();
+    // Keep the result lookup for the PC ledger's retention window.
+    // Expiry after acknowledgement cannot imply the action failed.
+    item.giveUpTimer = Timer(const Duration(minutes: 20), () {
+      _items.remove(id)?.cancel();
+    });
   }
 
   void onResult(String? id) {

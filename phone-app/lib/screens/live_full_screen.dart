@@ -110,7 +110,14 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   }
 
   void _sent(bool sent) {
-    if (!sent) _say(widget.controller.strings.notConnectedAction);
+    if (!sent) {
+      final c = widget.controller;
+      _say(
+        c.isConnected && !c.canPoint
+            ? c.strings.refreshScreen
+            : c.strings.notConnectedAction,
+      );
+    }
   }
 
   void _turn() {
@@ -157,6 +164,7 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
     final controller = widget.controller;
     final voice = controller.phoneSpeech;
     if (_listening) {
+      _spoken = false;
       await voice.stop();
       if (mounted) setState(() => _listening = false);
       return;

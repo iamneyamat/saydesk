@@ -45,12 +45,21 @@ component NotchButton inherits Rectangle {
     background: touch.pressed ? (root.kind == "main" ? #5b3ed6 : root.kind == "stop" ? #dc262666 : Ink.line)
         : touch.has-hover ? (root.kind == "main" ? #7d60f5 : root.kind == "stop" ? #dc262640 : Ink.field-hover)
         : root.base;
-    border-width: root.kind == "main" ? 0px : 1px;
-    border-color: root.kind == "stop" ? #dc2626b0 : Ink.line;
+    border-width: keys.has-focus ? 2px : root.kind == "main" ? 0px : 1px;
+    border-color: keys.has-focus ? #c6beff : root.kind == "stop" ? #dc2626b0 : Ink.line;
     animate background { duration: 120ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (!event.repeat) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -91,6 +100,17 @@ component IconButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: #c6beff;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (!event.repeat) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -137,8 +157,8 @@ component Mark inherits Rectangle {
         Rectangle { x: 7px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
         Rectangle { x: 12px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
     }
-    if root.mood == "confirm": Text {
-        text: "?";
+    if root.mood == "confirm" || root.mood == "error": Text {
+        text: root.mood == "error" ? "!" : "?";
         color: root.tint;
         font-size: 14px;
         font-weight: 700;
@@ -203,11 +223,12 @@ export component FloatingBar inherits Window {
     out property <image> mascot-art: @image-url("../../../assets/logo.png");
 
     // ---- read by notch.rs ----
+    out property <bool> mini: root.style-name == "Minimal";
     out property <bool> notch: root.style-name == "Notch pill";
     out property <length> shape-width: shape.width;
     out property <length> shape-height: shape.height;
-    out property <length> target-width: root.open ? root.panel-width : 124px;
-    out property <length> target-height: root.open ? min(content.preferred-height, 344px) : 66px;
+    out property <length> target-width: root.open ? root.panel-width : root.mini ? 156px : 124px;
+    out property <length> target-height: root.open ? min(content.preferred-height, 344px) : root.mini ? 44px : 66px;
     // While live voice listens the user looks at their own work: only
     // the state and the last words are shown, on as little room as
     // possible. The mouse on it brings the rest.
@@ -215,7 +236,7 @@ export component FloatingBar inherits Window {
         && !root.pointer-inside && field.text == "" && root.prompt == "" && root.question == "";
     property <length> panel-width: root.brief ? 420px : 520px;
     property <length> words-width: root.panel-width - 36px - 92px
-        - (root.live ? 72px : 0px) - (root.brief ? 0px : 78px);
+        - (root.live ? 72px : 0px) - (root.brief ? 0px : 112px);
     out property <length> ear: root.notch ? 12px : 0px;
     out property <length> mascot-width: 78px;
     out property <length> mascot-height: 52px;
@@ -228,6 +249,7 @@ export component FloatingBar inherits Window {
     callback open-app();
     callback confirm-yes();
     callback confirm-no();
+    callback draw();
     callback drag-by(length, length);
     callback esc-pressed();
     // The shape is about to grow: make room for it first.
@@ -240,13 +262,13 @@ export component FloatingBar inherits Window {
     // mouse has left once, or it would open again at once.
     property <bool> wait-for-leave: false;
     property <bool> folded: false;
-    out property <bool> open: !root.notch || root.pinned || root.hover-open
-        || (root.live && !root.folded) || root.prompt != "" || root.question != "";
+    out property <bool> open: (!root.notch && !root.mini) || root.pinned || root.hover-open
+        || (root.live && !root.folded && !root.mini) || root.prompt != "" || root.question != "";
 
     changed pointer-inside => {
         if (root.pointer-inside) {
             close-timer.running = false;
-            open-timer.running = !root.wait-for-leave;
+            open-timer.running = !root.mini && !root.wait-for-leave;
         } else {
             root.wait-for-leave = false;
             open-timer.running = false;
@@ -273,7 +295,7 @@ export component FloatingBar inherits Window {
         triggered => {
             self.running = false;
             // A half-written command is never thrown away.
-            if (field.text == "") {
+            if (!root.mini && field.text == "") {
                 root.hover-open = false;
                 root.pinned = false;
             }
@@ -302,7 +324,8 @@ export component FloatingBar inherits Window {
         root.folded = true;
         root.wait-for-leave = root.pointer-inside;
         open-timer.running = false;
-        field.text = "";
+        close-timer.running = false;
+        peek-timer.running = false;
         field.clear-focus();
     }
 
@@ -311,6 +334,7 @@ export component FloatingBar inherits Window {
     property <color> tint: root.mood == "listening" ? Ink.listening
         : root.mood == "thinking" ? Ink.thinking
         : root.mood == "working" ? Ink.working
+        : root.mood == "error" ? Ink.stop-text
         : root.mood == "paused" || root.mood == "confirm" ? Ink.attention
         : #ffffff;
     // Breathes only while something is going on, so an idle mascot
@@ -319,7 +343,7 @@ export component FloatingBar inherits Window {
         ? 0.7 + 0.3 * sin(animation-tick() / 1600ms * 360deg) : 1.0;
 
     width: root.notch ? 560px : 520px;
-    height: root.notch ? 360px : root.target-height;
+    height: root.notch || root.mini ? 360px : root.target-height;
 
     FocusScope {
         key-pressed(event) => {
@@ -365,21 +389,24 @@ export component FloatingBar inherits Window {
 
             surface := TouchArea {
                 mouse-cursor: root.open ? MouseCursor.default : MouseCursor.pointer;
+                property <bool> dragged;
                 property <length> from-x;
                 property <length> from-y;
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down) {
+                        self.dragged = false;
                         self.from-x = self.mouse-x;
                         self.from-y = self.mouse-y;
                     }
                 }
                 moved => {
-                    if (!root.notch) {
+                    if (!root.notch && self.pressed && (self.dragged || abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 3px)) {
+                        self.dragged = true;
                         root.drag-by(self.mouse-x - self.from-x, self.mouse-y - self.from-y);
                     }
                 }
                 clicked => {
-                    if (!root.open) {
+                    if (!root.open && !self.dragged) {
                         root.wait-for-leave = false;
                         root.hover-open = true;
                     }
@@ -387,7 +414,7 @@ export component FloatingBar inherits Window {
             }
 
             // The state glow, behind the mascot.
-            if root.mood != "idle": Rectangle {
+            if root.mood != "idle" && (!root.mini || root.open): Rectangle {
                 property <length> size: 120px + (root.mood == "listening" ? 30px * min(1.0, root.level) : 0px);
                 x: face.x + face.width / 2 - self.size / 2;
                 y: face.y + face.height / 2 - self.size / 2;
@@ -401,6 +428,7 @@ export component FloatingBar inherits Window {
             // the notch to the corner of the panel. Its size stays the
             // same, so it stays sharp all the way.
             face := Image {
+                visible: !root.mini || root.open;
                 source: root.mascot;
                 width: root.mascot-width;
                 height: root.mascot-height;
@@ -413,7 +441,28 @@ export component FloatingBar inherits Window {
                 accessible-role: image;
                 accessible-label: "SayDesk: " + root.state-title;
             }
-            if !root.open && root.mood != "idle": Mark {
+            if root.mini && !root.open: Rectangle {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                background: #121420; border-width: 1px; border-color: root.live ? root.tint : #414453;
+                border-radius: 21px;
+                for n in 3: Rectangle {
+                    x: 14px + n * 4px; y: 14px; width: 2px; height: 14px;
+                    border-radius: 1px; background: #a9adc0;
+                }
+                Rectangle {
+                    x: 36px; y: 4px; width: 34px; height: 34px; border-radius: 17px;
+                    background: root.live ? #ba3658 : #6848df;
+                    IconButton { x: 1px; y: 1px; icon: @image-url("icons/mic.svg");
+                        label: root.live ? "Stop listening" : "Talk"; clicked => { root.mic(); } }
+                }
+                IconButton { x: 75px; y: 5px; icon: @image-url("icons/pen.svg"); label: "Draw on screen"; clicked => { root.draw(); } }
+                IconButton { x: 112px; y: 5px; icon: @image-url("icons/chevron-up.svg"); label: "Expand SayDesk"; clicked => { root.pinned = true; } }
+                if root.mood != "idle": Rectangle {
+                    width: 7px; height: 7px; x: 28px; y: 6px; border-radius: 4px;
+                    background: root.tint; accessible-role: text; accessible-label: root.state-title;
+                }
+            }
+            if !root.mini && !root.open && root.mood != "idle": Mark {
                 x: 124px - 36px;
                 y: 38px;
                 mood: root.mood;
@@ -427,9 +476,9 @@ export component FloatingBar inherits Window {
                 y: 0px;
                 width: root.panel-width;
                 height: self.preferred-height;
-                visible: root.open || self.opacity > 0.01;
+                visible: root.open;
                 opacity: root.open ? 1 : 0;
-                animate opacity { duration: root.still ? 0ms : root.open ? 200ms : 90ms; easing: ease-out; }
+                animate opacity { duration: root.still || !root.open ? 0ms : 160ms; easing: ease-out; }
                 padding-left: 18px;
                 padding-right: 18px;
                 padding-top: 16px;
@@ -486,15 +535,20 @@ export component FloatingBar inherits Window {
                         HorizontalLayout {
                             spacing: 2px;
                             IconButton {
+                                icon: @image-url("icons/pen.svg");
+                                label: "Draw on screen";
+                                clicked => { root.draw(); }
+                            }
+                            IconButton {
                                 icon: @image-url("icons/window.svg");
                                 label: "Open SayDesk";
                                 clicked => { root.open-app(); }
                             }
                             IconButton {
-                                icon: root.notch ? @image-url("icons/chevron-up.svg") : @image-url("icons/x.svg");
-                                label: root.notch ? "Close the panel" : "Hide";
+                                icon: root.notch || root.mini ? @image-url("icons/chevron-up.svg") : @image-url("icons/x.svg");
+                                label: root.notch || root.mini ? "Close the panel" : "Hide";
                                 clicked => {
-                                    if (root.notch) { root.collapse(); } else { root.hide-bar(); }
+                                    if (root.notch || root.mini) { root.collapse(); } else { root.hide-bar(); }
                                 }
                             }
                         }

@@ -1,10 +1,10 @@
 # SayDesk যেভাবে চালাবেন
 
-PC 2.4.1 আর phone 1.4.0-এর জন্য লেখা। PC আর phone দুটোতেই নতুন version বসান। পুরোনো phone app-এর mic-এর শব্দ PC-তে পৌঁছাত না।
+PC 2.4.4 আর phone 1.4.2-এর জন্য লেখা। PC আর phone দুটোতেই নতুন version বসান। পুরোনো phone app-এর mic-এর শব্দ PC-তে পৌঁছাত না।
 
 ## ১. একবারই করতে হবে
 
-1. PC-তে SayDesk খুলুন। বাঁ দিকে **Connect AI** চাপুন, Gemini-র **Get free key** দিয়ে key নিন, বসিয়ে **Save and check** চাপুন। আগে বসানো থাকলে আর লাগবে না।
+1. PC-তে SayDesk খুলুন। বাঁ দিকে **Connect AI** চাপুন, Gemini-র **Get API key** দিয়ে key নিন, বসিয়ে **Save and check** চাপুন। আগে বসানো থাকলে আর লাগবে না। ChatGPT, Claude Code বা অন্য AI-ও যুক্ত করা যায়: [SETUP-AI.md](SETUP-AI.md)। Gemini key ছাড়া মুখে বলতে চাইলে **Live voice** থেকে একটা Whisper মডেল নিন: [VOICE-GUIDE-BN.md](VOICE-GUIDE-BN.md)।
 2. **Pair phone** খুলুন। Phone app দিয়ে QR scan করুন।
 3. বাইরে থেকে চালাতে চাইলে আগে নিজের relay বসান: [relay/DEPLOY.md](../relay/DEPLOY.md)। তারপর ওই page-এ **Use away from home** চালু করুন, relay-র ঠিকানা বসিয়ে **Save address** চাপুন, আর phone দিয়ে QR আবার scan করুন।
 
@@ -12,7 +12,7 @@ PC 2.4.1 আর phone 1.4.0-এর জন্য লেখা। PC আর phone 
 
 1. Keyboard-এ `Ctrl+Shift+Space` একবার চাপুন, বা পর্দার উপরের মাঝখানের notch-এ **Talk** চাপুন।
 2. স্বাভাবিকভাবে বলুন, বাংলা বা English। বলা শেষে চুপ থাকুন, আর কিছু চাপতে হবে না।
-3. আপনি কী বলেছেন সেটা notch-এ লেখা উঠবে। তারপর কাজ হবে, আর উত্তর শোনা যাবে।
+3. আপনি কী বলেছেন সেটা notch-এ লেখা উঠবে। তারপর কাজ হবে। Gemini Live-এ উত্তর শোনাও যাবে; Whisper মডেল উত্তর শোনায় না।
 4. ভুল কাজ শুরু হলে `Esc` দুইবার চাপুন।
 
 ### কথা বলবে, নাকি শুধু লিখবে
@@ -22,7 +22,7 @@ PC 2.4.1 আর phone 1.4.0-এর জন্য লেখা। PC আর phone 
 - **Talk to me:** কাজ করবে আর মুখে উত্তর দেবে। নিচে ৮টা কণ্ঠ থেকে একটা বাছা যায়।
 - **Write on screen:** চুপচাপ কাজ করবে, কোথায় click করছে দেখাবে, আর ছোট উত্তর notch-এ লিখবে।
 
-বদলটা কাজে লাগে পরের বার **Talk** চাপলে। Phone-এর জন্য আলাদা করে বাছতে হয়: phone app-এর **Settings**-এ একই নামে আছে।
+বদলটা কাজে লাগে পরের বার **Talk** চাপলে। Phone-এর জন্য আলাদা করে বাছতে হয়: phone app-এর **Settings > Live voice replies**-এ **Voice** বা **Text only**।
 
 SayDesk নিজে কথা বলার সময় PC-র mic শোনে না, যাতে নিজের গলা শুনে গুলিয়ে না ফেলে। তাই ওর কথা শেষ হলে বলুন, অথবা `Esc` দুইবার চাপুন।
 
@@ -47,7 +47,7 @@ Delete বা shutdown-এর মতো কাজের আগে SayDesk জি
 
 ## ৪. Screen দেখিয়ে কথা বলা
 
-Talk চালু থাকলে SayDesk আপনার screen দেখে। বদল হলে সেকেন্ডে সর্বোচ্চ একটা ছবি Google-এ যায়। Notch-এ "I can see your screen" লেখা উঠবে।
+এই অংশ Gemini Live-এর জন্য। Talk চালু থাকলে SayDesk আপনার screen দেখে। বদল হলে সেকেন্ডে সর্বোচ্চ একটা ছবি Google-এ যায়। Notch-এ "I can see your screen" লেখা উঠবে।
 
 - "এটা কী লেখা আছে, পড়ে শোনাও"
 - "এই error-টা কেন আসছে?"

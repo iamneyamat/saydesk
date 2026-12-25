@@ -6,7 +6,17 @@
 
 **Download:** see [Releases](../../releases) for `SayDesk-Setup.exe` (Windows 10 or 11, 64-bit) and the phone APK (Android 7 or newer).
 
-> **This is an early release.** It has been tried on very few machines: mainly one Windows PC and one Android phone. Expect rough edges on other hardware. Everyday commands and short tasks work best; long jobs can go wrong, click the wrong thing, or stop halfway. Bug reports with the exact words you said help the most.
+> **This is an early release.** It has been tried on very few machines: mainly one Windows PC and one Android phone. Expect rough edges on other hardware. Everyday commands and short tasks work best; a long job can still click the wrong thing or stop halfway, so watch the first ones. Bug reports with the exact words you said help the most.
+
+## What is new in 2.4.4
+
+- **Voice without Gemini.** A free Whisper model listens on your own PC, with one made for Bangla. Your words then go to whichever AI you connected.
+- **ChatGPT and Claude Code do whole jobs.** Both see the screen, plan the steps, and check the result. The ChatGPT "error 400" is fixed, and **Use first** decides which of them gets the work.
+- **More AI services work.** When a service refuses a setting, SayDesk drops it and asks again.
+- **Fewer wrong clicks.** SayDesk picks a real button from the list Windows gives, checks that it is under the pointer, and reads back what it typed.
+- **A drawing pen** on the notch, to mark things on the screen.
+
+The full list, with what was tested and what was not: [docs/WINDOWS-2.4.4.md](docs/WINDOWS-2.4.4.md).
 
 ## What it looks like
 
@@ -27,7 +37,7 @@ More pictures: [docs/screenshots](docs/screenshots).
 ## How it works
 
 1. **You say it.** At the PC, press Talk or `Ctrl+Shift+Space` and speak, or type. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
-2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (73 of them) and need no AI when you type them. Speaking at the PC needs a free Gemini key, because Gemini does the listening. Bigger jobs go to the AI you connected.
+2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (73 of them) and need no AI when you type them. To speak at the PC, use a free Gemini key, or download a Whisper model that listens on the PC itself. Bigger jobs go to the AI you connected.
 3. **It does it.** It looks at the screen, takes one step, checks the result, and continues until the job is done. Progress shows in plain words.
 4. **It tells you** what happened, out loud or only in writing. You choose in Settings, under "How SayDesk answers".
 
@@ -43,9 +53,9 @@ More pictures: [docs/screenshots](docs/screenshots).
 
 Built-in commands need no AI. For bigger tasks, open **Connect AI** on the left side of the PC app and set up one of these. Keys are stored in Windows Credential Manager on your PC and are sent only to the service they belong to.
 
-- **Gemini** with a free key from Google AI Studio. This also powers live voice. Start here if you are unsure.
-- **ChatGPT** by signing in with your own account in the browser, or an **OpenAI API key**.
-- **Claude** with a Claude API key, or through the Claude Code program if you already use it on this PC.
+- **Gemini** with a free key from Google AI Studio. This also powers live voice, where SayDesk talks back. Start here if you are unsure.
+- **ChatGPT** by signing in with your own account in the browser, or an **OpenAI API key**. Best for long jobs, together with Claude.
+- **Claude** through the Claude Code program if you already use it on this PC, or with a Claude API key.
 - **Other providers** with an OpenAI-compatible address (OpenRouter, DeepSeek, Groq, and similar), or a **local model** through Ollama, where nothing leaves your PC.
 
 Step-by-step instructions for every option, including what to do when a key is rejected or a limit runs out: [docs/SETUP-AI.md](docs/SETUP-AI.md).
@@ -56,7 +66,9 @@ Step-by-step instructions for every option, including what to do when a key is r
 2. The first-run setup has seven short steps: welcome, connect an AI (optional), voice and mic test, theme, floating style, pair your phone, and a few commands to try. You can skip any of them.
 3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from **Pair phone** on the PC. If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
 
-A full guide in Bangla, with example commands: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md).
+**Updating?** Run the new installer over the old one. Settings, sign-ins, and the paired phone stay. The APK from Releases goes over an older one from Releases; over one you built yourself, remove the old app first and scan the QR code again.
+
+Guides in Bangla: [how to use it, with example commands](docs/HOW-TO-USE.md), and [voice and the drawing pen](docs/VOICE-GUIDE-BN.md).
 
 ### Using it away from home
 
@@ -67,7 +79,7 @@ The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloud
 ## What leaves your computer
 
 - Typed built-in commands and Private mode: nothing goes to any AI service.
-- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. Live voice sends your voice to Google while it is on, and pictures of your screen too unless you turn off "Live voice sees my screen". Private screens are left out.
+- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. With a Whisper model your voice stays on the PC; only the written words go to the AI you connected. Gemini Live voice sends your voice to Google while it is on, and pictures of your screen too unless you turn off "Live voice sees my screen". Private screens are left out.
 - On the free Gemini tier, Google says it may use what you send to improve its products. Use a paid key or a local model if that matters to you.
 - Through the relay, messages pass through your own Cloudflare Worker, encrypted between phone and PC.
 - API keys stay in Windows Credential Manager. Pairing codes stay on your devices.
@@ -78,13 +90,15 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **What is SayDesk?** A free, open-source voice assistant for a Windows PC, with an Android phone app for using the same PC from anywhere. Commands work in Bangla, English, and Banglish.
 
-**Does it need an AI subscription?** No. Typed built-in commands need nothing, and a free Gemini key adds voice. For bigger tasks you can use the same Gemini key, your own ChatGPT or Claude access, another provider key, or a local model.
+**Does it need an AI subscription?** No. Typed built-in commands need nothing. A Whisper model or a free Gemini key adds voice. For bigger tasks you can use the same Gemini key, your own ChatGPT or Claude access, another provider key, or a local model.
+
+**Can I speak without a Gemini key?** Yes, at the PC. Open **Live voice**, choose a Whisper model, and press Get: Whisper Bengali (424 MiB) for Bangla, Whisper Base (141 MiB) for English. The model only writes down what you say; the AI you connected does the work.
 
 **Can it work when I am outside?** Yes, through your own relay (see above). It works on mobile data and needs no router settings or port forwarding.
 
 **Is there a Mac or Linux version?** Not yet. The PC app is Windows only and the phone app is Android only. Help with ports is welcome.
 
-**Why does Windows warn about the installer?** It is not code-signed yet. A signing certificate costs money and the project has none. The APK is not from the Play Store either, so Android asks before installing it.
+**Why does Windows warn about the installer?** It is not code-signed yet. The project has no signing certificate so far. The APK is not from the Play Store either, so Android asks before installing it.
 
 ## Build it yourself
 
@@ -104,7 +118,7 @@ flutter test --exclude-tags golden
 flutter build apk --release
 ```
 
-For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflows in `.github/workflows/` build the Windows app and the APK on every push that touches them. An APK you build yourself has a different signing key, so remove the installed one first.
+For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflows in `.github/workflows/` build the Windows app and the APK on every push that touches them. An APK you build yourself is signed with your own test key, so remove the installed one first. To sign with a key of your own, put its details in `phone-app/android/key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and never commit that file.
 
 ## Project layout
 
@@ -117,8 +131,12 @@ For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflow
 
 Try it on your own PC, report a bug with the exact words you said, or send code. [CONTRIBUTING.md](CONTRIBUTING.md) says how. Safety problems go in a private report; see [SECURITY.md](SECURITY.md).
 
-Things that need help most: local Whisper speech-to-text with good Bangla, a wake word, macOS and Linux ports, a signed installer with auto-update, and more command coverage in Bangla and Banglish.
+Things that need help most: trying the Whisper voice with real microphones and accents, a wake word, macOS and Linux ports, a signed installer with auto-update, and more command coverage in Bangla and Banglish.
 
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+The PC app's window is made with [Slint](https://slint.dev). Speech on the PC uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a [Bangla model by SayedShaun](https://huggingface.co/SayedShaun/bengali-whisper-medium-ggml), downloaded only when you ask for them.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)

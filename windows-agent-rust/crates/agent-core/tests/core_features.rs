@@ -499,11 +499,28 @@ async fn undo_reverses_create_rename_zip() {
         )
         .await;
     assert!(result.ok, "{}", result.message);
-    assert!(dir.join("report.zip").exists());
+    let archive = dir.join("report.zip");
+    let bytes = std::fs::read(&archive).unwrap();
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    assert!(bytes.windows(10).any(|s| s == b"report.txt"));
     let result = dispatcher.execute_structured("undo_last", Map::new(), "phone").await;
     assert!(result.ok, "{}", result.message);
     assert!(!dir.join("report.zip").exists());
     assert!(file.exists());
+
+    // A second zip must leave an existing archive, including the input itself, intact.
+    std::fs::write(&archive, b"keep").unwrap();
+    for input in [&file, &archive] {
+        let result = dispatcher
+            .execute_structured(
+                "zip_path",
+                json!({"path": input.to_string_lossy()}).as_object().unwrap().clone(),
+                "desk",
+            )
+            .await;
+        assert_eq!(result.error.as_deref(), Some("already_exists"));
+        assert_eq!(std::fs::read(&archive).unwrap(), b"keep");
+    }
 
     // A folder the user filled afterwards is never deleted by undo.
     let filled = dir.join("Filled");

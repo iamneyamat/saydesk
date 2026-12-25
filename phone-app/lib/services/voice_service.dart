@@ -35,6 +35,13 @@ class SpeechVoiceService implements VoiceService {
   /// শোনা শেষ হলে কাকে জানাতে হবে। Phone নিজে থামিয়ে দিলেও
   /// (কথা না পেলে বা ভুল হলে) app যেন আটকে না থাকে।
   void Function()? _pendingDone;
+  int _generation = 0;
+
+  void _finish() {
+    final done = _pendingDone;
+    _pendingDone = null;
+    done?.call();
+  }
 
   @override
   bool get isListening => _speech.isListening;
@@ -44,11 +51,11 @@ class SpeechVoiceService implements VoiceService {
     if (_ready) return true;
     try {
       _ready = await _speech.initialize(
-        onError: (_) => _pendingDone?.call(),
+        onError: (_) => _finish(),
         onStatus: (status) {
           // 'notListening' comes before the last words; 'done' after.
           if (status == 'done') {
-            _pendingDone?.call();
+            _finish();
           }
         },
       );
@@ -64,7 +71,10 @@ class SpeechVoiceService implements VoiceService {
     required void Function(String words, bool isFinal) onWords,
     required void Function() onDone,
   }) async {
-    if (!_ready && !await init()) {
+    final generation = ++_generation;
+    final ready = _ready || await init();
+    if (generation != _generation) return null;
+    if (!ready) {
       onDone();
       return null;
     }
@@ -86,28 +96,45 @@ class SpeechVoiceService implements VoiceService {
       useLocale = null;
     }
 
-    await _speech.listen(
-      onResult: (result) {
-        onWords(result.recognizedWords, result.finalResult);
-        if (result.finalResult) onDone();
-      },
-      listenOptions: SpeechListenOptions(
-        localeId: useLocale,
-        partialResults: true,
-        cancelOnError: true,
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 4),
-      ),
-    );
+    if (generation != _generation || _pendingDone == null) return null;
+    try {
+      await _speech.listen(
+        onResult: (result) {
+          if (generation != _generation || _pendingDone == null) return;
+          onWords(result.recognizedWords, result.finalResult);
+          if (result.finalResult && generation == _generation) _finish();
+        },
+        listenOptions: SpeechListenOptions(
+          localeId: useLocale,
+          partialResults: true,
+          cancelOnError: true,
+          listenFor: const Duration(seconds: 90),
+          pauseFor: const Duration(seconds: 6),
+        ),
+      );
+    } catch (_) {
+      if (generation == _generation) _finish();
+      return null;
+    }
+    if (generation != _generation && _pendingDone == null) {
+      await stop();
+      return null;
+    }
     return useLocale;
   }
 
   @override
   Future<void> stop() async {
+    _generation++;
+    final done = _pendingDone;
+    _pendingDone = null;
+    if (done == null && !_speech.isListening) return;
     try {
-      await _speech.stop();
+      await _speech.cancel();
     } catch (_) {
       // থামাতে গিয়ে ভুল হলেও app আটকে থাকবে না।
+    } finally {
+      done?.call();
     }
   }
 }

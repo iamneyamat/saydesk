@@ -55,7 +55,7 @@ fn float_style() -> &'static str {
 }
 fn show_floating(bar: &FloatingBar) {
     notch::about_to_show();
-    let _ = bar.show();
+    if bar.show().is_ok() { notch::shown(bar); }
 }
 fn apply_float_style(bar: &FloatingBar, _style: &str, _show: bool) {
     show_floating(bar);
@@ -97,7 +97,7 @@ fn own_picture(path: String, window: isize) {
         let old = SelectObject(dc, map.into());
         let done = PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
         let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
-        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        let mut out = Vec::with_capacity((w * h * 3) as usize);
         let mut clear = 0;
         for p in px.chunks(4) {
             let rest = 255 - p[3] as u16;
@@ -107,7 +107,8 @@ fn own_picture(path: String, window: isize) {
             }
         }
         println!("own picture {done}, see-through pixels {} %", clear * 100 / (w * h) as usize);
-        std::fs::write(path, out).unwrap();
+        image::save_buffer(std::path::Path::new(&path).with_extension("png"),
+            &out, w as u32, h as u32, image::ColorType::Rgb8).unwrap();
         SelectObject(dc, old);
         let _ = DeleteObject(map.into());
         let _ = DeleteDC(dc);
@@ -124,9 +125,13 @@ fn main() {
     });
     let overlay = AnnotationOverlay::new().unwrap();
     pointer::attach(&overlay);
+    let captions = AnnotationOverlay::new().unwrap();
+    pointer::attach_caption(&captions);
     let bar = FloatingBar::new().unwrap();
     show_floating(&bar);
     notch::attach(&bar, state.clone());
+    let weak = bar.as_weak();
+    let caption_weak = captions.as_weak();
     let scale = bar.window().scale_factor();
     let mid = unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2;
     let px = move |v: f32| (v * scale) as i32;
@@ -137,6 +142,87 @@ fn main() {
         let check = |what: &str, ok: bool| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
         wait(1200);
         println!("scale {scale}, middle of the main screen {mid}");
+        // Isolate this check from any existing SayDesk process. PrintWindow
+        // captures only our test windows, never the user's desktop.
+        if std::env::var_os("SAYDESK_CYCLE_TEST").is_some() {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SetWindowLongPtrW, WS_CAPTION, WS_THICKFRAME, WS_POPUP,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let focused = std::env::var("SAYDESK_CYCLE_TEST").as_deref() == Ok("focus");
+            for i in (if focused { 7 } else { 0 })..12 {
+                let (bar, opened) = (weak.clone(), tx.clone());
+                slint::invoke_from_event_loop(move || {
+                    let bar = bar.upgrade().unwrap();
+                    if i % 3 == 1 {
+                        bar.hide().unwrap();
+                        show_floating(&bar);
+                    }
+                    bar.invoke_peek();
+                    opened.send(()).unwrap();
+                }).unwrap();
+                rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                wait(if i % 2 == 0 { 420 } else { 90 });
+                let bar = weak.clone();
+                let collapsed = tx.clone();
+                slint::invoke_from_event_loop(move || {
+                    let bar = bar.upgrade().unwrap();
+                    let hwnd = notch::handle_of(bar.window()).unwrap();
+                    // Simulate the toolkit restoring its original frame.
+                    unsafe {
+                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CAPTION.0 as isize);
+                        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE, WM_NCPAINT};
+                        use windows::Win32::Foundation::{WPARAM, LPARAM};
+                        for active in [0, 1] {
+                            assert_eq!(SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(active)), Some(LPARAM(0))).0, 1);
+                            SendMessageW(hwnd, WM_NCPAINT, Some(WPARAM(1)), None);
+                        }
+                    }
+                    bar.invoke_collapse();
+                    collapsed.send(()).unwrap();
+                }).unwrap();
+                rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                wait(480);
+                let (out, bar, tx) = (out.clone(), weak.clone(), tx.clone());
+                slint::invoke_from_event_loop(move || {
+                    let bar = bar.upgrade().unwrap();
+                    let hwnd = notch::handle_of(bar.window()).unwrap();
+                    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                    assert_eq!(style & (WS_CAPTION | WS_THICKFRAME).0, 0);
+                    assert_ne!(style & WS_POPUP.0, 0);
+                    assert!(!bar.get_open());
+                    assert!((bar.get_shape_width() - 124.0).abs() < 1.0);
+                    assert!((bar.get_shape_height() - 66.0).abs() < 1.0);
+                    println!("cycle {} closed frame {style:x}", i + 1);
+                    if i % 3 == 1 {
+                        own_picture(format!("{out}/reactivated-{i}.ppm"), hwnd.0 as isize);
+                    }
+                    if i == 11 {
+                        own_picture(format!("{out}/reopened.ppm"), hwnd.0 as isize);
+                        pointer::caption("নিচের Save বাটনে ক্লিক করুন। Your changes are ready.");
+                        bar.invoke_peek();
+                    }
+                    tx.send(()).unwrap();
+                }).unwrap();
+                rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            wait(600);
+            slint::invoke_from_event_loop(move || {
+                let view = caption_weak.upgrade().unwrap();
+                let hwnd = notch::handle_of(view.window()).unwrap();
+                assert_eq!(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION.0, 0);
+                assert_eq!(unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & 0x080000a0, 0x080000a0);
+                own_picture(format!("{out}/captions.ppm"), hwnd.0 as isize);
+                let bar = weak.upgrade().unwrap();
+                own_picture(format!("{out}/composer.ppm"), notch::handle_of(bar.window()).unwrap().0 as isize);
+                pointer::clear();
+                if focused { println!("PASS 5 activation and repaint cycles"); }
+                else { println!("PASS 12 cycles"); }
+                slint::quit_event_loop().unwrap();
+            }).unwrap();
+            return;
+        }
         let window = unsafe { FindWindowW(None, windows::core::w!("SayDesk")) }.unwrap_or_default();
         unsafe {
             let front = GetForegroundWindow();

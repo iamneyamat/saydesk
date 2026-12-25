@@ -69,6 +69,7 @@ class _LivePictureState extends State<LivePicture> {
 
   /// Scroll-এর জন্য জমানো আঙুলের নড়াচড়া (pixel)।
   double _scrollAccum = 0;
+  Offset? _scrollOrigin;
 
   Offset? _doubleTapPos;
 
@@ -118,7 +119,7 @@ class _LivePictureState extends State<LivePicture> {
       fraction.dy,
       rightButton: rightButton,
     );
-    _markTap(local);
+    if (sent) _markTap(local);
     widget.onSent(sent);
   }
 
@@ -140,7 +141,7 @@ class _LivePictureState extends State<LivePicture> {
       fraction.dy,
       doubleClick: true,
     );
-    _markTap(local);
+    if (sent) _markTap(local);
     widget.onSent(sent);
   }
 
@@ -151,6 +152,8 @@ class _LivePictureState extends State<LivePicture> {
     _prevGestureScale = 1;
     _prevPointers = details.pointerCount;
     _scrollAccum = 0;
+    _scrollOrigin = details.localFocalPoint;
+    _dragFrom = _dragTo = null;
     if (widget.dragMode && details.pointerCount == 1) {
       _dragFrom = details.localFocalPoint;
     }
@@ -171,10 +174,13 @@ class _LivePictureState extends State<LivePicture> {
     // আঙুলের সংখ্যা বদলালে (একটা থেকে দুইটা বা উল্টো) এই update-টা
     // শুধু হিসাবের ভিত্তি ঠিক করে, ছবি নড়ে না।
     if (details.pointerCount != _prevPointers) {
+      // A pinch can finish before the next scale update.
+      if (_dragFrom != null) setState(() => _dragFrom = _dragTo = null);
       _prevFocal = details.localFocalPoint;
       _prevGestureScale = details.scale;
       _prevPointers = details.pointerCount;
       _scrollAccum = 0;
+      _scrollOrigin = null;
       return;
     }
 
@@ -219,12 +225,18 @@ class _LivePictureState extends State<LivePicture> {
       while (_scrollAccum.abs() >= pixelsPerNotch) {
         final direction = _scrollAccum > 0 ? 1 : -1;
         _scrollAccum -= direction * pixelsPerNotch;
-        final fraction = _toScreenFraction(details.localFocalPoint, box);
-        widget.controller.sendScroll(
+        final origin = _scrollOrigin;
+        if (origin == null) break;
+        final fraction = _toScreenFraction(origin, box);
+        if (fraction == null) continue;
+        if (!widget.controller.sendScroll(
           direction * 2,
-          x: fraction?.dx,
-          y: fraction?.dy,
-        );
+          x: fraction.dx,
+          y: fraction.dy,
+        )) {
+          widget.onSent(false);
+          break;
+        }
       }
     }
 

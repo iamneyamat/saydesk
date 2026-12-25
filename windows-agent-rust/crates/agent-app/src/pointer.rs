@@ -14,6 +14,12 @@ use slint::{ComponentHandle, Weak};
 
 use crate::AnnotationOverlay;
 
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use win::work_area;
+#[cfg(not(windows))]
+pub fn work_area() -> (i32,i32,i32,i32) { (0,0,1920,1080) }
+
 /// Far outside every screen.
 const AWAY: i32 = -30_000;
 const WIDTH: f32 = 480.0;
@@ -22,6 +28,8 @@ const HEIGHT: f32 = 220.0;
 #[derive(Default)]
 struct Pointer {
     overlay: Option<Weak<AnnotationOverlay>>,
+    captions: Option<Weak<AnnotationOverlay>>,
+    caption_timer: slint::Timer,
     timer: slint::Timer,
     showing: bool,
 }
@@ -55,39 +63,94 @@ fn move_to(overlay: &AnnotationOverlay, x: i32, y: i32) {
 /// Call once, on the window thread.
 pub fn attach(overlay: &AnnotationOverlay) {
     POINTER.with(|p| p.borrow_mut().overlay = Some(overlay.as_weak()));
+    prepare_overlay(overlay);
+}
+
+fn prepare_overlay(overlay: &AnnotationOverlay) {
     move_to(overlay, AWAY, AWAY);
     #[cfg(windows)]
     let before = win::front();
     let _ = overlay.show();
     // The window exists once the event loop has seen it.
-    slint::Timer::single_shot(Duration::from_millis(50), move || {
-        with(|overlay| {
-            move_to(overlay, AWAY, AWAY);
-            #[cfg(windows)]
-            win::prepare(overlay.window(), before);
-        });
-    });
-    // Marker and notch appear in the same moment and can hand the
-    // keyboard to each other, and the window toolkit writes its own
-    // style back (a taskbar button, and it takes the keyboard). Look
-    // again when both are there.
     #[cfg(windows)]
-    for later in [400, 1_000] {
+    for later in [50, 400, 1_000] {
+        let weak = overlay.as_weak();
         slint::Timer::single_shot(Duration::from_millis(later), move || {
-            with(|overlay| {
-                if !win::is_prepared(overlay.window()) {
+            if let Some(overlay) = weak.upgrade() {
+                if later == 50 || !win::is_prepared(overlay.window()) {
                     win::prepare(overlay.window(), before);
+                    if overlay.get_paused() {
+                        win::on_top(overlay.window(), true);
+                    }
                 }
-            });
-            win::give_back(before);
+                win::give_back(before);
+            }
         });
     }
+}
+
+/// Keep captions separate so marking a click never loses an answer.
+pub fn attach_caption(view: &AnnotationOverlay) {
+    view.set_caption_window(true);
+    POINTER.with(|p| p.borrow_mut().captions = Some(view.as_weak()));
+    prepare_overlay(view);
+}
+
+fn caption_window() -> Option<AnnotationOverlay> {
+    POINTER.with(|p| p.borrow().captions.as_ref().and_then(|v| v.upgrade()))
+}
+
+pub fn clear_caption() {
+    POINTER.with(|p| p.borrow().caption_timer.stop());
+    if let Some(view) = caption_window() {
+        view.set_caption("".into());
+        move_to(&view, AWAY, AWAY);
+    }
+}
+
+pub fn caption(line: &str) {
+    let Some(view) = caption_window() else { return };
+    if line.trim().is_empty() { return; }
+    #[cfg(windows)]
+    if !win::is_prepared(view.window()) {
+        win::prepare(view.window(), win::front());
+    }
+    #[cfg(windows)]
+    let (left, top, width, height) = win::work_area();
+    #[cfg(not(windows))]
+    let (left, top, width, height) = (0, 0, 1920, 1080);
+    let scale = view.window().scale_factor();
+    let x = left + (width - (WIDTH * scale) as i32) / 2;
+    let y = top + height - ((HEIGHT + 24.0) * scale) as i32;
+    move_to(&view, x, y);
+    #[cfg(windows)]
+    win::on_top(view.window(), false);
+    view.set_caption(line.into());
+    POINTER.with(|p| p.borrow().caption_timer.start(
+        slint::TimerMode::SingleShot, Duration::from_secs(10), clear_caption,
+    ));
+}
+
+pub fn clear() {
+    clear_caption();
+    POINTER.with(|p| {
+        let mut p = p.borrow_mut();
+        p.timer.stop();
+        p.showing = false;
+    });
+    with(|overlay| {
+        overlay.set_show_marker(false);
+        if !overlay.get_paused() {
+            move_to(overlay, AWAY, AWAY);
+        }
+    });
 }
 
 /// Mark a place. `acting`: a click is happening here, so only a short
 /// flash; otherwise it stays long enough to be found.
 pub fn mark(at: (i64, i64), label: &str, acting: bool) {
     with(|overlay| {
+        if overlay.get_paused() { return; }
         let scale = overlay.window().scale_factor().max(0.5);
         let size = ((WIDTH * scale) as i32, (HEIGHT * scale) as i32);
         let at = (at.0 as i32, at.1 as i32);
@@ -125,6 +188,7 @@ pub fn mark(at: (i64, i64), label: &str, acting: bool) {
 
 /// "Paused" with a Resume button, near the top of the screen.
 pub fn paused(reason: &str) {
+    clear();
     with(|overlay| {
         let scale = overlay.window().scale_factor().max(0.5);
         #[cfg(windows)]
@@ -175,8 +239,9 @@ mod win {
         // SAFETY: a live window of this thread; all calls only change
         // how it is shown.
         unsafe {
-            let style = GetWindowLongPtrW(handle, GWL_EXSTYLE);
             let _ = ShowWindow(handle, SW_HIDE);
+            crate::notch::remove_frame(handle);
+            let style = GetWindowLongPtrW(handle, GWL_EXSTYLE);
             SetWindowLongPtrW(
                 handle,
                 GWL_EXSTYLE,
@@ -200,7 +265,9 @@ mod win {
         let wanted = (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
         // SAFETY: a live window of this thread.
         let style = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) };
+        let frame = unsafe { GetWindowLongPtrW(handle, GWL_STYLE) };
         style & wanted == wanted && style & WS_EX_APPWINDOW.0 as isize == 0
+            && frame & WS_CAPTION.0 as isize == 0
     }
 
     /// The keyboard goes back to the app that had it, if a small window
@@ -244,6 +311,18 @@ mod win {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
+    }
+
+    pub fn work_area() -> (i32, i32, i32, i32) {
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST);
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return screen_at((0, 0));
+            }
+        }
+        let r = info.rcWork;
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
     }
 
     /// Left, top, width, height of the screen this place is on.

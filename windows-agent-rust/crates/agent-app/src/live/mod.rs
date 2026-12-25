@@ -23,10 +23,8 @@
 //!   same Yes/No confirmation for housekeeping commands.
 //! - Explicit Start/Stop only. Nothing streams until the user presses
 //!   Start listening, and Stop ends mic, speaker, and the socket.
-//! - Free-limit guard: warn at 12 minutes, stop at 14:30 (audio sessions
-//!   end at 15 minutes), and count sessions per day with a warning near
-//!   the reported free limit of 20 sessions a day (unverified figure;
-//!   the AI Studio dashboard is the truth for each key).
+//! - Session timer: warn at 12 minutes and stop at 14:30.
+//!   The provider enforces the project's quota.
 
 mod state;
 pub mod audio;
@@ -35,7 +33,7 @@ pub mod tools;
 
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,7 +54,6 @@ pub const LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WARN_AFTER: Duration = Duration::from_secs(12 * 60);
 pub const STOP_AFTER: Duration = Duration::from_secs(14 * 60 + 30);
-pub const FREE_SESSIONS_PER_DAY: u32 = 20;
 pub use crate::adapter::DEFAULT_VOICE;
 /// Voices offered in Settings, with how they sound.
 pub const VOICES: &[(&str, &str)] = &[
@@ -387,7 +384,7 @@ pub struct LiveSessionHandle {
     stop: Arc<AtomicBool>,
     hold: Arc<HoldToTalk>,
     interrupt: Arc<AtomicBool>,
-    phone_audio_tx: Sender<PhoneAudioFrame>,
+    phone_audio_tx: SyncSender<PhoneAudioFrame>,
     pub gate: Arc<ConfirmationGate>,
 }
 
@@ -419,7 +416,7 @@ impl LiveSessionHandle {
     /// Accept an audio frame from the phone (relay). Any sample rate;
     /// resampled to 16 kHz inside the session.
     pub fn push_phone_audio(&self, frame: PhoneAudioFrame) {
-        let _ = self.phone_audio_tx.send(frame);
+        let _ = self.phone_audio_tx.try_send(frame);
     }
 }
 
@@ -515,7 +512,7 @@ pub fn start_session(
 ) -> Arc<LiveSessionHandle> {
     let on_event = logged(if use_pc_mic { "pc" } else { "phone" }, on_event);
     let stop = Arc::new(AtomicBool::new(false));
-    let (phone_tx, phone_rx) = channel::<PhoneAudioFrame>();
+    let (phone_tx, phone_rx) = std::sync::mpsc::sync_channel::<PhoneAudioFrame>(128);
     let gate = ConfirmationGate::new();
     let interrupt = Arc::new(AtomicBool::new(false));
     let hold = Arc::new(HoldToTalk::default());
@@ -707,7 +704,7 @@ fn run_session(
 
     // Audio devices first, so a missing mic fails before we count
     // the session against the daily free limit.
-    let (mic_tx, mic_rx) = channel::<audio::MicChunk>();
+    let (mic_tx, mic_rx) = std::sync::mpsc::sync_channel::<audio::MicChunk>(512);
     let audio_io = if use_pc_mic {
         match audio::AudioIo::start(mic_tx) {
             Ok(io) => Some(io),
@@ -720,18 +717,7 @@ fn run_session(
         None
     };
 
-    let sessions_today = bump_daily_session_count();
-    if sessions_today >= FREE_SESSIONS_PER_DAY {
-        on_event(LiveEvent::Status(format!(
-            "You used {sessions_today} live voice sessions today. The free limit may be \
-             {FREE_SESSIONS_PER_DAY} a day, so Google may stop this session."
-        )));
-    } else if sessions_today >= FREE_SESSIONS_PER_DAY - 2 {
-        on_event(LiveEvent::Status(format!(
-            "Live voice session {sessions_today} today. The free limit may be \
-             {FREE_SESSIONS_PER_DAY} a day."
-        )));
-    }
+    bump_daily_session_count();
 
     // Primary model first; one retry on the backup model when the
     // failure points at the model (see the *_suggests_* helpers).
@@ -916,6 +902,7 @@ fn run_attempt(
     let mut tool_busy = false;
     let mut tool_queue: std::collections::VecDeque<(String, String, serde_json::Value)> =
         std::collections::VecDeque::new();
+    let mut recent_calls = std::collections::VecDeque::<String>::new();
     let mut user_turn_text = String::new();
     // Hold-to-talk: closed = the key is up, end_sent = Gemini knows.
     let mut closed = false;
@@ -956,7 +943,7 @@ fn run_attempt(
         if elapsed >= STOP_AFTER {
             let _ = socket.close(None);
             finish(
-                "Live voice stopped to stay inside the free limit. \
+                "This live session reached its time limit. \
                  Press Start listening to begin again.",
             );
             return AttemptOutcome::Finished;
@@ -976,7 +963,7 @@ fn run_attempt(
         if !warned && elapsed >= WARN_AFTER {
             warned = true;
             on_event(LiveEvent::Status(
-                "Live voice will stop in about 2 minutes to stay inside the free limit."
+                "This live session ends in about 2 minutes."
                     .into(),
             ));
         }
@@ -1257,6 +1244,20 @@ fn run_attempt(
                         let id = call["id"].as_str().unwrap_or("").to_string();
                         let name = call["name"].as_str().unwrap_or("").to_string();
                         let args = call["args"].clone();
+                        if !accept_call(&mut recent_calls, &id) { continue; }
+                        if matches!(name.as_str(), "stop" | "redirect_task") {
+                            for (pending, tool, _) in tool_queue.drain(..) {
+                                let _ = socket.send(tungstenite::Message::Text(
+                                    tool_response_message(&pending, &tool, "Cancelled by the user's updated instruction.").into(),
+                                ));
+                            }
+                        }
+                        if tool_queue.len() >= 32 {
+                            let _ = socket.send(tungstenite::Message::Text(
+                                tool_response_message(&id, &name, "Queue full. Ask the user to review one complete task.").into(),
+                            ));
+                            continue;
+                        }
                         if tool_busy && matches!(name.as_str(), "stop" | "redirect_task") {
                             // These are about the job that runs now;
                             // waiting for its end would miss the point.
@@ -1676,6 +1677,24 @@ fn run_dictation_fallback(
             }
         }
     }
+}
+
+fn accept_call(ids: &mut std::collections::VecDeque<String>, id: &str) -> bool {
+    if id.is_empty() { return true; }
+    if ids.iter().any(|previous| previous == id) { return false; }
+    if ids.len() >= 256 { ids.pop_front(); }
+    ids.push_back(id.to_owned());
+    true
+}
+
+#[test]
+fn repeated_live_call_does_not_repeat_side_effects() {
+    let mut ids = std::collections::VecDeque::new();
+    assert!(accept_call(&mut ids, "first"));
+    assert!(accept_call(&mut ids, "second"));
+    assert!(!accept_call(&mut ids, "first"));
+    for i in 0..300 { assert!(accept_call(&mut ids, &format!("step-{i}"))); }
+    assert_eq!(ids.len(), 256);
 }
 
 fn run_tool(

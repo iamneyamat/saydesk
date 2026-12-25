@@ -101,6 +101,7 @@ class AppStrings {
     required this.stopButton,
     required this.stopSent,
     required this.notConnectedAction,
+    required this.refreshScreen,
     required this.commandSent,
     required this.logTitle,
     required this.logEmpty,
@@ -308,6 +309,7 @@ class AppStrings {
   final String stopButton;
   final String stopSent;
   final String notConnectedAction;
+  final String refreshScreen;
   final String commandSent;
   final String logTitle;
   final String logEmpty;
@@ -568,6 +570,7 @@ class AppStrings {
     stopButton: 'সব কাজ এখনই বন্ধ করুন',
     stopSent: 'Stop পাঠানো হয়েছে।',
     notConnectedAction: 'আগে PC-র সঙ্গে connect করুন।',
+    refreshScreen: 'স্ক্রিনটি পুরোনো বা আড়াল করা আছে। লাইভ ভিউতে নতুন ছবি আসা পর্যন্ত অপেক্ষা করুন।',
     commandSent: 'Command পাঠানো হয়েছে।',
     logTitle: 'কী হলো',
     logEmpty: 'এখনো কিছু হয়নি। Command পাঠালে এখানে দেখাবে।',
@@ -621,13 +624,11 @@ class AppStrings {
         'সবসময় চলে। Internet বা key লাগে না। App যে command চেনে, '
         'সেগুলো PC-তেই হয়ে যায়। না চিনলে app সোজা বলবে বুঝতে '
         'পারেনি, আন্দাজে কিছু করবে না।',
-    providerGeminiTitle: 'Gemini (আপনার free API key) — live voice-ও',
+    providerGeminiTitle: 'Gemini · টেক্সট ও লাইভ ভয়েস',
     providerGeminiDesc:
-        'Key PC-র window-তে বসাতে হয়, এই phone-এ না। এই key দিয়েই '
-        'floating button-এর live voice কথা হয়। Free limit model আর '
-        'project অনুযায়ী বদলায়; limit শেষ হলেও built-in command '
-        'চলবে। Gemini-কে জিজ্ঞেস করা হলে command-এর লেখা, দরকার হলে '
-        'screen-এর ছবি Google-এর কাছে যাবে।',
+        'পিসির Connect AI থেকে Gemini API কী যোগ করুন। ব্যবহারসীমা ও খরচ '
+        'আপনার Google প্রজেক্টের ওপর নির্ভর করে। লাইভ ভয়েস চালালে অডিও, '
+        'আর অনুমতি দিলে প্রয়োজনীয় স্ক্রিনশট ও নির্দেশনা Google-এ পাঠানো হয়।',
     providerClaudeCodeTitle: 'Claude Code (আপনার plan)',
     providerClaudeCodeDesc:
         'PC-তে Claude Code বসিয়ে নিজের plan দিয়ে sign in করতে হয়। '
@@ -841,6 +842,7 @@ class AppStrings {
     stopButton: 'Stop everything',
     stopSent: 'Stop sent.',
     notConnectedAction: 'Connect to the PC first.',
+    refreshScreen: 'Screen out of date or hidden. Wait for a new live frame.',
     commandSent: 'Command sent.',
     logTitle: 'Activity',
     logEmpty:
@@ -896,13 +898,11 @@ class AppStrings {
         'Always on. No internet or key needed. Commands the app '
         'knows are handled on the PC itself. If it does not know '
         'one, it says so instead of guessing.',
-    providerGeminiTitle: 'Gemini (your free API key), also for live voice',
+    providerGeminiTitle: 'Gemini · Text and live voice',
     providerGeminiDesc:
-        'The key goes in the PC window, not on this phone. The same '
-        'key powers the floating button live voice talk. The free '
-        'limit depends on the model and project; if it runs out, '
-        'built-in commands still work. When Gemini is asked, the '
-        'command text and, if needed, a screenshot go to Google.',
+        'Add a Gemini API key in Connect AI on your PC. Your Google project '
+        'determines usage limits and charges. Google receives your prompts, '
+        'audio during live voice and any screenshots you allow.',
     providerClaudeCodeTitle: 'Claude Code (your plan)',
     providerClaudeCodeDesc:
         'Install Claude Code on the PC and sign in with your own '

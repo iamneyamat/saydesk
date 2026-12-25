@@ -243,7 +243,7 @@ impl PhoneVoiceBridge {
             self.send_error(
                 session_id,
                 "No Gemini key on the PC yet. On the PC, open Connect AI, \
-                 press Get free key, and paste the free key there.",
+                 then add your Gemini API key.",
             );
             return;
         };

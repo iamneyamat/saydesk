@@ -5,9 +5,12 @@
 //! [`secret_store`], and never logged or shown back.
 
 pub mod chatgpt;
+pub mod claude_code;
 pub mod ollama;
 pub mod openai_compat;
 pub mod planner;
+#[cfg(all(test, windows, feature = "core"))]
+mod real_tasks;
 pub mod secret_store;
 
 use std::io::Read;
@@ -174,9 +177,14 @@ pub fn sanitize_provider_text(text: &str, secret: &str) -> String {
 
 fn explain_http(_provider: &str, code: u16) -> (&'static str, &'static str) {
     match code {
-        400 => (
-            "The key or the request was not accepted. The key may be wrong or copied with extra spaces.",
-            "Copy the key again from the provider page and paste it with no spaces.",
+        // Almost never the key: something in the request itself.
+        400 | 422 => (
+            "This model did not accept the request.",
+            "Try again, or pick another model in Connect AI.",
+        ),
+        402 => (
+            "This account has no credit left.",
+            "Add credit on the provider page, or connect another AI.",
         ),
         401 => (
             "The key was not accepted. It may be wrong, deleted, or for a different account.",
@@ -191,7 +199,7 @@ fn explain_http(_provider: &str, code: u16) -> (&'static str, &'static str) {
             "The app will try the backup model. If it still fails, make a fresh key and try again.",
         ),
         429 => (
-            "The free limit or rate limit is used up for now.",
+            "The provider's quota or rate limit has been reached.",
             "Wait a few minutes and try again. Built-in commands still work without AI.",
         ),
         500 | 502 | 503 => (
@@ -204,6 +212,41 @@ fn explain_http(_provider: &str, code: u16) -> (&'static str, &'static str) {
         ),
     }
 }
+/// Plain words for the errors of the ChatGPT plan route.
+pub fn plan_problem(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "subscription_sharing_usage_limit_exceeded" => {
+            "Your ChatGPT plan limit is reached. See ChatGPT Settings, Usage. Another connected AI can take over."
+        }
+        "subscription_sharing_user_not_eligible" => {
+            "Your ChatGPT plan or workspace does not allow this app. Connect another AI."
+        }
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
+            "ChatGPT is busy right now. Try again in a minute."
+        }
+        "subscription_sharing_unsupported_capability" => {
+            "This ChatGPT model does not accept this request. Pick another model in Connect AI."
+        }
+        _ => return None,
+    })
+}
+
+/// The model the user picked for a brain, kept by the app's settings.
+static MODEL_CHOICES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn model_choice(brain: &str) -> Option<String> {
+    let choices = MODEL_CHOICES.lock().unwrap();
+    choices.iter().find(|(b, _)| b == brain).map(|(_, m)| m.clone())
+}
+
+pub fn set_model_choice(brain: &str, model: &str) {
+    let mut choices = MODEL_CHOICES.lock().unwrap();
+    choices.retain(|(b, _)| b != brain);
+    if !model.trim().is_empty() {
+        choices.push((brain.to_string(), model.trim().to_string()));
+    }
+}
+
 /// Extract the provider's own error message from a JSON error body.
 pub fn provider_message_from_body(body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
@@ -238,6 +281,14 @@ pub fn provider_message_from_body(body: &str) -> String {
 
 /// Format + log a provider HTTP error. Returns the UI string.
 pub fn format_provider_error(provider: &str, code: u16, body: &str, secret: &str) -> String {
+    let plan_code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["code"].as_str().and_then(plan_problem));
+    if let Some(said) = plan_code {
+        let text = format!("{provider} error {code}: {said}");
+        log_provider_error(&text);
+        return text;
+    }
     let raw = provider_message_from_body(body);
     let message = sanitize_provider_text(&raw, secret);
     let message = message.trim_end_matches('.');
@@ -340,7 +391,7 @@ where
 pub fn test_gemini_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, String> {
     let key = key.trim();
     if key.is_empty() {
-        return Err("Paste your Gemini key first, or press Get free key.".into());
+        return Err("Enter a Gemini API key or select Get API key.".into());
     }
     let mut last_err = String::new();
     for (i, model) in [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL].iter().enumerate() {
@@ -459,6 +510,21 @@ pub fn check_ollama() -> Result<String, String> {
 
 /// Find a program on PATH (and common Windows install folders).
 pub fn find_binary(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if name == "claude" {
+        // Explorer can have an older PATH than the terminal. Prefer the
+        // actual executable over the npm .cmd shim, including spaced paths.
+        for (env, sub) in [
+            ("USERPROFILE", ".local/bin/claude.exe"),
+            ("APPDATA", "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+            ("LOCALAPPDATA", "Programs/ClaudeCode/claude.exe"),
+        ] {
+            if let Some(dir) = std::env::var_os(env) {
+                let candidate = PathBuf::from(dir).join(sub);
+                if candidate.is_file() { return Some(candidate); }
+            }
+        }
+    }
     let exts: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat", ""]
     } else {
@@ -541,6 +607,7 @@ pub fn run_capture(
     };
     let out = out_thread.join().unwrap_or_default();
     let err = err_thread.join().unwrap_or_default();
+
     if !status.success() && out.trim().is_empty() {
         let detail = err.trim().lines().last().unwrap_or("").trim();
         return Err(if detail.is_empty() {
@@ -557,6 +624,19 @@ pub struct CliStatus {
     pub detail: String,
 }
 
+pub static CLAUDE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn claude_signed_in(s: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(s).ok()
+        .and_then(|v| v["loggedIn"].as_bool()) == Some(true)
+}
+#[test]
+fn claude_status_requires_a_valid_login() {
+    assert!(claude_signed_in(r#"{"loggedIn":true}"#));
+    assert!(!claude_signed_in(r#"{"loggedIn":false}"#));
+    assert!(!claude_signed_in("version 2"));
+}
+
 /// Detect Claude Code. We never ask for a Claude login in this app:
 /// the user installs Claude Code and signs in through Anthropic's own
 /// flow; we only drive the unmodified binary as a subprocess.
@@ -567,32 +647,31 @@ pub fn check_claude_code() -> CliStatus {
             detail: "Claude Code was not found on this PC. Install it, sign in there with your Claude account, then check again.".into(),
         },
         Some(path) => {
-            let version = run_capture(&path, &["--version"], Duration::from_secs(5))
-                .unwrap_or_else(|_| "version unknown".into());
+            let status = run_capture(&path, &["auth", "status"], Duration::from_secs(15));
+            let found = status.as_deref().is_ok_and(claude_signed_in);
             CliStatus {
-                found: true,
-                detail: format!(
-                    "Claude Code found ({version}). Make sure you are signed in inside Claude Code."
-                ),
+                found,
+                detail: if found {
+                    "Connected. Claude Code sees the screen and does the work on your Claude plan.".into()
+                } else {
+                    "Claude Code is installed but signed out. Run claude auth login in a terminal, then press Connect again.".into()
+                },
             }
         }
     }
 }
 
-/// Ask Claude Code to plan one command. Text only; the plan still goes
-/// through the same permission and confirmation rules as everything else.
-pub fn claude_code_plan(prompt: &str) -> Result<String, String> {
-    let path = find_binary("claude").ok_or_else(|| check_claude_code().detail)?;
-    let out = run_capture(
-        &path,
-        &["-p", prompt, "--output-format", "text"],
-        Duration::from_secs(120),
-    )?;
-    if out.is_empty() {
-        Err("Claude Code gave no answer. Check that you are signed in there.".into())
-    } else {
-        Ok(out)
+/// Signed in is not yet working: ask one tiny question as well.
+pub fn test_claude_code() -> CliStatus {
+    let mut status = check_claude_code();
+    if status.found {
+        match claude_code::ask("Reply with one word.", "Reply with only: OK", None) {
+            Ok(_) => {}
+            // Out of plan for now is still connected.
+            Err(e) => status = CliStatus { found: e.to_lowercase().contains("limit"), detail: e },
+        }
     }
+    status
 }
 
 /// Optional Antigravity CLI (`agy`), text only.

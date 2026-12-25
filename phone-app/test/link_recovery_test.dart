@@ -3,6 +3,7 @@
 /// honest status.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -342,6 +343,62 @@ void main() {
     },
   );
 
+  for (final cancelDuringSetup in [true, false]) {
+    test(
+      cancelDuringSetup
+          ? 'Stop during overlay setup prevents a late microphone start'
+          : 'Incomplete phone speech never runs as a command',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('remote_pc_agent/overlay');
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'phoneSpeech') {
+            entered.complete();
+            await release.future;
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final pc = await FakePc.start();
+        addTearDown(pc.stop);
+        final speech = FakeSpeech();
+        final app = AppController()..phoneSpeech = speech;
+        addTearDown(app.dispose);
+        await app.init();
+        expect(await app.tryPair(wifi(pc)), PairResult.ok);
+        await messenger.handlePlatformMessage(
+          'remote_pc_agent/overlay_events',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'event': 'talkRequested',
+            'mode': 'connecting',
+          }),
+          (_) {},
+        );
+        await until('talk began', () => app.voiceActive);
+        pc.sayNow!({'type': 'voice_error', 'message': 'No Gemini key'});
+        await entered.future.timeout(const Duration(seconds: 4));
+        if (cancelDuringSetup) app.stopAll();
+        release.complete();
+        if (!cancelDuringSetup) {
+          await until('phone started', () => speech.isListening);
+          speech._words!('open the', false);
+          speech._done!();
+          speech.say('late result');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(speech.isListening, isFalse);
+        expect(app.voiceActive, isFalse);
+        expect(pc.count('open the'), 0);
+        expect(pc.count('late result'), 0);
+      },
+    );
+  }
+
   test('a PC paired by typing the code is upgraded on the spot', () async {
     final pc = await FakePc.start();
     final app = AppController();
@@ -465,6 +522,33 @@ void main() {
       await pause(400);
       expect(lost, ['x']);
     });
+
+    test(
+      'pending commands are bounded and duplicate ids do not replace work',
+      () {
+        final d = make();
+        addTearDown(d.clear);
+        for (var i = 0; i < CommandDelivery.maxPending; i++) {
+          expect(
+            d.add(PhoneMessages.command('$i', 'open'), label: 'open'),
+            isTrue,
+          );
+        }
+        expect(
+          d.add(PhoneMessages.command('new', 'open'), label: 'open'),
+          isFalse,
+        );
+        d.onResult('1');
+        expect(
+          d.add(PhoneMessages.command('0', 'other'), label: 'other'),
+          isFalse,
+        );
+        expect(
+          d.add(PhoneMessages.command('new', 'open'), label: 'open'),
+          isTrue,
+        );
+      },
+    );
 
     test('a started command is asked about, not started again', () async {
       final d = make()..connected(pcConfirms: true);

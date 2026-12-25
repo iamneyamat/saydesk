@@ -242,7 +242,7 @@ pub fn doctor() -> i32 {
             r.line(Level::Warn, label, hint);
         }
     };
-    key_line(&mut r, "Gemini", KEY_GEMINI, "no key saved. Free key from Google AI Studio; needed for Live voice.");
+    key_line(&mut r, "Gemini", KEY_GEMINI, "Add your Google AI Studio key to enable live voice.");
     key_line(&mut r, "Claude API", KEY_CLAUDE, "no key saved (optional, pay-per-use).");
     key_line(&mut r, "OpenAI API", KEY_OPENAI, "no key saved (optional, pay-per-use).");
 

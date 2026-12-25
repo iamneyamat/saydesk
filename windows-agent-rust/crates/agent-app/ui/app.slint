@@ -2,7 +2,7 @@
 // Layout uses logical pixels only, every page scrolls, and text wraps,
 // so nothing clips or overlaps at 100% / 125% / 150% display scaling.
 
-import { Button, TextEdit, ScrollView, AboutSlint, Palette } from "std-widgets.slint";
+import { Button, TextEdit, ScrollView, Palette } from "std-widgets.slint";
 import { FloatingBar } from "notch.slint";
 export { FloatingBar }
 
@@ -1010,6 +1010,10 @@ export component AppWindow inherits Window {
     callback copy-code();
     callback new-code();
     callback save-relay(string);
+    in property <string> build-version: "2.4.4";
+    callback developer();
+    private property <bool> show-guide: false;
+    in property <bool> signing-in: false;
     callback chatgpt-sign-in();
     callback chatgpt-sign-out();
     callback claude-code-check();
@@ -1030,6 +1034,26 @@ export component AppWindow inherits Window {
     callback agy-check();
     callback ollama-check();
     callback ollama-open();
+    in property <[string]> chatgpt-models;
+    in property <string> chatgpt-model;
+    in property <string> claude-code-model;
+    // "chatgpt" or "claude_code": who works first when both are there.
+    in property <string> first-brain;
+    callback pick-model(string, string);
+    callback pick-first(string);
+    in-out property <bool> check-words: false;
+    callback set-check-words(bool);
+    callback select-language(string);
+    in property <string> voice-engine: "Gemini Live";
+    in property <string> local-status: "Download one multilingual model. No Gemini key is required for transcription.";
+    in-out property <string> voice-draft;
+    in-out property <string> speech-language: "auto";
+    in property <bool> installing-speech: false;
+    in property <bool> reviewing-voice: false;
+    callback select-engine(string);
+    callback install-speech(string);
+    callback run-draft();
+    callback clear-draft();
     callback live-start();
     callback live-stop();
     callback confirm-yes();
@@ -1215,7 +1239,7 @@ export component AppWindow inherits Window {
             // Gemini-key prompt: only where it can be acted on
             // (Connect AI / Live voice), only with no key saved.
             if !root.gemini-saved && !root.gemini-banner-dismissed
-                && (root.page == 2 || root.page == 3): Rectangle {
+                && root.page == 3 && root.voice-engine == "Gemini Live": Rectangle {
                 background: Theme.ghost;
                 Rectangle {
                     height: 1px;
@@ -1229,7 +1253,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 8px;
                     spacing: 8px;
                     Text {
-                        text: "Live voice needs a free Gemini key.";
+                        text: "Gemini Live needs a Gemini key. Without one, choose a Whisper model below.";
                         color: Theme.text;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -1521,12 +1545,12 @@ export component AppWindow inherits Window {
                     }
 
                     ProviderCard {
-                        title: "Gemini: free key, live voice";
-                        desc: "Best first choice. Paste a free key from Google AI Studio. Live voice then works; your voice goes to Google while it is on.";
+                        title: "Gemini · Text and live voice";
+                        desc: "Connect a Google AI Studio key. Usage limits and billing follow your Google project. Live voice sends audio to Google.";
                         status: root.gemini-status;
                         connected: root.gemini-connected;
                         KeyRow {
-                            placeholder: "Paste your Gemini key";
+                            placeholder: "Gemini API key";
                             saved: root.gemini-saved;
                             primary: true;
                             save(k) => { root.gemini-save(k); }
@@ -1535,7 +1559,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             GhostButton {
-                                text: "Get free key";
+                                text: "Get API key";
                                 link: true;
                                 clicked => { root.gemini-get-key(); }
                             }
@@ -1549,22 +1573,34 @@ export component AppWindow inherits Window {
 
                     ProviderCard {
                         title: "ChatGPT: use your plan";
-                        desc: "Sign in in your browser. New commands use your ChatGPT plan.";
+                        desc: "Sign in in your browser, that is all. It sees the screen and does the work on your plan. No API key.";
                         status: root.chatgpt-status;
                         connected: root.chatgpt-connected;
                         HorizontalLayout {
                             spacing: 8px;
                             GhostButton {
-                                text: root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
-                                clicked => { root.chatgpt-sign-in(); }
+                                text: root.signing-in ? "Waiting for browser…" : root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
+                                clicked => { if (!root.signing-in) { root.chatgpt-sign-in(); } }
                             }
-                            if root.chatgpt-connected: GhostButton {
+                            if root.chatgpt-connected && !root.signing-in: GhostButton {
                                 text: "Test connection";
                                 clicked => { root.chatgpt-test(); }
                             }
-                            if root.chatgpt-connected: GhostButton {
+                            if root.chatgpt-connected && !root.signing-in: GhostButton {
                                 text: "Sign out";
                                 clicked => { root.chatgpt-sign-out(); }
+                            }
+                            if root.chatgpt-connected && root.claude-code-found: ChoiceChip {
+                                text: "Use first"; selected: root.first-brain != "claude_code";
+                                clicked => { root.pick-first("chatgpt"); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.chatgpt-connected && root.chatgpt-models.length > 1: HorizontalLayout {
+                            spacing: 8px;
+                            for model in root.chatgpt-models: ChoiceChip {
+                                text: model; selected: root.chatgpt-model == model;
+                                clicked => { root.pick-model("chatgpt", model); }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -1572,18 +1608,31 @@ export component AppWindow inherits Window {
 
                     ProviderCard {
                         title: "Claude Code: use your Claude plan";
-                        desc: "Install Claude Code on this PC and sign in there. This app asks it for help.";
+                        desc: "Install Claude Code, sign in there once, then press Connect. It sees the screen and does the work on your plan. No API key.";
                         status: root.claude-code-status;
                         connected: root.claude-code-found;
                         HorizontalLayout {
                             spacing: 8px;
                             GhostButton {
-                                text: "Check Claude Code";
+                                text: root.claude-code-found ? "Test connection" : "Connect Claude Code";
                                 clicked => { root.claude-code-check(); }
                             }
                             GhostButton {
                                 text: "How to install";
                                 clicked => { root.claude-code-open(); }
+                            }
+                            if root.chatgpt-connected && root.claude-code-found: ChoiceChip {
+                                text: "Use first"; selected: root.first-brain == "claude_code";
+                                clicked => { root.pick-first("claude_code"); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.claude-code-found: HorizontalLayout {
+                            spacing: 8px;
+                            for model in ["haiku", "sonnet", "opus"]: ChoiceChip {
+                                text: model == "haiku" ? "Haiku · fast" : model == "sonnet" ? "Sonnet" : "Opus · strong";
+                                selected: root.claude-code-model == model;
+                                clicked => { root.pick-model("claude_code", model); }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -1801,7 +1850,56 @@ export component AppWindow inherits Window {
                     alignment: start;
                     PageTitle {
                         title: "Live voice";
-                        desc: "Talk to your PC. Needs a free Gemini key.";
+                        desc: "Press Talk and say what you want done.";
+                    }
+                    Card {
+                        title: "Speech recognition";
+                        desc: root.live-on ? "End the current session before switching engines." : "Gemini Live talks back and needs a Gemini key. The Whisper models hear you on this PC, free and without a key, and pass your words to ChatGPT, Claude or whatever is connected.";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for engine in ["Gemini Live", "Whisper Base", "Whisper Small", "Whisper Bengali"]: ChoiceChip {
+                                text: engine; selected: root.voice-engine == engine;
+                                clicked => { if (!root.live-on && !root.installing-speech) { root.select-engine(engine); } }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.voice-engine != "Gemini Live": VerticalLayout {
+                            spacing: 10px;
+                            Text { text: root.local-status; color: Theme.dim; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if !root.installing-speech && !root.live-on: GhostButton {
+                                    text: root.voice-engine == "Whisper Bengali" ? "Get Bengali · 424 MiB" : root.voice-engine == "Whisper Small" ? "Get Small · 465 MiB" : "Get Base · 141 MiB";
+                                    clicked => { root.install-speech(root.voice-engine); }
+                                }
+                                for lang in ["auto", "en", "bn"]: ChoiceChip {
+                                    visible: root.voice-engine != "Whisper Bengali";
+                                    text: lang == "auto" ? "Auto" : lang == "en" ? "English" : "Bengali";
+                                    selected: root.speech-language == lang;
+                                    clicked => { if (!root.live-on) { root.select-language(lang); } }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text { text: (root.voice-engine == "Whisper Bengali" ? "Bangla and mixed Bangla. Model by SayedShaun. " : "For English and most languages, not for Bangla. ") + "Limit 3 minutes. Press Esc twice to discard."; color: Theme.dim; wrap: word-wrap; }
+                            HorizontalLayout {
+                                ChoiceChip {
+                                    text: "Show me the words before running"; selected: root.check-words;
+                                    clicked => { root.check-words = !root.check-words; root.set-check-words(root.check-words); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    if root.reviewing-voice: Card {
+                        title: "Review command";
+                        desc: "Check names, numbers and the order of steps. Sending runs the same command as typing it.";
+                        TextEdit { text <=> root.voice-draft; height: 120px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            PrimaryButton { text: "Run command"; clicked => { root.run-draft(); } }
+                            GhostButton { text: "Discard"; clicked => { root.clear-draft(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                     }
                     Card {
                         title: "";
@@ -1862,14 +1960,14 @@ export component AppWindow inherits Window {
                                 clicked => { root.live-start(); }
                             }
                             if root.live-on: DangerButton {
-                                text: "Stop listening";
+                                text: root.voice-engine == "Gemini Live" ? "Stop listening" : "Finish dictation";
                                 btn-width: 188px;
                                 clicked => { root.live-stop(); }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
                         Text {
-                            text: "While on, your voice" + (root.set-live-sees-screen ? " and pictures of your screen go" : " goes") + " to Google. Private screens are left out. Risky actions ask you first.";
+                            text: root.voice-engine != "Gemini Live" ? "Local dictation does not send microphone audio to a provider. Your configured assistant may use the screen when running a command." : "While on, your voice" + (root.set-live-sees-screen ? " and pictures of your screen go" : " goes") + " to Google. Private screens are left out. Risky actions ask you first.";
                             color: Theme.faint;
                             font-size: 13px;
                             wrap: word-wrap;
@@ -2060,10 +2158,10 @@ export component AppWindow inherits Window {
                     }
                     Card {
                         title: "How SayDesk answers";
-                        desc: "Both ways click, scroll, drag and write for you the moment you say it.";
+                        desc: "Choose how you receive replies in your next live session.";
                         OptionRow {
                             title: "Talk to me";
-                            desc: "You speak, SayDesk does it and answers out loud. The words are on the screen too.";
+                            desc: "Hear replies and follow the transcript on screen.";
                             selected: root.set-speak-replies;
                             clicked => {
                                 root.set-speak-replies = true;
@@ -2072,7 +2170,7 @@ export component AppWindow inherits Window {
                         }
                         OptionRow {
                             title: "Write on screen";
-                            desc: "You speak, SayDesk stays quiet: it does it, shows where it clicks, and writes a short answer at the top of the screen.";
+                            desc: "Read live captions near the bottom of your screen, with sound off. Your microphone stays on while listening.";
                             selected: !root.set-speak-replies;
                             clicked => {
                                 root.set-speak-replies = false;
@@ -2112,7 +2210,7 @@ export component AppWindow inherits Window {
                         title: "At this PC";
                         desc: "Talk or type here at the PC.";
                         Text {
-                            text: "Talk hotkey";
+                            text: "Voice shortcut";
                             color: Theme.text-2;
                             font-size: 16px;
                             font-weight: 600;
@@ -2126,7 +2224,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                             }
                             PrimaryButton {
-                                text: "Save hotkey";
+                                text: "Save shortcut";
                                 clicked => { root.hotkey-save(root.hotkey-text); }
                             }
                         }
@@ -2370,7 +2468,7 @@ export component AppWindow inherits Window {
                     }
                     Card {
                         title: "Look and floating window";
-                        desc: "Theme and how the small SayDesk window behaves. The notch sits at the top centre of your screen and opens when you hover, click or talk. Floating bar can be dragged anywhere. Follow cursor stays near your mouse.";
+                        desc: "Theme and how the small SayDesk window behaves. The notch sits at the top centre of your screen and opens when you hover, click or talk. Minimal has a grip, mic and pen. Drag the grip to move it. Floating bar can be dragged anywhere. Follow cursor stays near your mouse.";
                         HorizontalLayout {
                             spacing: 8px;
                             ChoiceChip { text: "Dark"; swatch: #0a0d16; selected: root.theme-name == "Dark"; clicked => { root.wizard-theme("Dark"); } }
@@ -2388,6 +2486,7 @@ export component AppWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
+                            ChoiceChip { text: "Minimal"; selected: root.float-style == "Minimal"; clicked => { root.wizard-float-style("Minimal"); } }
                             ChoiceChip { text: "Top bar"; selected: root.float-style == "Top bar"; clicked => { root.wizard-float-style("Top bar"); } }
                             ChoiceChip { text: "Off"; selected: root.float-style == "Off"; clicked => { root.wizard-float-style("Off"); } }
                             Rectangle { horizontal-stretch: 1; }
@@ -2403,8 +2502,19 @@ export component AppWindow inherits Window {
                     }
                     Card {
                         title: "About";
-                        desc: "SayDesk 2.0.";
-                        AboutSlint { }
+                        desc: "SayDesk for Windows  ·  " + root.build-version;
+                        Text { text: "Talk, type and guide your desktop from your PC or phone."; color: Theme.text; wrap: word-wrap; }
+                        Text { text: "Developed by Neyamat Ullah"; color: Theme.dim; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton { text: "GitHub · @iamneyamat"; clicked => { root.developer(); } }
+                            GhostButton { text: root.show-guide ? "Hide guide" : "Bengali guide"; clicked => { root.show-guide = !root.show-guide; } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.show-guide: Text {
+                            color: Theme.text; font-size: 16px; wrap: word-wrap;
+                            text: "বাংলায় বলতে Live voice থেকে Whisper Bengali ডাউনলোড করুন। Gemini key লাগে না। Talk চেপে কাজটা বলুন। থামলে নিজে থেকেই কাজ শুরু হবে। চালানোর আগে লেখা দেখতে চাইলে Show me the words before running চালু করুন। কথা বলে উত্তর শুনতে Gemini Live বেছে নিন।\n\nস্ক্রিনে আঁকতে নচ খুলে পেন চাপুন। চাইলে Settings থেকে Minimal বেছে নিন। আঁকা শেষ করতে Esc চাপুন।";
+                        }
                     }
                 }
             }
@@ -2507,7 +2617,7 @@ export component AppWindow inherits Window {
                         spacing: 4px;
                         horizontal-stretch: 1;
                         Text {
-                            text: "Please confirm (or say \"allow\" / \"হ্যাঁ\" while live voice is on)";
+                            text: "Please confirm or say \"allow\" during a live voice session.";
                             color: Theme.warning;
                             font-size: 13px;
                             font-weight: 600;
@@ -2620,7 +2730,7 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                         }
                         Text {
-                            text: "Say a command in Bangla or English, here or from your phone. Built-in commands work at once, free. Risky actions ask you first, and Stop ends any task.";
+                            text: "Talk or type on your PC or phone. Review sensitive actions before they run. Use Stop to end a task.";
                             color: Theme.dim;
                             font-size: 14px;
                             horizontal-alignment: center;
@@ -2633,14 +2743,14 @@ export component AppWindow inherits Window {
                     // setup whether or not anything was connected.
                     if root.wizard-step == 1: Card {
                         title: "Connect AI (optional)";
-                        desc: "Built-in commands always work free. For new commands, connect one of these now, or press Skip and do it later.";
+                        desc: "Built-in commands work without an account. Connect a provider now or choose Skip to set one up later.";
                         HorizontalLayout {
                             spacing: 20px;
                             VerticalLayout {
                                 spacing: 8px;
                                 horizontal-stretch: 1;
                                 Text {
-                                    text: "Gemini: free key, live voice";
+                                    text: "Gemini · Text and live voice";
                                     color: Theme.text;
                                     font-size: 14px;
                                     font-weight: 600;
@@ -2651,7 +2761,7 @@ export component AppWindow inherits Window {
                                     text: root.gemini-status;
                                 }
                                 KeyRow {
-                                    placeholder: "Paste your Gemini key";
+                                    placeholder: "Gemini API key";
                                     saved: root.gemini-saved;
                                     primary: true;
                                     save(k) => { root.gemini-save(k); }
@@ -2660,7 +2770,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     GhostButton {
-                                        text: "Get free key";
+                                        text: "Get API key";
                                         link: true;
                                         clicked => { root.gemini-get-key(); }
                                     }
@@ -2689,12 +2799,12 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     GhostButton {
-                                        text: root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
-                                        clicked => { root.chatgpt-sign-in(); }
+                                        text: root.signing-in ? "Waiting for browser…" : root.chatgpt-connected ? "Sign in again" : "Continue with ChatGPT";
+                                        clicked => { if (!root.signing-in) { root.chatgpt-sign-in(); } }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
-                                if root.chatgpt-connected: HorizontalLayout {
+                                if root.chatgpt-connected && !root.signing-in: HorizontalLayout {
                                     spacing: 8px;
                                     GhostButton {
                                         text: "Test connection";
@@ -2726,7 +2836,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     GhostButton {
-                                        text: "Check Claude Code";
+                                        text: "Connect Claude Code";
                                         btn-min-width: 108px;
                                         clicked => { root.claude-code-check(); }
                                     }
@@ -2750,7 +2860,7 @@ export component AppWindow inherits Window {
                     // and real mic level as the Live voice page.
                     if root.wizard-step == 2: Card {
                         title: "Voice and mic test";
-                        desc: "Live voice uses your free Gemini key and this PC microphone. Nothing is heard until you press Start listening.";
+                        desc: "Live voice uses your Gemini API key. Your microphone turns on when you start listening.";
                         HorizontalLayout {
                             spacing: 4px;
                             alignment: center;
@@ -2804,7 +2914,7 @@ export component AppWindow inherits Window {
                                 clicked => { root.live-start(); }
                             }
                             if root.live-on: DangerButton {
-                                text: "Stop listening";
+                                text: root.voice-engine == "Gemini Live" ? "Stop listening" : "Finish dictation";
                                 btn-width: 188px;
                                 clicked => { root.live-stop(); }
                             }
@@ -2876,7 +2986,7 @@ export component AppWindow inherits Window {
                             font-weight: 600;
                         }
                         Text {
-                            text: "A small window over other apps. The notch sits at the top centre of your screen and opens when you hover, click or talk. Floating bar can be dragged anywhere, and Follow cursor stays near your mouse.";
+                            text: "A small window over other apps. The notch sits at the top centre of your screen and opens when you hover, click or talk. Minimal has a grip, mic and pen. Drag the grip to move it. Floating bar can be dragged anywhere, and Follow cursor stays near your mouse.";
                             color: Theme.dim;
                             font-size: 14px;
                             wrap: word-wrap;
@@ -2896,6 +3006,13 @@ export component AppWindow inherits Window {
                                 style: "Follow cursor";
                                 selected: root.float-style == "Follow cursor";
                                 clicked => { root.wizard-float-style("Follow cursor"); }
+                            }
+                            FloatTile {
+                                horizontal-stretch: 1;
+                                label: "Minimal";
+                                style: "Minimal";
+                                selected: root.float-style == "Minimal";
+                                clicked => { root.wizard-float-style("Minimal"); }
                             }
                             FloatTile {
                                 horizontal-stretch: 1;
@@ -3112,7 +3229,9 @@ export component AppTray inherits SystemTrayIcon {
 // with Resume. On Windows Rust makes it click-through (except while
 // paused, so Resume can be clicked); it never takes focus.
 export component AnnotationOverlay inherits Window {
-    title: "SayDesk marker";
+    in property <bool> caption-window: false;
+    in property <string> caption: "";
+    title: root.caption-window ? "SayDesk captions" : "SayDesk marker";
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -3129,6 +3248,44 @@ export component AnnotationOverlay inherits Window {
     in property <string> paused-reason: "";
     callback resume();
     property <length> radius: root.acting ? 20px : 40px;
+
+    if root.caption-window && root.caption != "": Rectangle {
+        x: 6px;
+        width: parent.width - 12px;
+        height: min(128px, message.preferred-height) + 32px;
+        y: parent.height - self.height;
+        border-radius: 20px;
+        background: #10131cf7;
+        border-color: #ffffff38;
+        border-width: 1px;
+        Rectangle {
+            x: 16px;
+            y: 17px;
+            width: 4px;
+            height: parent.height - 34px;
+            border-radius: 2px;
+            background: #9c8cff;
+        }
+        Rectangle {
+            x: 34px;
+            y: 16px;
+            width: parent.width - 54px;
+            height: parent.height - 32px;
+            clip: true;
+            message := Text {
+                width: parent.width;
+                height: self.preferred-height;
+                y: min(0px, parent.height - self.height);
+                text: root.caption;
+                accessible-label: root.caption;
+                font-family: "Segoe UI";
+                font-size: 18px;
+                font-weight: 500;
+                color: #fcfcff;
+                wrap: word-wrap;
+            }
+        }
+    }
 
     // The outer ring closes in on the place.
     if root.show-marker: Rectangle {

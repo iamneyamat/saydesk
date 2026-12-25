@@ -104,7 +104,7 @@ export 'command_catalog.dart' show CatalogEntry, fallbackCatalog, parseCatalog;
 /// PC agent-এর default port। PC side বদলালে এখানেও বদলাতে হবে।
 const int defaultPcPort = 8765;
 
-const String appVersion = '1.4.0';
+const String appVersion = '1.4.2';
 
 /// Phone কীভাবে PC পর্যন্ত পৌঁছাবে।
 enum ConnectionMode {

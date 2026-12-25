@@ -26,7 +26,7 @@ pub struct AudioIo {
 
 impl AudioIo {
     /// Start mic capture (chunks go to `mic_tx`) and speaker playback.
-    pub fn start(mic_tx: Sender<MicChunk>) -> Result<Self, String> {
+    pub fn start(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<Self, String> {
         #[cfg(windows)]
         {
             windows_impl::start(mic_tx)
@@ -103,7 +103,7 @@ mod windows_impl {
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Mutex};
 
-    pub fn start(mic_tx: Sender<MicChunk>) -> Result<AudioIo, String> {
+    pub fn start(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
         let host = cpal::default_host();
 
         // --- Microphone -> 16 kHz mono ---
@@ -112,7 +112,7 @@ mod windows_impl {
             .ok_or("No microphone was found on this PC.")?;
         let in_config = in_device
             .default_input_config()
-            .map_err(|_| "The microphone could not be opened.")?;
+            .map_err(|_| "Check the default input device and allow microphone access for desktop apps in Windows Settings.")?;
         let in_rate = in_config.sample_rate().0;
         let in_channels = in_config.channels() as usize;
         let err_fn = |_| {};
@@ -127,7 +127,7 @@ mod windows_impl {
                             (avg.clamp(-1.0, 1.0) * 32767.0) as i16
                         })
                         .collect();
-                    let _ = mic_tx.send(resample(&mono, in_rate, 16_000));
+                    let _ = mic_tx.try_send(resample(&mono, in_rate, 16_000));
                 },
                 err_fn,
                 None,
@@ -142,17 +142,17 @@ mod windows_impl {
                                 / frame.len() as i32) as i16
                         })
                         .collect();
-                    let _ = mic_tx.send(resample(&mono, in_rate, 16_000));
+                    let _ = mic_tx.try_send(resample(&mono, in_rate, 16_000));
                 },
                 err_fn,
                 None,
             ),
             _ => return Err("This microphone format is not supported yet.".into()),
         }
-        .map_err(|_| "The microphone could not be opened.")?;
+        .map_err(|_| "Check the default input device and allow microphone access for desktop apps in Windows Settings.")?;
         input_stream
             .play()
-            .map_err(|_| "The microphone could not start.")?;
+            .map_err(|_| "The microphone could not start. Check Windows microphone access and close other apps using the device.")?;
 
         // A PC without a speaker can still listen; the answer is
         // on screen.
@@ -197,6 +197,9 @@ mod windows_impl {
                     for s in resample(&chunk, 24_000, out_rate) {
                         q.push_back(s as f32 / 32768.0);
                     }
+                    // A stalled output device must not retain an entire session.
+                    let excess = q.len().saturating_sub(out_rate as usize * 12);
+                    q.drain(..excess);
                 }
             });
         }
