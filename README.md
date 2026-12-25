@@ -2,6 +2,16 @@
 
 <p align="center"><img src="assets/logo.png" alt="SayDesk mascot" width="180"></p>
 
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/iamneyamat/saydesk?label=latest&color=7C3AED" alt="Latest release"></a>
+  <a href="../../releases"><img src="https://img.shields.io/github/downloads/iamneyamat/saydesk/total?label=downloads&color=22D3EE" alt="Downloads"></a>
+  <a href="../../stargazers"><img src="https://img.shields.io/github/stars/iamneyamat/saydesk?color=F59E0B" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/iamneyamat/saydesk?color=2DD4BF" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Android-7%2B-3DDC84" alt="Android 7 or newer">
+  <img src="https://img.shields.io/badge/commands-Bangla%20%7C%20English%20%7C%20Banglish-8B5CF6" alt="Bangla, English and Banglish commands">
+</p>
+
 **SayDesk is a voice assistant that uses your Windows PC for you.** Say what you want in Bangla, English, or Banglish, and it opens apps, writes, clicks, and types while you watch. It works at the PC, and it also works from your phone when you are away from home, even if your home internet has a shared IP (CGNAT). It is free and MIT licensed.
 
 **Download:** see [Releases](../../releases) for `SayDesk-Setup.exe` (Windows 10 or 11, 64-bit) and the phone APK (Android 7 or newer).
