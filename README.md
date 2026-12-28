@@ -1,4 +1,4 @@
-# SayDesk: talk to your PC, from your desk or from anywhere
+# SayDesk: your Windows PC, in your pocket
 
 <p align="center"><img src="assets/logo.png" alt="SayDesk mascot" width="180"></p>
 
@@ -12,21 +12,20 @@
   <img src="https://img.shields.io/badge/commands-Bangla%20%7C%20English%20%7C%20Banglish-8B5CF6" alt="Bangla, English and Banglish commands">
 </p>
 
-**SayDesk is a voice assistant that uses your Windows PC for you.** Say what you want in Bangla, English, or Banglish, and it opens apps, writes, clicks, and types while you watch. It works at the PC, and it also works from your phone when you are away from home, even if your home internet has a shared IP (CGNAT). It is free and MIT licensed.
+**You are outside. Your PC is at home. You say "open Notepad, write today's tasks, save it on the Desktop", and it happens.**
 
-**Download:** see [Releases](../../releases) for `SayDesk-Setup.exe` (Windows 10 or 11, 64-bit) and the phone APK (Android 7 or newer).
+SayDesk lets you run your Windows PC from your phone, on mobile data, with no port forwarding and no router settings. See the screen live, tap to click yourself, or give a voice command and watch it open apps, write, click and type for you. At the desk it works the same way, by voice or typing, in Bangla, English or Banglish.
 
-> **This is an early release.** It has been tried on very few machines: mainly one Windows PC and one Android phone. Expect rough edges on other hardware. Everyday commands and short tasks work best; a long job can still click the wrong thing or stop halfway, so watch the first ones. Bug reports with the exact words you said help the most.
+- **Free.** Runs on a free Gemini key. Built-in commands need no AI at all.
+- **Open source.** MIT licensed. A tool that controls your PC should be one you can inspect first.
+- **Yours.** Your keys, your relay, your PC. No shared server in between.
 
-## What is new in 2.4.4
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20app-7C3AED?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Phone%20app%20(APK)-22D3EE?style=for-the-badge" alt="Download phone app"></a>
+</p>
 
-- **Voice without Gemini.** A free Whisper model listens on your own PC, with one made for Bangla. Your words then go to whichever AI you connected.
-- **ChatGPT and Claude Code do whole jobs.** Both see the screen, plan the steps, and check the result. The ChatGPT "error 400" is fixed, and **Use first** decides which of them gets the work.
-- **More AI services work.** When a service refuses a setting, SayDesk drops it and asks again.
-- **Fewer wrong clicks.** SayDesk picks a real button from the list Windows gives, checks that it is under the pointer, and reads back what it typed.
-- **A drawing pen** on the notch, to mark things on the screen.
-
-The full list, with what was tested and what was not: [docs/WINDOWS-2.4.4.md](docs/WINDOWS-2.4.4.md).
+Windows 10 or 11, 64-bit. Phone app for Android 7 or newer.
 
 ## What it looks like
 
@@ -82,7 +81,7 @@ Guides in Bangla: [how to use it, with example commands](docs/HOW-TO-USE.md), an
 
 ### Using it away from home
 
-Home connections often use a shared IP, so the phone cannot reach the PC directly. SayDesk solves this with a small relay: the PC and the phone both connect out to the relay, and the relay passes messages between them. The phone and the PC encrypt their messages before sending, so the relay cannot read them.
+Home connections often use a shared IP (CGNAT), so the phone cannot reach the PC directly, and there is no port to forward. SayDesk does not punch through that. Instead, the PC and the phone both connect outward to a small relay, and the relay passes messages between them. Neither side needs an open port or a public IP, which is why it works on mobile data. The phone and the PC encrypt their messages before sending, so the relay cannot read them.
 
 The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloudflare account by following [`relay/DEPLOY.md`](relay/DEPLOY.md) (no card needed). Then in the PC app open **Pair phone**, turn on **Use away from home**, paste your relay address, press **Save address**, and scan the QR code again with the phone. There is no shared public relay; yours is only for your devices. The PC must be on and awake: SayDesk cannot wake a sleeping PC yet.
 
@@ -109,6 +108,16 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 **Is there a Mac or Linux version?** Not yet. The PC app is Windows only and the phone app is Android only. Help with ports is welcome.
 
 **Why does Windows warn about the installer?** It is not code-signed yet. The project has no signing certificate so far. The APK is not from the Play Store either, so Android asks before installing it.
+
+## What is new in 2.4.4
+
+- **Voice without Gemini.** A free Whisper model listens on your own PC, with one made for Bangla. Your words then go to whichever AI you connected.
+- **ChatGPT and Claude Code do whole jobs.** Both see the screen, plan the steps, and check the result. The ChatGPT "error 400" is fixed, and **Use first** decides which of them gets the work.
+- **More AI services work.** When a service refuses a setting, SayDesk drops it and asks again.
+- **Fewer wrong clicks.** SayDesk picks a real button from the list Windows gives, checks that it is under the pointer, and reads back what it typed.
+- **A drawing pen** on the notch, to mark things on the screen.
+
+The full list, with what was tested and what was not: [docs/WINDOWS-2.4.4.md](docs/WINDOWS-2.4.4.md).
 
 ## Build it yourself
 
@@ -139,7 +148,13 @@ For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflow
 
 ## Help make it better
 
-Try it on your own PC, report a bug with the exact words you said, or send code. [CONTRIBUTING.md](CONTRIBUTING.md) says how. Safety problems go in a private report; see [SECURITY.md](SECURITY.md).
+Try it on your own PC, report a bug, or send code. A bug report helps most with three lines:
+
+1. The exact words you said or typed.
+2. What SayDesk understood or did.
+3. What you expected instead.
+
+Your microphone type helps too, for voice problems. [CONTRIBUTING.md](CONTRIBUTING.md) says how. Safety problems go in a private report; see [SECURITY.md](SECURITY.md).
 
 Things that need help most: trying the Whisper voice with real microphones and accents, a wake word, macOS and Linux ports, a signed installer with auto-update, and more command coverage in Bangla and Banglish.
 

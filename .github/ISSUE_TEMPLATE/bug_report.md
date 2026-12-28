@@ -7,10 +7,13 @@ labels: bug
 **Exact words you said or typed**
 
 
-**What you expected**
+**What SayDesk understood or did**
 
 
-**What happened instead**
+**What you expected instead**
+
+
+**Microphone** (for voice problems: laptop mic, headset, phone, other)
 
 
 **Where** (PC desk / phone same Wi-Fi / phone away from home)
