@@ -3,13 +3,18 @@
 <p align="center"><img src="assets/logo.png" alt="SayDesk mascot" width="180"></p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/iamneyamat/saydesk?label=latest&color=7C3AED" alt="Latest release"></a>
-  <a href="../../releases"><img src="https://img.shields.io/github/downloads/iamneyamat/saydesk/total?label=downloads&color=22D3EE" alt="Downloads"></a>
-  <a href="../../stargazers"><img src="https://img.shields.io/github/stars/iamneyamat/saydesk?color=F59E0B" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/iamneyamat/saydesk?color=2DD4BF" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/Android-7%2B-3DDC84" alt="Android 7 or newer">
-  <img src="https://img.shields.io/badge/commands-Bangla%20%7C%20English%20%7C%20Banglish-8B5CF6" alt="Bangla, English and Banglish commands">
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/iamneyamat/saydesk?style=flat-square&label=latest&labelColor=0B1220&color=7C3AED" alt="Latest release"></a>
+  <a href="../../releases"><img src="https://img.shields.io/github/downloads/iamneyamat/saydesk/total?style=flat-square&label=downloads&labelColor=0B1220&color=22D3EE" alt="Downloads"></a>
+  <a href="../../stargazers"><img src="https://img.shields.io/github/stars/iamneyamat/saydesk?style=flat-square&label=stars&labelColor=0B1220&color=F59E0B" alt="GitHub stars"></a>
+  <a href="../../forks"><img src="https://img.shields.io/github/forks/iamneyamat/saydesk?style=flat-square&label=forks&labelColor=0B1220&color=EC4899" alt="Forks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/iamneyamat/saydesk?style=flat-square&label=license&labelColor=0B1220&color=2DD4BF" alt="MIT license"></a>
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&labelColor=0B1220" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Android-7%2B-3DDC84?style=flat-square&labelColor=0B1220" alt="Android 7 or newer">
+  <img src="https://img.shields.io/badge/Rust-PC%20app-DEA584?style=flat-square&labelColor=0B1220" alt="Rust PC app">
+  <img src="https://img.shields.io/badge/commands-Bangla%20%7C%20English%20%7C%20Banglish-8B5CF6?style=flat-square&labelColor=0B1220" alt="Bangla, English and Banglish commands">
+  <img src="https://img.shields.io/badge/price-free%20forever-16A34A?style=flat-square&labelColor=0B1220" alt="Free">
 </p>
 
 **You are outside. Your PC is at home. You say "open Notepad, write today's tasks, save it on the Desktop", and it happens.**
@@ -21,8 +26,8 @@ SayDesk lets you run your Windows PC from your phone, on mobile data, with no po
 - **Yours.** Your keys, your relay, your PC. No shared server in between.
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20app-7C3AED?style=for-the-badge" alt="Download for Windows"></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Phone%20app%20(APK)-22D3EE?style=for-the-badge" alt="Download phone app"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20app-7C3AED?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Phone%20app%20(APK)-22D3EE?style=for-the-badge&logo=android&logoColor=white" alt="Download phone app"></a>
 </p>
 
 Windows 10 or 11, 64-bit. Phone app for Android 7 or newer.

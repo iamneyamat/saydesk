@@ -7,7 +7,9 @@ Thanks for helping. SayDesk is small, and a clear bug report is as valuable as c
 Open an issue and include:
 
 - The exact words you said or typed (Bangla, English, or Banglish, exactly as given).
-- What you expected, and what happened instead.
+- What SayDesk understood or did.
+- What you expected instead.
+- Your microphone type, for voice problems (laptop mic, headset, phone).
 - Whether you were at the PC or on the phone, same Wi-Fi or away from home.
 - A screenshot if the problem is visible. Hide pairing codes, keys, and personal content first.
 
