@@ -1,0 +1,199 @@
+// History: every job of the AI with what was on the screen at each
+// step, and every command.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Segments, GhostButton, DangerButton, TextButton, ActivityRow, EmptyState, Hint, Line, Press, JobItem } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+component JobRow inherits Rectangle {
+    in property <JobItem> job;
+    callback clicked();
+    border-radius: Brand.r-sm;
+    background: touch.has-hover ? Theme.ghost.with-alpha(0.6) : transparent;
+    HorizontalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 104px;
+            height: 58px;
+            border-radius: Brand.r-sm;
+            background: Theme.ghost;
+            clip: true;
+            if root.job.has-picture: Image {
+                source: root.job.picture;
+                width: 100%;
+                height: 100%;
+                image-fit: cover;
+            }
+            if !root.job.has-picture: Image {
+                source: @image-url("../icons/window.svg");
+                width: 20px;
+                height: 20px;
+                colorize: Theme.faint;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.job.goal;
+                color: Theme.text-2;
+                font-size: Brand.t-body;
+                overflow: elide;
+            }
+            Hint { text: Words.say(root.job.facts); }
+        }
+        if !root.job.ok: VerticalLayout {
+            alignment: center;
+            Hint { text: @tr("Not finished"); color: Theme.warning; }
+        }
+    }
+    touch := Press {
+        label: root.job.goal;
+        round: Brand.r-sm;
+        clicked => { root.clicked(); }
+    }
+}
+
+component JobView inherits VerticalLayout {
+    callback back();
+    spacing: 16px;
+    HorizontalLayout {
+        alignment: start;
+        TextButton { text: "←  " + @tr("All jobs"); clicked => { root.back(); } }
+    }
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: Desk.open-job.goal;
+            color: Theme.text;
+            font-size: Brand.t-title;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Hint { text: Words.say(Desk.open-job.facts); }
+        if Desk.open-job.message != "": Text {
+            text: Words.say(Desk.open-job.message);
+            color: Theme.text-2;
+            font-size: Brand.t-body;
+            wrap: word-wrap;
+        }
+    }
+    if Desk.has-step-picture: Rectangle {
+        height: min(420px, self.width * Desk.step-picture.height / max(1, Desk.step-picture.width));
+        border-radius: Brand.r-sm;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+        Image {
+            source: Desk.step-picture;
+            width: parent.width;
+            height: parent.height;
+            image-fit: contain;
+        }
+    }
+    VerticalLayout {
+        for step[i] in Desk.job-steps: Rectangle {
+            border-radius: Brand.r-sm;
+            background: Desk.job-step == i ? Theme.ghost : press.has-hover ? Theme.ghost.with-alpha(0.6) : transparent;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 12px;
+                Text {
+                    text: i + 1;
+                    width: 20px;
+                    color: Theme.faint;
+                    font-size: Brand.t-small;
+                    horizontal-alignment: right;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text {
+                        text: Words.say(step.what);
+                        color: step.ok ? Theme.text-2 : Theme.danger-text;
+                        font-size: Brand.t-body;
+                        wrap: word-wrap;
+                    }
+                    if step.note != "": Hint { text: Words.say(step.note); }
+                }
+            }
+            press := Press {
+                label: step.what;
+                round: Brand.r-sm;
+                clicked => { Desk.step-wanted(i); }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        GhostButton {
+            text: @tr("Do it again");
+            clicked => { Desk.desk-command(Desk.open-job.goal); Desk.page = 0; }
+        }
+    }
+}
+
+export component HistoryPage inherits Page {
+    property <bool> asking: false;
+    in-out property <int> tab: 0;
+    title: Desk.open-job.id == "" ? @tr("History") : "";
+    init => { Desk.jobs-wanted(); }
+    if Desk.open-job.id != "": JobView {
+        back => { Desk.job-opened(""); }
+    }
+    if Desk.open-job.id == "": VerticalLayout {
+        spacing: 16px;
+        HorizontalLayout {
+            Segments {
+                label: @tr("History");
+                items: [@tr("Jobs"), @tr("Every command")];
+                current: root.tab;
+                picked(i) => { root.tab = i; }
+            }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                TextButton {
+                    text: @tr("Undo the last file change");
+                    clicked => { Desk.undo-last(); }
+                }
+            }
+        }
+        if root.tab == 0: VerticalLayout {
+            if Desk.jobs.length == 0: EmptyState {
+                title: Desk.set-keep-timeline ? @tr("No jobs yet") : @tr("Pictures of jobs are switched off");
+                desc: Desk.set-keep-timeline ? @tr("When the AI does something, you can look here at each step it took.") : @tr("Switch them on in Settings, under Safety.");
+            }
+            for job[i] in Desk.jobs: VerticalLayout {
+                JobRow { job: job; clicked => { Desk.job-opened(job.id); } }
+                if i < Desk.jobs.length - 1: Line { }
+            }
+        }
+        if root.tab == 0 && Desk.jobs.length > 0: HorizontalLayout {
+            spacing: 8px;
+            Hint {
+                text: root.asking ? @tr("Every kept job and its pictures will be gone for good.") : @tr("Kept only on this PC, for 14 days.");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if !root.asking: GhostButton { text: @tr("Delete all"); clicked => { root.asking = true; } }
+            if root.asking: GhostButton { text: @tr("Keep them"); clicked => { root.asking = false; } }
+            if root.asking: DangerButton { text: @tr("Delete all"); clicked => { root.asking = false; Desk.jobs-forget(); } }
+        }
+        if root.tab == 1: VerticalLayout {
+            if Desk.history.length == 0: EmptyState {
+                title: @tr("Nothing yet");
+                desc: @tr("Try typing: open Chrome.");
+                action-text: @tr("Go to Home");
+                action => { Desk.page = 0; }
+            }
+            for item[i] in Desk.history: VerticalLayout {
+                ActivityRow { item: item; }
+                if i < Desk.history.length - 1: Line { }
+            }
+        }
+    }
+}

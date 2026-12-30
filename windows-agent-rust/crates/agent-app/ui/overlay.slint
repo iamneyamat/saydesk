@@ -1,0 +1,328 @@
+// Small windows over everything else: SayDesk's pointer, the "Paused"
+// banner, captions, and drawings. None of them takes the keyboard.
+
+import { Theme, Words } from "theme.slint";
+import { PrimaryButton } from "controls.slint";
+
+// ---------- annotation overlay ----------
+// Always-on-top transparent marker over the whole screen: circle +
+// label where the AI found something (show-me), and a Paused banner
+// with Resume. On Windows Rust makes it click-through (except while
+// paused, so Resume can be clicked); it never takes focus.
+export component AnnotationOverlay inherits Window {
+    default-font-family: Words.font;
+    in property <bool> caption-window: false;
+    in property <string> caption: "";
+    title: root.caption-window ? "SayDesk captions" : "SayDesk marker";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 480px;
+    height: 220px;
+    // Middle of the mark, inside this window (see pointer.rs).
+    in property <length> ring-x: 240px;
+    in property <length> ring-y: 110px;
+    in property <string> label: "";
+    // A click is happening here, not only "here it is".
+    in property <bool> acting: false;
+    in property <bool> show-marker: false;
+    // It has arrived and presses now.
+    in property <bool> pressing: false;
+    in property <bool> paused: false;
+    in property <string> paused-reason: "";
+    callback resume();
+    property <length> radius: 40px;
+
+    if root.caption-window && root.caption != "": Rectangle {
+        x: 6px;
+        width: parent.width - 12px;
+        height: min(128px, message.preferred-height) + 32px;
+        y: parent.height - self.height;
+        border-radius: 20px;
+        background: #10131cf7;
+        border-color: #ffffff38;
+        border-width: 1px;
+        Rectangle {
+            x: 16px;
+            y: 17px;
+            width: 4px;
+            height: parent.height - 34px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+        Rectangle {
+            x: 34px;
+            y: 16px;
+            width: parent.width - 54px;
+            height: parent.height - 32px;
+            clip: true;
+            message := Text {
+                width: parent.width;
+                height: self.preferred-height;
+                y: min(0px, parent.height - self.height);
+                text: root.caption;
+                accessible-label: root.caption;
+                font-family: Words.lang == "bn" ? Words.font : "Segoe UI";
+                font-size: 18px;
+                font-weight: 500;
+                color: #fcfcff;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // SayDesk's own pointer. The user's mouse stays where it is.
+    if root.show-marker && root.acting: Rectangle {
+        property <length> r: 6px;
+        init => { self.r = 22px; }
+        animate r { duration: 320ms; easing: ease-out; }
+        x: root.ring-x - self.r;
+        y: root.ring-y - self.r;
+        width: self.r * 2;
+        height: self.r * 2;
+        border-radius: self.r;
+        background: Theme.accent.with-alpha(root.pressing ? 0.30 : 0);
+        animate background { duration: 260ms; }
+    }
+    if root.show-marker && root.acting: Rectangle {
+        // The tip of the arrow is on the place.
+        x: root.ring-x - 4px;
+        y: root.ring-y - 3px;
+        width: 28px;
+        height: 28px;
+        Image { width: 28px; height: 28px; source: @image-url("icons/cursor-edge.svg"); }
+        Image { width: 28px; height: 28px; source: @image-url("icons/cursor.svg"); colorize: Theme.primary; }
+    }
+    // "Here it is": a ring that stays until it was found.
+    if root.show-marker && !root.acting: Rectangle {
+        property <length> r: root.radius * 2;
+        init => { self.r = root.radius; }
+        animate r { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        x: root.ring-x - self.r;
+        y: root.ring-y - self.r;
+        width: self.r * 2;
+        height: self.r * 2;
+        border-radius: self.r;
+        border-width: 6px;
+        border-color: #ffffff;
+        Rectangle {
+            x: 1.5px;
+            y: 1.5px;
+            width: parent.width - 3px;
+            height: parent.height - 3px;
+            border-radius: self.width / 2;
+            border-width: 3px;
+            border-color: Theme.primary;
+        }
+    }
+    if root.show-marker && root.label != "": Rectangle {
+        width: min(chip.preferred-width, root.width - 16px);
+        height: 28px;
+        x: root.acting
+            ? (root.ring-x + 20px + self.width < root.width - 8px ? root.ring-x + 20px : root.ring-x - self.width - 8px)
+            : min(max(8px, root.ring-x - self.width / 2), root.width - self.width - 8px);
+        y: root.acting
+            ? (root.ring-y + 24px + self.height < root.height ? root.ring-y + 24px : root.ring-y - self.height - 8px)
+            : (root.ring-y + root.radius + 10px + self.height < root.height
+                ? root.ring-y + root.radius + 10px
+                : root.ring-y - root.radius - 10px - self.height);
+        border-radius: 8px;
+        background: root.acting ? Theme.primary : #0b0d12;
+        chip := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Text {
+                text: Words.say(root.label);
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 300px;
+            }
+        }
+    }
+    if root.paused: Rectangle {
+        width: 460px;
+        height: 96px;
+        x: (root.width - self.width) / 2;
+        y: 8px;
+        border-radius: 20px;
+        background: #0b0d12;
+        border-width: 2px;
+        border-color: #fbbf24;
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: @tr("Paused");
+                    color: #fbbf24;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.paused-reason != "" ? Words.say(root.paused-reason)
+                        : @tr("SayDesk is waiting. Your PC is yours until you resume.");
+                    color: #d5dae3;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 36px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PrimaryButton {
+                    text: @tr("Resume");
+                    clicked => { root.resume(); }
+                }
+            }
+        }
+    }
+}
+
+export struct DrawMark {
+    // "box", "circle", "arrow" or "text"
+    shape: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    line: string,
+    text: string,
+    text-x: length,
+    text-y: length,
+    color: color,
+}
+
+// What SayDesk draws over the screen to explain something. As large as
+// the screen, and clicks go through it (see marks.rs).
+export component DrawingOverlay inherits Window {
+    default-font-family: Words.font;
+    title: "SayDesk drawing";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    in property <[DrawMark]> marks;
+    for mark in root.marks: Rectangle {
+        if mark.shape == "box" || mark.shape == "circle": Rectangle {
+            x: mark.x;
+            y: mark.y;
+            width: mark.width;
+            height: mark.height;
+            border-radius: mark.shape == "circle" ? min(self.width, self.height) / 2 : 8px;
+            border-width: 6px;
+            border-color: #ffffffd9;
+            Rectangle {
+                x: 1.5px;
+                y: 1.5px;
+                width: parent.width - 3px;
+                height: parent.height - 3px;
+                border-radius: parent.border-radius - 1.5px;
+                border-width: 3px;
+                border-color: Theme.primary;
+            }
+        }
+        // A picture: a light edge under the line, so it can be seen on
+        // dark and on light windows.
+        if mark.shape == "sketch": Path {
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: mark.line;
+            stroke: #ffffffe6;
+            stroke-width: 8px;
+        }
+        if mark.shape == "sketch": Path {
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: mark.line;
+            stroke: mark.color;
+            stroke-width: 4px;
+        }
+        if mark.shape == "arrow": Path {
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: mark.line;
+            stroke: #ffffffd9;
+            stroke-width: 7px;
+        }
+        if mark.shape == "arrow": Path {
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: mark.line;
+            stroke: Theme.primary;
+            stroke-width: 4px;
+        }
+        if mark.text != "": Rectangle {
+            x: mark.text-x;
+            y: mark.text-y;
+            width: min(320px, words.preferred-width + 24px);
+            height: words.preferred-height + 14px;
+            border-radius: 8px;
+            background: #0b0d12;
+            words := Text {
+                x: 12px;
+                width: min(296px, self.preferred-width);
+                text: mark.text;
+                color: #ffffff;
+                font-size: 15px;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// Takes the drawing away.
+export component DrawingChip inherits Window {
+    default-font-family: Words.font;
+    title: "SayDesk drawing tools";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 168px;
+    height: 44px;
+    callback clear();
+    Rectangle {
+        border-radius: 22px;
+        background: area.has-hover ? #252a33 : #0b0d12;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Image {
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/x.svg");
+                colorize: #ffffff;
+            }
+            Text {
+                text: @tr("Clear drawing");
+                color: #ffffff;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: @tr("Clear drawing");
+            accessible-action-default => { root.clear(); }
+            clicked => { root.clear(); }
+        }
+    }
+}

@@ -3,9 +3,11 @@
 //! name on the screen is found here in a moment, exactly, and without
 //! asking any AI. Nothing leaves the PC.
 
-use crate::elements::{best_match, same_item, words_beside, Element, ElementKind, Found, ScreenItem};
+use crate::elements::{
+    best_match, same_item, words_beside, Element, ElementKind, Found, Pressed, ScreenItem,
+};
 use std::sync::mpsc::channel;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{
@@ -82,6 +84,8 @@ unsafe fn read(
                 UIA_NamePropertyId,
                 UIA_BoundingRectanglePropertyId,
                 UIA_ControlTypePropertyId,
+                UIA_HelpTextPropertyId,
+                UIA_AutomationIdPropertyId,
             ] {
                 cache.AddProperty(property)?;
             }
@@ -92,12 +96,15 @@ unsafe fn read(
             let all = root.FindAllBuildCache(TreeScope_Descendants, &wanted, &cache)?;
             for i in 0..all.Length()?.min(6_000) {
                 let Ok(item) = all.GetElement(i) else { continue };
-                let name = item.CachedName().map(|n| n.to_string()).unwrap_or_default();
+                let mut name = item.CachedName().map(|n| n.to_string()).unwrap_or_default();
+                let kind = item.CachedControlType().map(kind_of).unwrap_or(ElementKind::Other);
+                if name.trim().is_empty() {
+                    name = other_name(&item, kind);
+                }
                 if name.trim().is_empty() {
                     continue;
                 }
                 let r = item.CachedBoundingRectangle().unwrap_or_default();
-                let kind = item.CachedControlType().map(kind_of).unwrap_or(ElementKind::Other);
                 out.push((
                     Element {
                         name,
@@ -117,6 +124,21 @@ unsafe fn read(
     };
     let _ = fill();
     out
+}
+
+/// An icon without a name: its hint ("Bold (Ctrl+B)"), or what the
+/// program itself calls it.
+fn other_name(item: &IUIAutomationElement, kind: ElementKind) -> String {
+    if !matches!(kind, ElementKind::Button | ElementKind::Check | ElementKind::Item | ElementKind::Tab) {
+        return String::new();
+    }
+    // SAFETY: both were asked for with the rest; a missing one is an error.
+    let (hint, id) = unsafe { (item.CachedHelpText(), item.CachedAutomationId()) };
+    let hint = hint.map(|h| h.to_string()).unwrap_or_default();
+    if !hint.trim().is_empty() {
+        return hint.trim().to_string();
+    }
+    crate::elements::words_of_id(&id.map(|i| i.to_string()).unwrap_or_default())
 }
 
 /// Where the thing is now. A window that is still opening, or a page
@@ -366,6 +388,154 @@ pub fn find(target: &str, near: Option<(i64, i64)>) -> Option<Found> {
     })
 }
 
+/// Look for a name in lists that make their rows only when they are
+/// scrolled to (a long font list, a settings list): from the top, one
+/// page at a time. The list stays where the thing was found, and goes
+/// back to its old place when it is not there.
+pub fn seek(target: &str) -> Option<Found> {
+    const PAGES: usize = 40;
+    let target = target.to_string();
+    let front = crate::win_apps::current_window()?.id();
+    ask(Duration::from_millis(14_000), move |uia| {
+        let began = Instant::now();
+        let mut places = crate::win_apps::popups_of(front);
+        places.push(front);
+        for place in places {
+            // A web page tells of everything on it, also further down.
+            if is_browser(place) {
+                continue;
+            }
+            // SAFETY: a window or list that closed meanwhile is an error.
+            for list in unsafe { long_lists(uia, place) }.into_iter().take(4) {
+                let Ok(scroll) = (unsafe {
+                    list.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                }) else {
+                    continue;
+                };
+                let still = UIA_ScrollPatternNoScroll;
+                let was = unsafe { scroll.CurrentVerticalScrollPercent() }.unwrap_or(0.0);
+                let _ = unsafe { scroll.SetScrollPercent(still, 0.0) };
+                let mut last = -1.0;
+                for _ in 0..PAGES {
+                    if began.elapsed() > Duration::from_millis(12_000) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(70));
+                    let (items, handles): (Vec<Element>, Vec<IUIAutomationElement>) =
+                        unsafe { read(uia, HWND(place as *mut _), false) }.into_iter().unzip();
+                    if let Some(found) = best_match(&target, None, &items) {
+                        let at = items.iter().position(|e| std::ptr::eq(e, found))?;
+                        return unsafe { aimed(uia, found, &handles[at], HWND(place as *mut _)) };
+                    }
+                    let now = unsafe { scroll.CurrentVerticalScrollPercent() }.unwrap_or(100.0);
+                    if now >= 99.9 || now <= last {
+                        break;
+                    }
+                    last = now;
+                    if unsafe { scroll.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement) }.is_err() {
+                        break;
+                    }
+                }
+                let _ = unsafe { scroll.SetScrollPercent(still, was) };
+            }
+        }
+        None
+    })
+}
+
+/// Lists and panels of a window that can be scrolled up and down, the
+/// smallest first: an open list lies inside the panel around it.
+unsafe fn long_lists(uia: &IUIAutomation, window: isize) -> Vec<IUIAutomationElement> {
+    let look = || -> windows::core::Result<Vec<(i64, IUIAutomationElement)>> {
+        unsafe {
+            let yes = VARIANT::from(true);
+            let shown = uia
+                .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+            let moves = uia.CreatePropertyCondition(UIA_ScrollVerticallyScrollablePropertyId, &yes)?;
+            let all = uia
+                .ElementFromHandle(HWND(window as *mut _))?
+                .FindAll(TreeScope_Descendants, &uia.CreateAndCondition(&moves, &shown)?)?;
+            let mut out = Vec::new();
+            for i in 0..all.Length()? {
+                let item = all.GetElement(i)?;
+                let control = item.CurrentControlType()?;
+                // Somebody's text is no list.
+                if control == UIA_EditControlTypeId || control == UIA_DocumentControlTypeId {
+                    continue;
+                }
+                let r = item.CurrentBoundingRectangle()?;
+                out.push(((r.right - r.left) as i64 * (r.bottom - r.top) as i64, item));
+            }
+            Ok(out)
+        }
+    };
+    let mut lists = look().unwrap_or_default();
+    lists.sort_by_key(|(size, _)| *size);
+    lists.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Where one can draw in the window in front: what calls itself a
+/// canvas, or the largest part of the window that is no button or text.
+/// The flag says whether it called itself one.
+pub fn canvas() -> Option<((i64, i64, i64, i64), bool)> {
+    let front = crate::win_apps::current_window()?;
+    let (left, top, width, height) = front.rect()?;
+    let id = front.id();
+    let found = ask(Duration::from_millis(4_000), move |uia| {
+        // SAFETY: a window that closed meanwhile is an error.
+        let mut found: Vec<(i64, (i64, i64, i64, i64))> = unsafe { items_in(uia, id, &mut Vec::new()) }
+            .into_iter()
+            .filter(|(item, _)| {
+                let name = item.name.to_lowercase();
+                (name.contains("canvas") || name.contains("drawing area") || name.contains("artboard")
+                    || item.auto_id.to_lowercase().contains("canvas"))
+                    && item.rect.2 >= 80
+                    && item.rect.3 >= 80
+                    && !matches!(item.kind, ElementKind::Button | ElementKind::Item | ElementKind::Tab)
+            })
+            .map(|(item, _)| (item.rect.2 * item.rect.3, item.rect))
+            .collect();
+        found.sort_unstable();
+        found.first().map(|(_, rect)| *rect)
+    });
+    // Only the part that lies inside the window can be drawn on.
+    let inside = |(x, y, w, h): (i64, i64, i64, i64)| {
+        let (l, t) = (x.max(left), y.max(top));
+        let (r, b) = ((x + w).min(left + width), (y + h).min(top + height));
+        (l, t, r - l, b - t)
+    };
+    match found.map(inside).filter(|r| r.2 >= 80 && r.3 >= 80) {
+        Some(rect) => Some((rect, true)),
+        None => Some((
+            // Toolbars are at the edges.
+            (left + width / 5, top + height / 4, width * 3 / 5, height * 3 / 5),
+            false,
+        )),
+    }
+}
+
+/// Scroll the page to its own box with this name. `false` = the page
+/// has none outside the view.
+pub fn bring_box(into: &str) -> bool {
+    let into = into.to_string();
+    let Some(front) = crate::win_apps::current_window().map(|w| w.id()) else { return false };
+    ask(Duration::from_millis(4_000), move |uia| {
+        // SAFETY: a window that closed meanwhile is an error.
+        let (items, handles): (Vec<Element>, Vec<IUIAutomationElement>) =
+            unsafe { read(uia, HWND(front as *mut _), true) }
+                .into_iter()
+                .filter(|(e, _)| {
+                    e.kind == ElementKind::Field && !crate::elements::is_address_bar(&e.name)
+                })
+                .unzip();
+        let found = best_match(&into, None, &items)?;
+        let index = items.iter().position(|e| std::ptr::eq(e, found))?;
+        // SAFETY: as above.
+        unsafe { bring(uia, &handles[index]) }
+    })
+    .is_some()
+}
+
 /// All named things in the front window that can be seen now.
 pub fn visible() -> Vec<Element> {
     let Some(front) = crate::win_apps::current_window() else { return Vec::new() };
@@ -510,19 +680,25 @@ unsafe fn items_in(
                 if name.trim().is_empty() {
                     name = text(UIA_HelpTextPropertyId);
                 }
+                if name.trim().is_empty() {
+                    name = other_name(&item, kind);
+                }
                 let box_like = matches!(kind, ElementKind::Field | ElementKind::Choice);
                 let value = (box_like && !password).then(|| {
                     let value = text(UIA_ValueValuePropertyId);
                     if value.is_empty() && !has_value { text_of(&item).unwrap_or_default() } else { value }
                 });
+                // A tool that is chosen (Paint's Oval) is a button that
+                // stays down. 2 = it cannot be on or off.
+                let down = item
+                    .GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId)
+                    .ok()
+                    .and_then(|v| i32::try_from(&v).ok())
+                    .filter(|state| matches!(state, 0 | 1))
+                    .map(|state| state == 1);
                 let on = match kind {
-                    ElementKind::Check | ElementKind::Button => item
-                        .GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId)
-                        .ok()
-                        .filter(|_| kind == ElementKind::Check)
-                        .and_then(|v| i32::try_from(&v).ok())
-                        .map(|state| state == 1)
-                        .or_else(|| flag(UIA_SelectionItemIsSelectedPropertyId)),
+                    ElementKind::Button => down,
+                    ElementKind::Check => down.or_else(|| flag(UIA_SelectionItemIsSelectedPropertyId)),
                     ElementKind::Tab => flag(UIA_SelectionItemIsSelectedPropertyId),
                     _ => None,
                 };
@@ -633,6 +809,35 @@ unsafe fn part_of(
     }
 }
 
+/// Is this a part of a page, and not of the window around it?
+unsafe fn in_page(uia: &IUIAutomation, item: &IUIAutomationElement) -> bool {
+    unsafe {
+        let Ok(up) = uia.ControlViewWalker() else { return false };
+        let mut at = item.clone();
+        for _ in 0..60 {
+            if at.CurrentControlType().is_ok_and(|c| c == UIA_DocumentControlTypeId) {
+                return true;
+            }
+            match up.GetParentElement(&at) {
+                Ok(parent) => at = parent,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+
+/// Both answered by the same program, in the window that a click there
+/// reaches.
+unsafe fn same_window(a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+    unsafe {
+        match (a.CurrentProcessId(), b.CurrentProcessId()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// A point where a click really lands on this thing: a sticky bar or a
 /// cookie question may lie over the middle of it.
 unsafe fn reachable(
@@ -654,6 +859,12 @@ unsafe fn reachable(
         if unsafe { part_of(uia, &top, handle, 12) || part_of(uia, handle, &top, 3) } {
             return Ok((px, py));
         }
+        // Apps that are a browser inside let their page reach up behind
+        // the window's own buttons and then name the page there. The
+        // page can never lie over those buttons.
+        if unsafe { in_page(uia, &top) && !in_page(uia, handle) && same_window(&top, handle) } {
+            return Ok((px, py));
+        }
         if covered_by.is_none() {
             covered_by = unsafe { top.CurrentName() }.ok().map(|n| n.to_string());
         }
@@ -668,7 +879,131 @@ unsafe fn reachable(
 
 /// Where a listed thing is now. An error instead of a guess.
 pub fn locate(item: &ScreenItem) -> Result<Found, String> {
+    with_item(item, |_, _, found| found)
+}
+
+/// Press a listed thing the way a screen reader does. The mouse stays
+/// with the user. Not everything can be pressed like that.
+pub fn press(item: &ScreenItem) -> Result<Pressed, String> {
+    // Some programs answer only when the question they open is closed
+    // again: once the press is on its way, it counts.
+    let begun: Arc<Mutex<Option<Found>>> = Arc::default();
+    let begin = begun.clone();
+    let done = with_item(item, move |handle, window, found| {
+        *begin.lock().unwrap() = Some(found.clone());
+        // SAFETY: calls on an element that is gone are errors.
+        match unsafe { press_quietly(handle, is_browser(window)) } {
+            true => Pressed::Done(found),
+            false => {
+                *begin.lock().unwrap() = None;
+                Pressed::NeedsMouse(found)
+            }
+        }
+    });
+    let begun = begun.lock().unwrap().take();
+    match (done, begun) {
+        (Err(_), Some(found)) => Ok(Pressed::Done(found)),
+        (done, _) => done,
+    }
+}
+
+/// Press the thing with this name that is at this place, the way a
+/// screen reader does. `false` = only a real click will do.
+pub fn press_named(name: &str, (x, y): (i64, i64)) -> bool {
+    if over_saydesk(x, y) {
+        return false;
+    }
+    let name = name.trim().to_string();
+    let Some(front) = crate::win_apps::current_window() else { return false };
+    let browser = is_browser(front.id());
+    // Some programs answer only when the question they open is closed
+    // again: once the press is on its way, it counts.
+    let begun: Arc<Mutex<bool>> = Arc::default();
+    let begin = begun.clone();
+    let done = ask(Duration::from_millis(2_000), move |uia| {
+        // SAFETY: calls on an element that is gone are errors.
+        unsafe {
+            let mut at = uia.ElementFromPoint(POINT { x: x as i32, y: y as i32 }).ok()?;
+            let up = uia.ControlViewWalker().ok()?;
+            for _ in 0..5 {
+                if at.CurrentName().is_ok_and(|n| n.to_string().trim() == name) {
+                    *begin.lock().unwrap() = true;
+                    let pressed = press_quietly(&at, browser);
+                    *begin.lock().unwrap() = false;
+                    if pressed {
+                        return Some(true);
+                    }
+                }
+                at = up.GetParentElement(&at).ok()?;
+            }
+            Some(false)
+        }
+    });
+    let begun = *begun.lock().unwrap();
+    done.unwrap_or(begun)
+}
+
+/// Put the cursor into a listed box without the mouse.
+pub fn focus(item: &ScreenItem) -> Result<Option<Found>, String> {
+    with_item(item, |handle, _, found| {
+        // SAFETY: as above.
+        unsafe { handle.SetFocus() }.is_ok().then_some(found)
+    })
+}
+
+#[allow(non_upper_case_globals)] // Names come from Windows UI Automation.
+unsafe fn press_quietly(handle: &IUIAutomationElement, browser: bool) -> bool {
+    unsafe {
+        let invoke = || {
+            handle
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                .is_ok_and(|p| p.Invoke().is_ok())
+        };
+        let toggle = || {
+            handle
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                .is_ok_and(|p| p.Toggle().is_ok())
+        };
+        let choose = || {
+            handle
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .is_ok_and(|p| p.Select().is_ok())
+        };
+        let open = || {
+            handle
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                .is_ok_and(|p| match p.CurrentExpandCollapseState() {
+                    Ok(ExpandCollapseState_Expanded) => p.Collapse().is_ok(),
+                    Ok(ExpandCollapseState_LeafNode) | Err(_) => false,
+                    Ok(_) => p.Expand().is_ok(),
+                })
+        };
+        match handle.CurrentControlType().unwrap_or_default() {
+            UIA_HyperlinkControlTypeId => invoke(),
+            // Not "toggle": it turns the light of a tool button on, but
+            // many programs (Paint) never hear that it was pressed.
+            UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId | UIA_MenuItemControlTypeId => {
+                invoke() || open()
+            }
+            UIA_CheckBoxControlTypeId => toggle(),
+            UIA_RadioButtonControlTypeId | UIA_TabItemControlTypeId => choose(),
+            // For a folder "invoke" opens a file; one click only marks it.
+            UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_DataItemControlTypeId => {
+                if browser { invoke() } else { choose() }
+            }
+            _ => browser && invoke(),
+        }
+    }
+}
+
+/// Find a listed thing again, make sure nothing lies over it, and do
+/// something with it.
+fn with_item<T: Send + 'static>(
+    item: &ScreenItem,
+    act: impl FnOnce(&IUIAutomationElement, isize, Found) -> T + Send + 'static,
+) -> Result<T, String> {
     let was = item.clone();
+    let mut act = Some(act);
     let front = crate::win_apps::current_window().map(|w| w.id()).ok_or("No window is open.")?;
     let label = item.label();
     let gone = format!("\"{label}\" is not on the screen any more. Look at the new list.");
@@ -711,7 +1046,8 @@ pub fn locate(item: &ScreenItem) -> Result<Found, String> {
             match unsafe { reachable(uia, &handles[at], rect) } {
                 Ok((x, y)) => {
                     (found.x, found.y) = (x, y);
-                    return Some(Ok(found));
+                    let act = act.take()?;
+                    return Some(Ok(act(&handles[at], items[at].window as isize, found)));
                 }
                 Err(why) => answer = Err(format!("Not clicked: \"{}\". {why}", items[at].label())),
             }

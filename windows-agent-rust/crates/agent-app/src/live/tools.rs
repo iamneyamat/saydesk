@@ -50,7 +50,12 @@ pub const SHORTCUTS: &[&str] = &[
 ];
 
 /// What the voice tools are called -> what the PC calls them.
-pub fn as_command(name: &str, args: Value) -> (String, Value) {
+pub fn as_command(name: &str, mut args: Value) -> (String, Value) {
+    // Only the user says yes to a risky click, never the AI.
+    if let Some(args) = args.as_object_mut() {
+        args.remove("sure");
+        args.remove("confirm");
+    }
     match name {
         // Pressed at one place, let go at another.
         "drag" => ("vision_click".into(), args),
@@ -83,13 +88,24 @@ pub fn function_declarations() -> Value {
     json!([
         tool("vision_click", "Click one thing on the screen: a video, link, button, tab, menu, box, icon or list item. Always give x and y: the middle of that thing in the newest picture of the screen. If the user only asks where something is, set mode to show: it is marked and not clicked.",
             json!({
-                "target": str_prop("The words written on the thing, exactly as on the screen, for example the title of the video. If it has no words, say what it looks like."),
+                "target": str_prop("The words written on the thing, exactly as on the screen, for example the title of the video. A small icon without words: its real name, for example Oval, Eraser, Settings, Bold."),
+                "number": grid_prop("Only after list_screen: the number of the thing in that list. Then nothing else has to fit."),
                 "x": grid_prop("Middle of the thing, 0 = left edge of the picture, 1000 = right edge"),
                 "y": grid_prop("Middle of the thing, 0 = top edge of the picture, 1000 = bottom edge"),
                 "button": choice("left unless the user says right-click", &["left", "right"]),
                 "double": json!({ "type": "BOOLEAN", "description": "true for a double-click, for example to open a file or a desktop icon" }),
                 "mode": choice("show only when the user asks where it is", &["click", "show"]),
             }), &["target", "x", "y"]),
+        tool("click_path", "Go through menus or options that open one after the other, and press the last one: File, Save as, PNG picture. Also for one thing inside a menu, a drop-down list or a page of settings that is not open yet. SayDesk opens each of them by its real name.",
+            json!({ "path": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "The names in their order, exactly as written in the app" } }), &["path"]),
+        tool("list_screen", "The real names of everything that can be pressed or written in now, each with a number. Call it when a click hit the wrong thing, when a thing is small or has no words, or when many look alike. Then call vision_click with the number.",
+            json!({ "about": str_prop("A word of what you look for, for example circle. Leave out for everything.") }), &[]),
+        tool("draw_picture", "Draw a real picture made of lines: a cat, a house, a flower, a face, anything. In Paint with the mouse, in the drawing app that is open, or over the screen.",
+            json!({
+                "what": str_prop("What to draw, one or two English words, for example cat"),
+                "where": choice("paint when the user says Paint, app when a drawing app is open and they mean it, else screen", &["screen", "paint", "app"]),
+                "svg": str_prop("Only for a picture SayDesk does not know by itself: your own drawing as path, circle, ellipse, line, polyline, polygon and rect with stroke colours, on a grid of 1000 by 1000. Many careful curves, so that it is easy to recognise."),
+            }), &["what", "where"]),
         tool("mouse_scroll", "Scroll the page, list or window.",
             json!({
                 "direction": choice("Where to go", &["down", "up", "left", "right", "top", "bottom"]),
@@ -129,12 +145,31 @@ pub fn function_declarations() -> Value {
             json!({ "action": str_prop("up, down, mute, or a number from 0 to 100") }), &["action"]),
         tool("system_info", "Battery percent, free memory, free disk space, and how long the PC has been on.",
             json!({}), &[]),
-        tool("stop", "Stop the task that is running now.",
+        tool("stop", "Stop the task that is running now. SayDesk itself stays on.",
+            json!({}), &[]),
+        tool("saydesk_off", "Switch SayDesk itself off completely. Only when the user means SayDesk: 'SayDesk stop', 'SayDesk বন্ধ হও', 'close yourself'. Not for stopping a job, a song or an app.",
             json!({}), &[]),
         tool("redirect_task", "Change the job that is already running: the user gave a new or corrected instruction while a task is in progress. The running task switches to the new goal at its next step instead of starting over. Use do_task only when no task is running.",
             json!({ "goal": str_prop("The new or corrected job, in simple words") }), &["goal"]),
-        long_tool("do_task", "Hand over one ordered job when it has three or more steps, dependent steps, multiple apps, or something no tool above can do (brightness, a timer, finding a file, renaming, editing a photo or video from start to end). Do not split a complex request into parallel calls. Include the full ordered list and all constraints once. Give the user's own words, complete and unchanged; only when they say 'this' or 'here' about something on the screen, add what you see it is. The user can keep talking while it runs.",
+        long_tool("do_task", "Hand over one ordered job when it has three or more steps, dependent steps, multiple apps, or something no tool above can do (brightness, a timer, finding a file, renaming). It is also the way for big work with files, from start to end: edit a whole video, cut out the silent parts, join clips, add music, subtitles or titles, make it fit YouTube or Reels, convert, resize or sort hundreds of files. It writes and runs scripts for that and checks the result, so never say that you cannot edit a video or that the user must do it by hand. Do not split a complex request into parallel calls. Include the full ordered list and all constraints once. Give the user's own words, complete and unchanged; only when they say 'this' or 'here' about something on the screen, add what you see it is. The user can keep talking while it runs.",
             json!({ "goal": str_prop("The whole request in the user's own words") }), &["goal"]),
+        tool("send_file", "Send a file from this PC to the user's phone. Give what they call it, for example 'report.pdf' or 'the latest picture'.",
+            json!({ "query": str_prop("The file as the user calls it") }), &["query"]),
+        tool("draw", "Draw on the user's screen to explain or teach: boxes, circles, arrows and short labels, over the real things in the newest picture. Nothing is clicked. An empty list takes the drawing away.",
+            json!({ "marks": {
+                "type": "ARRAY",
+                "description": "At most 12. For several steps write 1, 2, 3 in the texts.",
+                "items": { "type": "OBJECT", "properties": {
+                    "shape": choice("What to draw", &["box", "circle", "arrow", "text"]),
+                    "x": grid_prop("Middle of the box, circle or text, or where the arrow begins, 0 to 1000"),
+                    "y": grid_prop("The same from top to bottom"),
+                    "w": grid_prop("Width of the box or circle"),
+                    "h": grid_prop("Height of the box or circle"),
+                    "to_x": grid_prop("Point of the arrow"),
+                    "to_y": grid_prop("Point of the arrow"),
+                    "text": str_prop("A few words beside it, in the user's language"),
+                }, "required": ["shape", "x", "y"] },
+            } }), &["marks"]),
         // Housekeeping: always ask the user first (Yes / No on screen).
         tool("empty_recycle_bin", "Empty the Recycle Bin. Files in it are deleted for good. The user must say yes on screen first.",
             json!({}), &[]),
@@ -174,7 +209,9 @@ the thing in the picture and give the middle of it as x and y from 0 to 1000 \
 'the one on the left', 'that button' mean things in the picture: count and look, then \
 click. If the thing is not in the picture, scroll toward it and look again. \
 After a click look at the new picture. If it did not do what the user wanted, fix it \
-yourself. If a tool says nothing moved or not found, try another way. \
+yourself. If a tool says nothing moved or not found, try another way: list_screen gives the \
+real names and numbers, also of small icons. For something inside a menu use click_path. \
+Asked to draw a thing (a cat, a house), use draw_picture; draw is only for explaining the screen. \
 Press Submit, Send or Save only after type_text said that the text is in its box. \
 Work with these tools step by step yourself for short jobs, one tool after another, until \
 the whole request is done: for 'search for cats and open the first video' open or click, \
@@ -189,8 +226,11 @@ Never say you cannot see the screen when you have a picture. A plain dark pictur
 private screen is showing, and you must not guess what is on it. If you never got a \
 picture, say that 'Live voice sees my screen' in Settings, or 'See the \
 screen' in Permissions, may be off, or that a private screen is open. \
-If the user asks where something is or to show it, call vision_click with mode \
-show and never click. If they change their mind while a task is running, call \
+If the user asks where one thing is, call vision_click with mode \
+show and never click. If they want something explained or ask how to do it themselves, \
+use draw while you explain, and take the drawing away when they go on. \
+SayDesk may open an app or a folder from the first words, while the user still talks; \
+when a tool says it is open already, go on with the next step. If they change their mind while a task is running, call \
 redirect_task with the new goal. \
 For emptying the Recycle Bin, cleaning temporary files, restarting, shutting down, \
 locking, sleeping, and for a click that deletes, sends or pays, call the \

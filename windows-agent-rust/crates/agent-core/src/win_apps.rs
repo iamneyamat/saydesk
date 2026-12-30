@@ -334,6 +334,39 @@ pub fn wait_for_app(name: &str, before: &[AppWindow], limit: Duration) -> Option
     }
 }
 
+/// After something was opened with one of these programs: wait for its
+/// window and bring it forward. SayDesk itself is mostly in the
+/// background (phone, voice), and Windows then leaves what it opens
+/// behind the app in front.
+pub fn follow(
+    before: &[AppWindow],
+    wanted: impl Fn(&AppWindow) -> bool,
+    limit: Duration,
+) -> Option<AppWindow> {
+    let started = Instant::now();
+    loop {
+        let now: Vec<AppWindow> = app_windows().into_iter().filter(&wanted).collect();
+        let waited = started.elapsed();
+        let front = front_handle();
+        // A new window, or a new tab: the title is another one.
+        let changed = now
+            .iter()
+            .find(|w| !before.iter().any(|b| b.handle == w.handle && b.title == w.title));
+        let found = changed
+            .or_else(|| now.iter().find(|w| w.handle == front && waited > Duration::from_millis(300)))
+            // The same page or place again: nothing to see from here.
+            .or_else(|| now.first().filter(|_| waited > Duration::from_millis(1500)));
+        if let Some(found) = found {
+            bring_to_front(found);
+            return Some(found.clone());
+        }
+        if waited > limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
 pub enum Closed {
     All(usize),
     /// Asked to close, but still there (usually "save changes?").

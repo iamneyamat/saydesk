@@ -1,49 +1,50 @@
-# agent-app — SayDesk v2 desktop app
+# agent-app
 
-Slint GUI (winit + software renderer), English only, simple words.
-Screens: Home (status, big Stop, activity), Pair phone (big QR + code
-+ relay), Connect AI, Live voice, Permissions, History, Away from home
-checklist, Settings. Tray icon with menu + status flyout window.
-Logical pixels + scrollable pages + wrapping text: no clipping or
-overlap at 100/125/150% (min window 880x580).
+The SayDesk program: windows, AI services and live voice. The work itself is in `agent-core`.
 
-Connect AI: built-in commands always work without AI. Gemini free key
-(Get free key -> AI Studio, paste, real tiny generateContent test),
-ChatGPT official Sign in with ChatGPT (dynamic_agent_client, PKCE,
-127.0.0.1:1455 callback, Responses API on the user's plan), Claude
-Code detection (no Claude login in this app; sign in inside Claude
-Code), Claude/OpenAI API keys with real test calls, optional
-Antigravity CLI (agy), Ollama detection. Every card shows honest
-status and the real provider error (status + message + fix hint).
-Keys/tokens: Windows Credential Manager via keyring (DPAPI-backed);
-never plain files, never logs.
+## Run
 
-Live voice: Gemini Live `gemini-live-1` over BidiGenerateContent,
-16 kHz PCM in / 24 kHz out, function calling to the core command
-dispatcher (housekeeping asks Yes/No first; a `do_task` tool runs
-multi-step jobs through the brain loop), explicit Start/Stop
-listening, Listening/Thinking/Working/Speaking state, transcript,
-free-limit guard (warn 12 min, stop 14:30, daily session count).
-PC mic/speaker via cpal on Windows; phone audio via the
-OVERLAY-VOICE.md bridge in `src/live/phone_voice.rs`, wired to the
-core session socket by `src/core_adapter.rs`.
-
-The real agent-core is the default backend (feature `core`): the app
-auto-starts the LAN server + relay on launch, typed/spoken goals run
-the core brain loop with progress/confirm/clarification in the GUI,
-and pairing/settings/history come from the core config and action
-log. `--mock` runs the standalone demo adapter instead.
-
-Build:
 ```
-cargo check -p agent-app
-cargo build --release -p agent-app   # Windows target for the exe
+cargo run -p agent-app              # the real thing
+cargo run -p agent-app -- --mock    # made-up data, touches nothing
+cargo run -p agent-app -- --help    # the command line: doctor, try, mcp
 ```
-Workspace release profile already strips + LTO. Expected exe size:
-Slint software-renderer class, roughly 13-20 MB before measuring the
-real Windows artifact (research budget); measure on CI
-(windows-latest, MSVC) and record it. Icon + PerMonitorV2 DPI
-manifest are embedded via winresource (assets/app.ico).
-Slint royalty-free licence: attribution via AboutSlint in Settings.
 
-See INTEGRATION.md for the core wiring and the honest stub list.
+## Where things are
+
+| Path | What |
+|---|---|
+| `ui/app.slint`, `ui/pages/` | The main window, one file per page |
+| `ui/notch.slint`, `src/notch.rs` | The notch, the three buttons and the bar |
+| `ui/overlay.slint`, `src/pointer.rs`, `src/marks.rs` | SayDesk's own pointer, and what the AI draws on the screen |
+| `ui/theme.slint`, `src/look.rs` | Colours, sizes, themes |
+| `ui/lang/` | Bangla for the texts in the `.slint` files |
+| `src/adapter.rs` | What the windows may ask of the core. `core_adapter.rs` is the real one, `MockAdapter` the made-up one |
+| `src/providers/` | ChatGPT, Claude, Gemini, Ollama and other services |
+| `src/live/` | Live voice with Gemini, see below |
+| `src/speech.rs` | Voice without Gemini: a Whisper model on this PC |
+| `src/mcp.rs` | Lets another AI program use this PC. Every step that matters asks the person first |
+
+## Live voice
+
+| File | What |
+|---|---|
+| `audio.rs` | Microphone and speaker. Uses the echo-free microphone of Windows when it has one |
+| `ear.rs` | Hears when somebody talks. Quiet is not sent |
+| `called.rs` | "Hey SayDesk", heard only on this PC. Off until the user switches it on |
+| `ahead.rs`, `early.rs` | Open an app, folder or site while the sentence is still going on (English only, needs the small model) |
+| `mod.rs` | The session with Gemini. Takes a cut line up again by itself, stops after 10 quiet minutes |
+| `tools.rs` | What Gemini may ask for |
+| `phone_voice.rs` | The same for the phone, see `phone-app/OVERLAY-VOICE.md` |
+
+## Two languages
+
+Everything inside the program is English. It becomes Bangla only on the way to a person: `Words.say(...)` in Slint, `forward()` in the core's `server.rs` for the phone. The words are in `agent-core/src/words_bn.txt`. Two tests fail when a text has no Bangla: `every_fixed_text_has_its_bangla` here and `words_cover` in the core.
+
+## Pictures of every page
+
+`cargo run -p agent-app --example shot` draws the pages into files, without opening a window.
+
+## Keys
+
+Keys and sign-ins are in Windows Credential Manager, never in a file or a log.

@@ -1,0 +1,17 @@
+<!-- The SayDesk mark, inside the part every launcher shape keeps. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.1"
+        android:scaleY="2.1"
+        android:translateX="28.8"
+        android:translateY="29">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M6,2.5h12A4,4 0 0 1 22,6.5v7a4,4 0 0 1 -4,4h-5.2L8.6,21.3a0.9,0.9 0 0 1 -1.5,-0.67V17.5H6a4,4 0 0 1 -4,-4v-7a4,4 0 0 1 4,-4ZM9.1,5.95a0.6,0.6 0 0 0 -0.78,0.78l2.9,7.3a0.6,0.6 0 0 0 1.13,-0.03l0.86,-2.53 2.53,-0.86a0.6,0.6 0 0 0 0.03,-1.13Z" />
+    </group>
+</vector>

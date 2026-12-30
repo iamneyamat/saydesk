@@ -321,7 +321,7 @@ pub fn detect_provider(base_input: &str, key: &str) -> DetectedProvider {
         (
             "Claude (OpenAI-compatible)",
             "https://api.anthropic.com/v1",
-            "Recognized from the key (sk-ant-...). The Claude card above is the direct way; this also works.",
+            "Recognized from the key (sk-ant-...). Claude key, further down, is the direct way; this also works.",
         )
     } else if key.starts_with("gsk_") {
         ("Groq", "https://api.groq.com/openai/v1", "Recognized from the key (gsk_...).")
@@ -331,7 +331,7 @@ pub fn detect_provider(base_input: &str, key: &str) -> DetectedProvider {
         (
             "Gemini (OpenAI-compatible)",
             "https://generativelanguage.googleapis.com/v1beta/openai",
-            "Recognized from the key (AIza...). The Gemini card above is the direct way; this also works.",
+            "Recognized from the key (AIza...). Gemini, further up, is the direct way; this also works.",
         )
     } else if key.starts_with("sk-proj-") || key.starts_with("sk-svcacct-") {
         ("OpenAI", "https://api.openai.com/v1", "Recognized from the key.")
@@ -538,6 +538,9 @@ fn suit(body: &mut serde_json::Value, error: &str) -> bool {
         }
         return body.remove("max_completion_tokens").is_some();
     }
+    if e.contains("stream") && body.remove("stream").is_some() {
+        return true;
+    }
     (e.contains("temperature") || e.contains("unsupported") || e.contains("not supported"))
         && body.remove("temperature").is_some()
 }
@@ -556,7 +559,7 @@ pub fn chat_completion(
         return Err(detected.note);
     }
     if model.trim().is_empty() {
-        return Err("Pick a model first (press List models, or type the model name).".into());
+        return Err("Pick a model first (press Show models, or type the name).".into());
     }
     let url = format!("{}/chat/completions", detected.base_url);
     let mut body = serde_json::json!({
@@ -565,6 +568,9 @@ pub fn chat_completion(
         "temperature": 0.2,
         "max_tokens": max_tokens,
     });
+    if super::listen::active() {
+        body["stream"] = true.into();
+    }
     let mut tries = 0;
     let resp = loop {
         let answer = super::call_with_retry(&detected.name, key, &|_| {}, || {
@@ -577,6 +583,12 @@ pub fn chat_completion(
             other => break other?,
         }
     };
+    if resp.content_type() == "text/event-stream" {
+        let reader = std::io::BufReader::new(resp.into_reader());
+        return super::listen::read_events(&detected.name, reader, |event| {
+            event["choices"][0]["delta"]["content"].as_str().unwrap_or("").to_string()
+        });
+    }
     let v: serde_json::Value = resp
         .into_json()
         .map_err(|_| format!("{} answered, but the answer was not clear.", detected.name))?;
@@ -595,8 +607,6 @@ pub struct TestOutcome {
     pub provider_name: String,
     pub base_url: String,
     pub model: String,
-    pub local: bool,
-    pub models: Vec<String>,
     pub message: String,
 }
 
@@ -626,11 +636,10 @@ pub fn test_custom_provider(
             detected.name
         ));
     }
-    let mut models: Vec<String> = Vec::new();
     let mut model = model_input.trim().to_string();
     if model.is_empty() {
         on_status(&format!("Asking {} which models you can use...", detected.name));
-        models = fetch_models(&detected.base_url, key)?;
+        let models = fetch_models(&detected.base_url, key)?;
         model = pick_default_model(&models).ok_or_else(|| {
             format!("{} listed no usable chat model for this key.", detected.name)
         })?;
@@ -661,8 +670,6 @@ pub fn test_custom_provider(
         provider_name: detected.name,
         base_url: detected.base_url,
         model,
-        local: detected.local,
-        models,
         message,
     })
 }
@@ -935,7 +942,6 @@ mod http_tests {
         let outcome = test_custom_provider(&base, "test-key", "", &|_| {}).unwrap();
         assert_eq!(outcome.model, "mock-chat-1");
         assert!(outcome.message.contains("works"), "{}", outcome.message);
-        assert!(outcome.local);
 
         // Wrong key: real status + provider message, key not echoed.
         let err = test_custom_provider(&base, "wrong-key-123", "mock-chat-1", &|_| {})

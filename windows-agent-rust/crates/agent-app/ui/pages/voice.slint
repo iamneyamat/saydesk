@@ -1,0 +1,235 @@
+// Voice: talk, read what was said, and choose who listens and how it
+// answers.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, TextBox, Section, Card, Field, PrimaryButton, GhostButton, DangerButton, TextButton, Segments, ToggleRow, SettingRow, OptionRow, VoiceTile, VoiceItem, Wave, Hint, Line, StatusLine } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+// The microphone: state, real level, start and stop. Also in the setup.
+export component TalkBox inherits HorizontalLayout {
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: !Desk.live-on ? @tr("Not listening") : Desk.live-muted ? @tr("Muted") : Words.say(Desk.live-state);
+            color: Theme.text;
+            font-size: Brand.t-heading;
+            font-weight: 600;
+        }
+        Hint {
+            text: Desk.live-muted ? @tr("SayDesk hears nothing until you press Unmute.")
+                : (Desk.hey-on && Desk.live-status == "Press Talk when you want to talk. Nothing is heard before that."
+                ? @tr("Press Talk, or say \"Hey SayDesk\".") : Words.say(Desk.live-status)) + (Desk.live-time-left != "" ? " " + Words.say(Desk.live-time-left) : "");
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Wave { level: Desk.live-level; on: Desk.live-on && !Desk.live-muted; }
+    }
+    VerticalLayout {
+        alignment: center;
+        if !Desk.live-on: PrimaryButton {
+            text: @tr("Talk");
+            has-icon: true;
+            icon: @image-url("../icons/mic.svg");
+            clicked => { Desk.live-start(); }
+        }
+        if Desk.live-on: HorizontalLayout {
+            spacing: 8px;
+            GhostButton {
+                text: Desk.live-muted ? @tr("Unmute") : @tr("Mute");
+                clicked => { Desk.live-mute(); }
+            }
+            DangerButton {
+                text: @tr("Stop");
+                clicked => { Desk.live-stop(); }
+            }
+        }
+    }
+}
+
+export component VoicePage inherits Page {
+    property <bool> local: Desk.voice-engine != "Gemini Live";
+    property <bool> whisper-bengali: Desk.voice-engine == "Whisper Bengali";
+    title: @tr("Voice");
+    Card { TalkBox { } }
+    if !root.local && !Desk.gemini-saved: SettingRow {
+        title: @tr("Live voice needs a Gemini key");
+        desc: @tr("It is free to get. Or let this PC listen by itself, further down.");
+        GhostButton {
+            text: @tr("Add a key");
+            clicked => { Desk.page = 2; }
+        }
+    }
+    if Desk.reviewing-voice: Card {
+        urgent: true;
+        Text {
+            text: @tr("Did it hear you right?");
+            color: Theme.text;
+            font-size: Brand.t-body;
+            font-weight: 600;
+        }
+        TextBox { label: @tr("Did it hear you right?"); text <=> Desk.voice-draft; height: 104px; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            PrimaryButton { text: @tr("Run it"); clicked => { Desk.run-draft(); } }
+            GhostButton { text: @tr("Throw away"); clicked => { Desk.clear-draft(); } }
+        }
+    }
+    if Desk.transcript.length > 0: Section {
+        title: @tr("What was said");
+        for line in Desk.transcript: HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: Words.say(line.who);
+                color: line.mine ? Theme.text : Theme.dim;
+                font-size: Brand.t-small;
+                width: 64px;
+            }
+            Text {
+                text: line.text;
+                color: Theme.text-2;
+                font-size: Brand.t-body;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+    Section {
+        title: @tr("Who listens");
+        OptionRow {
+            title: @tr("Gemini, live");
+            desc: @tr("You talk with each other, and it starts at once. Your voice goes to Google.");
+            selected: !root.local;
+            clicked => { if (!Desk.live-on && !Desk.installing-speech) { Desk.select-engine("Gemini Live"); } }
+        }
+        if !root.local: VerticalLayout {
+            padding-left: 30px;
+            SettingRow {
+                title: @tr("Start while I am still talking");
+                desc: @tr("A small model on this PC hears the first words and opens the app before you finish. Only for English so far.");
+                if Desk.hears-ahead: StatusLine { good: true; fits: true; text: @tr("On"); }
+                if !Desk.hears-ahead: GhostButton {
+                    text: Desk.installing-speech ? @tr("Downloading…") : @tr("Download, 141 MB");
+                    enabled: !Desk.installing-speech && !Desk.live-on;
+                    clicked => { Desk.install-speech("Whisper Base"); }
+                }
+            }
+        }
+        OptionRow {
+            title: @tr("This PC");
+            desc: @tr("Your voice stays here. No key and no cost. It writes down what you say, then does it.");
+            selected: root.local;
+            clicked => { if (!Desk.live-on && !Desk.installing-speech && !root.local) { Desk.select-engine("Whisper Bengali"); } }
+        }
+        if root.local: VerticalLayout {
+            padding-left: 30px;
+            spacing: 12px;
+            Segments {
+                label: @tr("Language");
+                items: [@tr("Bangla"), @tr("Other, light"), @tr("Other, better")];
+                current: root.whisper-bengali ? 0 : Desk.voice-engine == "Whisper Base" ? 1 : 2;
+                picked(i) => {
+                    if (!Desk.live-on && !Desk.installing-speech) {
+                        Desk.select-engine(i == 0 ? "Whisper Bengali" : i == 1 ? "Whisper Base" : "Whisper Small");
+                    }
+                }
+            }
+            Hint { text: Words.say(Desk.local-status); }
+            if !Desk.installing-speech && !Desk.live-on: HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    text: root.whisper-bengali ? @tr("Download, 424 MB") : Desk.voice-engine == "Whisper Small" ? @tr("Download, 465 MB") : @tr("Download, 141 MB");
+                    clicked => { Desk.install-speech(Desk.voice-engine); }
+                }
+            }
+            ToggleRow {
+                title: @tr("Show me the words first");
+                desc: @tr("You can correct them before anything runs.");
+                checked <=> Desk.check-words;
+                toggled(on) => { Desk.set-check-words(on); }
+            }
+        }
+    }
+    Section {
+        title: @tr("How it answers");
+        SettingRow {
+            title: @tr("Answers");
+            Segments {
+                label: @tr("Answers");
+                items: [@tr("Out loud"), @tr("In writing")];
+                current: Desk.set-speak-replies ? 0 : 1;
+                picked(i) => {
+                    Desk.set-speak-replies = i == 0;
+                    Desk.setting-toggled("speak_replies", i == 0);
+                }
+            }
+        }
+        if Desk.set-speak-replies: VerticalLayout {
+            spacing: 8px;
+            for row in [0, 1]: HorizontalLayout {
+                spacing: 8px;
+                for i in 4: VoiceTile {
+                    property <VoiceItem> voice: Desk.voices[row * 4 + i];
+                    name: self.voice.name;
+                    sound: self.voice.sound;
+                    selected: Desk.live-voice == self.voice.name;
+                    clicked => {
+                        Desk.live-voice = self.voice.name;
+                        Desk.setting-text("live_voice", self.voice.name);
+                    }
+                }
+            }
+            Hint { text: @tr("The new voice starts the next time you press Talk."); }
+        }
+        ToggleRow {
+            title: @tr("Say when a job is done");
+            desc: @tr("Says the result out loud on this PC.");
+            checked <=> Desk.set-voice-reply;
+            toggled(v) => { Desk.setting-toggled("voice_reply", v); }
+        }
+        ToggleRow {
+            title: @tr("Let it see the screen while you talk");
+            desc: @tr("So you can say \"this one\" and \"over here\". Pictures go to Google. Private screens are left out.");
+            checked <=> Desk.set-live-sees-screen;
+            toggled(v) => { Desk.setting-toggled("live_sees_screen", v); }
+        }
+    }
+    Section {
+        title: @tr("Talk from any app");
+        desc: @tr("Press these keys once to start and once to stop, or hold them while you speak.");
+        HorizontalLayout {
+            spacing: 8px;
+            Field {
+                text <=> Desk.hotkey-text;
+                placeholder-text: "Ctrl+Shift+Space";
+                width: 240px;
+                accepted(text) => { Desk.hotkey-save(text); }
+            }
+            GhostButton {
+                text: @tr("Save");
+                clicked => { Desk.hotkey-save(Desk.hotkey-text); }
+            }
+            Rectangle { }
+        }
+        if Desk.hotkey-status != "": Hint { text: Words.say(Desk.hotkey-status); }
+        if Desk.hears-ahead: ToggleRow {
+            title: @tr("Come when I say \"Hey SayDesk\"");
+            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
+            checked <=> Desk.hey-on;
+            toggled(on) => { Desk.set-hey(on); }
+        }
+        if !Desk.hears-ahead: SettingRow {
+            title: @tr("Come when I say \"Hey SayDesk\"");
+            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
+            GhostButton {
+                text: Desk.installing-speech ? @tr("Downloading…") : @tr("Download, 141 MB");
+                enabled: !Desk.installing-speech && !Desk.live-on;
+                clicked => { Desk.install-speech("Whisper Base"); }
+            }
+        }
+    }
+}

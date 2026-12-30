@@ -1,0 +1,173 @@
+// The first run: AI, voice, look, phone, try it. Navigation is decided
+// in wizard.rs; nothing inside a step leaves the setup.
+
+import { Brand, Theme, Words } from "theme.slint";
+import { PrimaryButton, GhostButton, Hint, Line, Card, SettingRow, Segments } from "controls.slint";
+import { Desk } from "state.slint";
+import { ChatGptRow, ClaudeCodeRow, GeminiRow } from "pages/ai.slint";
+import { TalkBox } from "pages/voice.slint";
+import { PairCode } from "pages/phone.slint";
+import { LookParts } from "pages/settings.slint";
+
+// Asked once, before voice or screen first go to a cloud AI.
+export component ConsentText inherits HorizontalLayout {
+    spacing: 8px;
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: @tr("May the AI see your screen and hear you?");
+            color: Theme.text;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Hint { text: @tr("Pictures of the screen go to the AI you connected while it works, and your voice while you talk. Private windows are left out. You are asked only once."); }
+    }
+    VerticalLayout {
+        alignment: center;
+        GhostButton { text: @tr("Not now"); clicked => { Desk.consent-decline(); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        PrimaryButton { text: @tr("Allow"); clicked => { Desk.consent-allow(); } }
+    }
+}
+
+export component Setup inherits Rectangle {
+    background: Theme.bg;
+    HorizontalLayout {
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            width: min(640px, root.width - 64px);
+            padding-top: 40px;
+            padding-bottom: 28px;
+            spacing: 24px;
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    // The same with and without the language beside it.
+                    min-height: 36px;
+                    Hint {
+                        text: @tr("{} of 5", Desk.wizard-step + 1);
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if Desk.wizard-step == 0: Segments {
+                        label: @tr("Language");
+                        items: ["English", "বাংলা"];
+                        current: Words.lang == "bn" ? 1 : 0;
+                        picked(i) => { Desk.language-picked(i == 1 ? "bn" : "en"); }
+                    }
+                }
+                Text {
+                    text: Desk.wizard-step == 0 ? @tr("Who should do the thinking?")
+                        : Desk.wizard-step == 1 ? @tr("Say something")
+                        : Desk.wizard-step == 2 ? @tr("How should it look?")
+                        : Desk.wizard-step == 3 ? @tr("Connect your phone")
+                        : @tr("Try it");
+                    color: Theme.text;
+                    font-size: Brand.t-title;
+                    font-weight: 600;
+                }
+                Text {
+                    text: Desk.wizard-step == 0 ? @tr("Opening apps, volume, timers and the like work without any AI. For bigger jobs, connect one of these.")
+                        : Desk.wizard-step == 1 ? @tr("Press Talk and say \"open Notepad\". The bars should move while you speak.")
+                        : Desk.wizard-step == 2 ? @tr("You can change this any time in Settings.")
+                        : Desk.wizard-step == 3 ? @tr("Then you can run this PC from the sofa, or from anywhere.")
+                        : @tr("These run for real, and are harmless.");
+                    color: Theme.dim;
+                    font-size: Brand.t-body;
+                    wrap: word-wrap;
+                }
+            }
+            steps := Flickable {
+                vertical-stretch: 1;
+                interactive: false;
+                content-width: self.width;
+                content-height: inside.preferred-height;
+                inside := VerticalLayout {
+                    width: steps.width;
+                    alignment: start;
+                    spacing: 16px;
+                    if Desk.wizard-step == 0: VerticalLayout {
+                        ChatGptRow { open: true; }
+                        ClaudeCodeRow { }
+                        GeminiRow { }
+                        VerticalLayout {
+                            padding-top: 12px;
+                            Hint { text: @tr("There are more under AI, later."); }
+                        }
+                    }
+                    if Desk.wizard-step == 1: VerticalLayout {
+                        spacing: 16px;
+                        Card { TalkBox { } }
+                        if Desk.consent-needed: ConsentText { }
+                        if !Desk.gemini-saved && Desk.voice-engine == "Gemini Live": Hint {
+                            text: @tr("Live voice needs a Gemini key. Go back to add one, or skip this: under Voice you can also let this PC listen by itself.");
+                        }
+                    }
+                    if Desk.wizard-step == 2: LookParts { }
+                    if Desk.wizard-step == 3: VerticalLayout {
+                        spacing: 16px;
+                        PairCode { }
+                        if Desk.phone-connected: Text {
+                            text: @tr("Your phone is connected.");
+                            color: Theme.success;
+                            font-size: Brand.t-body;
+                            font-weight: 600;
+                        }
+                    }
+                    if Desk.wizard-step == 4: VerticalLayout {
+                        spacing: 12px;
+                        SettingRow {
+                            title: @tr("How are the battery and the disk?");
+                            GhostButton { text: @tr("Ask"); clicked => { Desk.practice("system_info"); } }
+                        }
+                        Line { }
+                        SettingRow {
+                            title: @tr("Remind me in one minute");
+                            GhostButton { text: @tr("Start"); clicked => { Desk.practice("timer"); } }
+                        }
+                        Line { }
+                        SettingRow {
+                            title: @tr("Take a picture of the screen");
+                            GhostButton { text: @tr("Take it"); clicked => { Desk.practice("screenshot"); } }
+                        }
+                        if Desk.practice-status != "": Card {
+                            Text {
+                                text: Words.say(Desk.practice-status);
+                                color: Theme.text;
+                                font-size: Brand.t-body;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Hint { text: @tr("To stop anything at any time, press Esc twice."); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                if Desk.wizard-step > 0: GhostButton {
+                    text: @tr("Back");
+                    clicked => { Desk.wizard-back(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Desk.wizard-step < 4: GhostButton {
+                    text: @tr("Skip");
+                    clicked => { Desk.wizard-skip(); }
+                }
+                if Desk.wizard-step < 4: PrimaryButton {
+                    text: @tr("Next");
+                    clicked => { Desk.wizard-next(); }
+                }
+                if Desk.wizard-step == 4: PrimaryButton {
+                    text: @tr("Done");
+                    clicked => { Desk.wizard-finish(); }
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

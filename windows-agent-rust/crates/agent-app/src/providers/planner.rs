@@ -44,7 +44,6 @@ pub enum BrainOutcome {
     },
     /// Real provider error (status + provider message + fix hint).
     Error(String),
-    NoProvider,
 }
 
 #[derive(Clone, Debug)]
@@ -77,26 +76,6 @@ pub trait StepPlanner: Send + Sync {
 }
 
 
-/// User principle, encoded in every planner/live prompt: never say
-/// "sorry, can't" while a way exists.
-pub const NEVER_GIVE_UP_PRINCIPLE: &str = "\n\
-NEVER GIVE UP WHILE A WAY EXISTS:\n\
-- Never reply \"sorry, I can't\" while any way exists. If there is no \
-direct tool for the job, do it the human way: look at the screen, \
-vision-click the right buttons and menus, type what is needed, and \
-verify from the screen after each step, exactly like a person sitting \
-at the PC would.\n\
-- A missing command is never a reason to stop: open the app or website \
-that can do it and drive its UI. If one route fails, try another route \
-(menu instead of button, search instead of browsing, keyboard instead \
-of mouse) before even thinking of giving up.\n\
-- Refuse ONLY when it is truly impossible (for example unlocking a \
-locked PC, or hardware that does not exist) or unsafe without the \
-user's confirmation. For destructive actions, ask ONCE, clearly, and \
-after the user says yes, execute without asking again.\n\
-- When you truly cannot finish, say exactly what blocked you and what \
-the user can do, in simple words. Never a bare sorry.";
-
 pub const BRAIN_SYSTEM_PROMPT: &str = "\
 You are the brain of SayDesk. You control a Windows PC one step \
 at a time and verify from the screen after each step.\n\
@@ -109,7 +88,7 @@ Reply with ONLY one JSON object, no other text:\n\
 or {\"question\":\"one short question\"} when you must ask first,\n\
 or {\"cannot\":\"short plain reason\"} when it cannot be done.\n\
 Use only these commands: open_app(name), open_folder(path), \
-search_file(query), screenshot, volume(action,level), sleep, lock, \
+search_file(query), send_file(query: a file of the PC to the phone), screenshot, volume(action,level), sleep, lock, \
 close_app(name), clipboard_set(text), clipboard_get, open_url(url), \
 system_info, mouse_move(x,y), mouse_click(button,x,y,double), \
 mouse_scroll(amount,axis), vision_click(target), type_text(text), \
@@ -205,6 +184,7 @@ pub fn parse_brain_reply(text: &str) -> BrainOutcome {
 // Gemini (free key): primary planner model, fallback/vision model.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct GeminiPlanner {
     pub api_key: String,
 }
@@ -256,6 +236,7 @@ fn first_that_answers(
                 }
                 Err(e)
                     if e.contains("Could not reach")
+                        || e.contains("stopped early")
                         || ["429", "500", "503", "404"]
                             .iter()
                             .any(|c| e.contains(&format!("error {c}"))) =>
@@ -303,7 +284,7 @@ impl GeminiPlanner {
         let models = gemini_models();
         first_that_answers(models, &BUSY, Duration::from_secs(2), |model| {
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
             );
             let resp = super::call_with(0, "Gemini", &key, &|_| {}, || {
                 ureq::post(&url)
@@ -311,11 +292,17 @@ impl GeminiPlanner {
                     .timeout(MODEL_WAIT)
                     .send_json(body.clone())
             })?;
-            let v: serde_json::Value = resp.into_json().unwrap_or_default();
-            Ok(v["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string())
+            let reader = std::io::BufReader::new(resp.into_reader());
+            // A broken line counts like a busy model: the next one may do.
+            super::listen::read_events("Gemini", reader, |event| {
+                let parts = event["candidates"][0]["content"]["parts"].as_array();
+                parts
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["thought"].as_bool() != Some(true))
+                    .filter_map(|part| part["text"].as_str())
+                    .collect()
+            })
         })
     }
 }
@@ -345,6 +332,7 @@ impl StepPlanner for GeminiPlanner {
 // vision or core's capture; these plan from goal + context text.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct ChatGptPlanner {
     pub secrets: Arc<dyn SecretStore>,
 }
@@ -367,6 +355,7 @@ impl StepPlanner for ChatGptPlanner {
     }
 }
 
+#[derive(Clone)]
 pub struct ClaudeCodePlanner;
 impl StepPlanner for ClaudeCodePlanner {
     fn name(&self) -> &str {
@@ -387,6 +376,7 @@ impl StepPlanner for ClaudeCodePlanner {
     }
 }
 
+#[derive(Clone)]
 pub struct ClaudeApiPlanner {
     pub api_key: String,
 }
@@ -409,6 +399,7 @@ impl StepPlanner for ClaudeApiPlanner {
     }
 }
 
+#[derive(Clone)]
 pub struct OpenAiApiPlanner {
     pub api_key: String,
 }
@@ -431,6 +422,7 @@ impl StepPlanner for OpenAiApiPlanner {
     }
 }
 
+#[derive(Clone)]
 pub struct AgyPlanner;
 impl StepPlanner for AgyPlanner {
     fn name(&self) -> &str {
@@ -451,6 +443,7 @@ impl StepPlanner for AgyPlanner {
     }
 }
 
+#[derive(Clone)]
 pub struct OllamaPlanner {
     pub model: String,
 }
@@ -470,7 +463,7 @@ impl StepPlanner for OllamaPlanner {
     fn locate(&self, target: &str, shot: &Screenshot) -> Result<Option<Located>, String> {
         if !super::ollama::is_vision_model(&self.model) {
             return Err(format!(
-                "Local model {} cannot look at the screen. Download the recommended vision model ({}) in Connect AI, or connect Gemini.",
+                "Local model {} cannot look at the screen. Download the recommended vision model ({}) under AI, or connect Gemini.",
                 self.model,
                 super::ollama::RECOMMENDED_MODEL
             ));
@@ -506,6 +499,7 @@ pub fn parse_located(text: &str, target: &str) -> Option<Located> {
 // error, which the loop surfaces instead of pretending.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct CustomPlanner {
     pub settings: super::openai_compat::CustomSettings,
     pub api_key: String,
@@ -564,10 +558,11 @@ pub struct BrainInfo {
     pub planner: Option<Arc<dyn StepPlanner>>,
 }
 
-impl BrainInfo {
-    pub fn line(&self) -> String {
-        format!("AI: {}", self.name)
-    }
+/// Does Claude Code get the next job?
+pub fn claude_code_first(secrets: &Arc<dyn SecretStore>) -> bool {
+    super::CLAUDE_READY.load(std::sync::atomic::Ordering::Acquire)
+        && (super::model_choice("first").as_deref() == Some("claude_code")
+            || !super::chatgpt::saved_record(secrets).is_some_and(|r| r.plan_usage_enabled()))
 }
 
 pub fn pick_brain(secrets: &Arc<dyn SecretStore>) -> BrainInfo {
@@ -599,7 +594,7 @@ pub fn pick_brain_with(secrets: &Arc<dyn SecretStore>, private: bool) -> BrainIn
         }
         return BrainInfo {
             name: "private mode, no local model".into(),
-            strength_note: "Private mode is on, so cloud AI is blocked. Built-in commands and saved recipes work. Download the local model in Connect AI for new jobs.".into(),
+            strength_note: "Private mode is on, so cloud AI is blocked. Built-in commands and saved recipes work. Download the local model under AI for new jobs.".into(),
             planner: None,
         };
     }
@@ -781,8 +776,9 @@ impl ClaudeApiPlanner {
         }
         let body = serde_json::json!({
             "model": super::CLAUDE_API_MODEL,
-            "max_tokens": 4096,
+            "max_tokens": 8192,
             "system": system,
+            "stream": true,
             "messages": [{ "role": "user", "content": content }]
         });
         let key = self.api_key.clone();
@@ -793,9 +789,10 @@ impl ClaudeApiPlanner {
                 .timeout(Duration::from_secs(60))
                 .send_json(body.clone())
         })?;
-        let v: serde_json::Value = resp.into_json().unwrap_or_default();
-        // The answer may stand behind a block of thinking.
-        Ok(v["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect())
+        // Thinking comes under another name and is left out.
+        super::listen::read_events("Claude", std::io::BufReader::new(resp.into_reader()), |event| {
+            event["delta"]["text"].as_str().unwrap_or("").to_string()
+        })
     }
 }
 
@@ -810,6 +807,7 @@ impl OpenAiApiPlanner {
             "model": super::OPENAI_API_MODEL,
             "instructions": system,
             "input": openai_input(user, shot),
+            "stream": true,
         });
         let key = self.api_key.clone();
         let resp = super::call_with_retry("OpenAI", &key, &|_| {}, || {
@@ -818,17 +816,12 @@ impl OpenAiApiPlanner {
                 .timeout(Duration::from_secs(60))
                 .send_json(body.clone())
         })?;
-        let v: serde_json::Value = resp.into_json().unwrap_or_default();
-        // The answer sits in the message among the output items.
-        let text: String = v["output"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item["content"].as_array())
-            .flatten()
-            .filter_map(|part| part["text"].as_str())
-            .collect();
-        Ok(text)
+        super::listen::read_events("OpenAI", std::io::BufReader::new(resp.into_reader()), |event| {
+            match event["type"].as_str() {
+                Some("response.output_text.delta") => event["delta"].as_str().unwrap_or("").to_string(),
+                _ => String::new(),
+            }
+        })
     }
 }
 
@@ -941,8 +934,40 @@ mod core_impl {
             BrainOutcome::Error(e) => {
                 PlanOutcome::Error(ProviderError::transport("provider", e))
             }
-            BrainOutcome::NoProvider => PlanOutcome::NoProvider,
         }
+    }
+
+    /// The calls to an AI hold their thread until the answer is there.
+    /// On a thread of their own nobody waits for them who does not want
+    /// to: Stop works at once.
+    async fn apart<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        tokio::task::spawn_blocking(work).await.map_err(|_| "the question ended unexpectedly".into())
+    }
+
+    /// One question for the next step, heard while it is answered.
+    fn step_apart<'a, P: CoreStepPlanner + StepPlanner + Clone + 'static>(
+        planner: &'a P,
+        request: &StepRequest,
+        work: impl FnOnce(&P, &StepRequest) -> Result<agent_core::brain::StepDecision, String>
+            + Send
+            + 'static,
+    ) -> agent_core::platform::BoxFuture<'a, Result<agent_core::brain::StepDecision, ProviderError>>
+    {
+        let (own, request) = (planner.clone(), request.clone());
+        Box::pin(async move {
+            apart(move || {
+                let ear = request.listener.clone().map(|listener| {
+                    let identity = own.identity();
+                    Box::new(move |so_far: &str| (listener.0)(&identity, so_far)) as Box<dyn Fn(&str)>
+                });
+                super::super::listen::while_listening(ear, || work(&own, &request))
+            })
+            .await
+            .and_then(|answer| answer)
+            .map_err(|e| ProviderError::transport(StepPlanner::name(planner), e))
+        })
     }
 
     macro_rules! impl_core_planner {
@@ -955,8 +980,15 @@ mod core_impl {
                     &'a self,
                     text: &'a str,
                 ) -> agent_core::platform::BoxFuture<'a, PlanOutcome> {
-                    let outcome = StepPlanner::plan(self, text, "", None);
-                    Box::pin(async move { to_core(outcome) })
+                    let (planner, text) = (self.clone(), text.to_string());
+                    Box::pin(async move {
+                        apart(move || StepPlanner::plan(&planner, &text, "", None))
+                            .await
+                            .map_or_else(
+                                |e| PlanOutcome::Error(ProviderError::transport("provider", e)),
+                                to_core,
+                            )
+                    })
                 }
                 fn locate<'a>(
                     &'a self,
@@ -970,17 +1002,21 @@ mod core_impl {
                         bytes: capture.bytes.clone(),
                         format: capture.format.clone(),
                     };
-                    let result = StepPlanner::locate(self, target, &shot)
-                        .map(|found| {
-                            found.map(|l| CoreLocated {
-                                x1000: l.x1000,
-                                y1000: l.y1000,
-                                confidence: l.confidence,
-                                description: l.description,
+                    let (planner, target) = (self.clone(), target.to_string());
+                    Box::pin(async move {
+                        apart(move || StepPlanner::locate(&planner, &target, &shot))
+                            .await
+                            .and_then(|found| found)
+                            .map(|found| {
+                                found.map(|l| CoreLocated {
+                                    x1000: l.x1000,
+                                    y1000: l.y1000,
+                                    confidence: l.confidence,
+                                    description: l.description,
+                                })
                             })
-                        })
-                        .map_err(|e| ProviderError::transport(StepPlanner::name(self), e));
-                    Box::pin(async move { result })
+                            .map_err(|e| ProviderError::transport(StepPlanner::name(self), e))
+                    })
                 }
             }
         };
@@ -1035,24 +1071,22 @@ mod core_impl {
                     'a,
                     Result<agent_core::brain::StepDecision, ProviderError>,
                 > {
-                    let user = request.user_prompt(CoreStepPlanner::sees_screen(self));
-                    let shot = request.screen.as_ref().map(|c| Screenshot {
-                        bytes: c.bytes.clone(),
-                        format: c.format.clone(),
-                    });
                     let complete: fn(
                         &Self,
                         &str,
                         &str,
                         Option<&Screenshot>,
                     ) -> Result<String, String> = $complete;
-                    let result = decide(&user, |user| {
-                        complete(self, &request.system_prompt, user, shot.as_ref())
+                    step_apart(self, request, move |planner, request| {
+                        let user = request.user_prompt(CoreStepPlanner::sees_screen(planner));
+                        let shot = request.screen.as_ref().map(|c| Screenshot {
+                            bytes: c.bytes.clone(),
+                            format: c.format.clone(),
+                        });
+                        decide(&user, |user| {
+                            complete(planner, &request.system_prompt, user, shot.as_ref())
+                        })
                     })
-                    .map_err(|e| {
-                        ProviderError::transport(StepPlanner::name(self), e)
-                    });
-                    Box::pin(async move { result })
                 }
             }
         };
@@ -1130,39 +1164,38 @@ mod core_impl {
             'a,
             Result<agent_core::brain::StepDecision, ProviderError>,
         > {
-            let ask = |sees: bool, user: &str| {
-                let shot = request.screen.as_ref().filter(|_| sees).map(|c| Screenshot {
-                    bytes: c.bytes.clone(),
-                    format: c.format.clone(),
-                });
-                self.complete(&request.system_prompt, user, shot.as_ref())
-            };
-            let (base, model) = (&self.settings.base_url, &self.settings.model);
-            let sees = self.sees_screen();
-            let answer = match decide(&request.user_prompt(sees), |user| ask(sees, user)) {
-                Err(e)
-                    if sees
-                        && request.screen.is_some()
-                        && super::super::openai_compat::refused_picture(base, model, &e) =>
-                {
-                    decide(&request.user_prompt(false), |user| ask(false, user))
+            step_apart(self, request, |planner, request| {
+                let ask = |sees: bool, user: &str| {
+                    let shot = request.screen.as_ref().filter(|_| sees).map(|c| Screenshot {
+                        bytes: c.bytes.clone(),
+                        format: c.format.clone(),
+                    });
+                    planner.complete(&request.system_prompt, user, shot.as_ref())
+                };
+                let (base, model) = (&planner.settings.base_url, &planner.settings.model);
+                let sees = planner.sees_screen();
+                match decide(&request.user_prompt(sees), |user| ask(sees, user)) {
+                    Err(e)
+                        if sees
+                            && request.screen.is_some()
+                            && super::super::openai_compat::refused_picture(base, model, &e) =>
+                    {
+                        decide(&request.user_prompt(false), |user| ask(false, user))
+                    }
+                    other => other,
                 }
-                other => other,
-            };
-            let result = answer
-                .map_err(|e| ProviderError::transport(StepPlanner::name(self), e));
-            Box::pin(async move { result })
+            })
         }
     }
 
-    /// All connected brains for core's router (strongest first there).
-    /// Private mode keeps only loopback local brains.
     /// Is this command-line brain on the PC? Never in tests: a test
     /// must not hand the developer's real PC to a real AI.
     fn installed(name: &str) -> bool {
         !cfg!(test) && super::super::find_binary(name).is_some()
     }
 
+    /// All connected brains for core's router (strongest first there).
+    /// Private mode keeps only loopback local brains.
     pub fn brain_router(secrets: &Arc<dyn SecretStore>) -> BrainRouter {
         let mut planners: Vec<Arc<dyn CoreStepPlanner>> = Vec::new();
         // Private mode: cloud brains are not even offered to the
@@ -1310,6 +1343,7 @@ mod tests {
             screen_rect: (0, 0, 1000, 1000),
             window: None,
             notes: Vec::new(),
+            listener: None,
         };
         let step = tokio::runtime::Builder::new_current_thread()
             .build()

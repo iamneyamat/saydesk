@@ -1,0 +1,86 @@
+// The question SayDesk asks at the PC when another AI app wants to do
+// something that matters. Only a person can answer it: the app that
+// asked is told no when this window is closed or nobody answers.
+
+import { Brand, Theme, Words } from "theme.slint";
+import { PrimaryButton, GhostButton } from "controls.slint";
+
+export component AskWindow inherits Window {
+    default-font-family: Words.font;
+    title: "SayDesk asks";
+    icon: @image-url("../../../assets/logo.png");
+    always-on-top: true;
+    no-frame: true;
+    background: Theme.border;
+    width: 440px;
+    height: body.preferred-height + 2px;
+
+    /// The app that wants to do it, in its own words.
+    in property <string> who: "An AI app";
+    in property <string> question;
+    in property <string> yes-text: "Allow";
+    in property <int> seconds-left: 60;
+    /// A click or key that was already on its way when the window came
+    /// up must not answer the question.
+    in property <bool> ready: false;
+    callback answer(bool);
+
+    forward-focus: keys;
+    keys := FocusScope {
+        // Enter and Esc both mean no. Yes takes a click, or Tab to the
+        // button first.
+        key-pressed(event) => {
+            if (root.ready && (event.text == Key.Escape || event.text == Key.Return)) {
+                root.answer(false);
+            }
+            return accept;
+        }
+    }
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        background: Theme.card;
+        body := VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: @tr("{} wants to do this on your PC", root.who);
+                color: Theme.dim;
+                font-size: Brand.t-small;
+                wrap: word-wrap;
+            }
+            Text {
+                text: Words.say(root.question);
+                color: Theme.text;
+                font-size: Brand.t-heading;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 8px; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("No answer in {} s means no.", root.seconds-left);
+                    color: Theme.faint;
+                    font-size: Brand.t-small;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                GhostButton {
+                    text: Words.say(root.yes-text);
+                    enabled: root.ready;
+                    btn-min-width: 96px;
+                    clicked => { root.answer(true); }
+                }
+                PrimaryButton {
+                    text: @tr("No");
+                    enabled: root.ready;
+                    btn-min-width: 96px;
+                    clicked => { root.answer(false); }
+                }
+            }
+        }
+    }
+}

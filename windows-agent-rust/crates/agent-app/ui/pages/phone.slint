@@ -1,0 +1,146 @@
+// Phone: connect it, what goes to and fro, and reaching this PC from
+// outside.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Section, Field, GhostButton, PrimaryButton, StatusLine, ToggleRow, SettingRow, PhoneRow, Hint, Line, ChecklistItem } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+// The code to scan, and the same code to type. Also used in the setup.
+export component PairCode inherits HorizontalLayout {
+    spacing: 28px;
+    Rectangle {
+        width: 212px;
+        height: 212px;
+        background: #ffffff;
+        border-radius: Brand.r-md;
+        Image {
+            source: Desk.qr-image;
+            width: 196px;
+            height: 196px;
+            x: 8px;
+            y: 8px;
+            image-rendering: pixelated;
+        }
+    }
+    VerticalLayout {
+        spacing: 12px;
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: @tr("Open SayDesk on your phone and scan this.");
+            color: Theme.text;
+            font-size: Brand.t-body;
+            wrap: word-wrap;
+        }
+        Hint { text: @tr("Camera not working? Type this code:"); }
+        Text {
+            text: Desk.pairing-code;
+            color: Theme.text;
+            font-size: Brand.t-heading;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            wrap: char-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            GhostButton {
+                text: @tr("Copy code");
+                clicked => { Desk.copy-code(); }
+            }
+            GhostButton {
+                text: @tr("New code");
+                clicked => { Desk.new-code(); }
+            }
+        }
+        Hint {
+            text: Desk.pc-address == "" ? @tr("After a new code, every phone has to scan again.")
+                : @tr("After a new code, every phone has to scan again. This PC is at {}.", Desk.pc-address);
+            color: Theme.faint;
+        }
+    }
+}
+
+export component AwaySwitch inherits VerticalLayout {
+    spacing: 12px;
+    ToggleRow {
+        title: @tr("Reach this PC from anywhere");
+        desc: @tr("Over mobile data too. It goes through your own relay, locked so that the relay cannot read it.");
+        checked <=> Desk.relay-on;
+        toggled(on) => {
+            Desk.relay-wanted = on && Desk.relay-url == "";
+            if (!Desk.relay-wanted) { Desk.save-relay(on ? Desk.relay-url : ""); }
+        }
+    }
+    if Desk.relay-on: HorizontalLayout {
+        spacing: 8px;
+        Field {
+            placeholder-text: @tr("Relay address, like https://your-relay.workers.dev");
+            text <=> Desk.relay-url;
+            horizontal-stretch: 1;
+            accepted(text) => { Desk.save-relay(text); }
+        }
+        GhostButton {
+            text: @tr("Save");
+            clicked => { Desk.save-relay(Desk.relay-url); }
+        }
+    }
+    if Desk.relay-on: StatusLine {
+        good: Desk.relay-connected;
+        text: Desk.relay-connected ? @tr("Connected to the relay.")
+            : Desk.relay-problem != "" ? Desk.relay-problem
+            : Desk.relay-wanted ? @tr("Paste your relay address and save it.")
+            : @tr("Connecting to the relay…");
+    }
+}
+
+export component PhonePage inherits Page {
+    title: @tr("Phone");
+    PairCode { }
+    if Desk.phones.length > 0: VerticalLayout {
+        Text {
+            text: @tr("Your phones");
+            color: Theme.text;
+            font-size: Brand.t-heading;
+            font-weight: 600;
+        }
+        for phone[i] in Desk.phones: VerticalLayout {
+            PhoneRow {
+                phone: phone;
+                remove(id) => { Desk.remove-phone(id); }
+            }
+            if i < Desk.phones.length - 1: Line { }
+        }
+    }
+    Section {
+        title: @tr("Between phone and PC");
+        ToggleRow {
+            title: @tr("Copy on one, paste on the other");
+            desc: @tr("Text you copy goes to the other one by itself. Copies from a password manager stay here.");
+            checked <=> Desk.set-clipboard-sync;
+            toggled(on) => { Desk.setting-toggled("clipboard_sync", on); }
+        }
+        SettingRow {
+            title: @tr("Files");
+            desc: @tr("From the phone: press Share and choose SayDesk. From here: say \"send report.pdf to my phone\".");
+        }
+    }
+    Section {
+        title: @tr("Away from home");
+        AwaySwitch { }
+        for item in Desk.checklist: SettingRow {
+            title: Words.say(item.title);
+            desc: item.detail;
+            if !item.done: GhostButton {
+                text: @tr("Open settings");
+                clicked => { Desk.checklist-open(item.id); }
+            }
+            if item.done: StatusLine {
+                good: true;
+                fits: true;
+                text: @tr("Set");
+            }
+        }
+        Hint { text: @tr("On the same Wi-Fi, the phone can wake a sleeping PC. From outside it cannot, so leave the PC on when you go out."); }
+    }
+}

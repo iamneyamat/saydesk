@@ -1,1013 +1,633 @@
-/// App-এর সব লেখা এক জায়গায়: বাংলা আর English।
+/// Every word the app itself writes, in English and in Bangla.
 ///
-/// বাংলাটা মানুষের মুখের ভাষায় লেখা। connection, setting, command,
-/// permission, setup, live screen, click, button — এই শব্দগুলো বাংলা
-/// screen-এও English-এই থাকে, কারণ মানুষ এভাবেই বলে।
+/// The Bangla is the way people talk, with the English words they use
+/// anyway (connect, screen, file, button). Not a translation: when a
+/// line changes, say it again in Bangla, do not convert it.
 library;
 
 import '../state/command_delivery.dart' show SendResult;
 
 enum AppLanguage {
-  bangla('bn'),
-  english('en');
+  bangla('bn', 'বাংলা'),
+  english('en', 'English');
 
-  const AppLanguage(this.code);
+  const AppLanguage(this.code, this.ownName);
 
   final String code;
+  final String ownName;
 
-  static AppLanguage fromCode(String? code) =>
-      code == 'en' ? AppLanguage.english : AppLanguage.bangla;
-
-  /// কথা শোনার সময় কোন ভাষায় শুনবে।
-  String get speechLocaleId => this == AppLanguage.bangla ? 'bn_BD' : 'en_US';
+  /// Null for anything else: then the phone's own language decides.
+  static AppLanguage? fromCode(String? code) => switch (code) {
+    'bn' => bangla,
+    'en' => english,
+    _ => null,
+  };
 }
 
 class AppStrings {
-  const AppStrings._({
-    required this.tabCommand,
-    required this.tabLive,
-    required this.tabSettings,
-    required this.statusConnected,
-    required this.statusConnecting,
-    required this.statusDisconnected,
-    required this.statusSleeping,
-    required this.statusLocked,
-    required this.statusReconnecting,
-    required this.statusPcOffline,
-    required this.pcOfflineNote,
-    required this.pcOfflinePair,
-    required this.routeWifi,
-    required this.routeRelay,
-    required this.commandWaiting,
-    required this.commandKept,
-    required this.notDeliveredTemplate,
-    required this.wakeNote,
-    required this.pairTitle,
-    required this.pairIntro,
-    required this.qrEasiest,
-    required this.qrEasiestNote,
-    required this.scanQr,
-    required this.orManual,
-    required this.hostLabel,
-    required this.hostHelper,
-    required this.portLabel,
-    required this.portHelper,
-    required this.codeLabel,
-    required this.codeHint,
-    required this.codeHelper,
-    required this.connectButton,
-    required this.connectingButton,
-    required this.fillAllFields,
-    required this.hostEmpty,
-    required this.hostInvalid,
-    required this.codeEmpty,
-    required this.badPort,
-    required this.connectFailed,
-    required this.authFailed,
-    required this.qrInvalid,
-    required this.qrTitle,
-    required this.qrHint,
-    required this.cameraPermissionNote,
-    required this.commandHint,
-    required this.commandEmpty,
-    required this.sendButton,
-    required this.voiceTooltip,
-    required this.voiceListening,
-    required this.voiceUnavailable,
-    required this.voiceNoBangla,
-    required this.quickTitle,
-    required this.screenshot,
-    required this.volumeDown,
-    required this.volumeUp,
-    required this.mute,
-    required this.lockPc,
-    required this.sleepPc,
-    required this.lockConfirmTitle,
-    required this.lockConfirmBody,
-    required this.yesLock,
-    required this.sleepConfirmTitle,
-    required this.sleepConfirmBody,
-    required this.cancel,
-    required this.noButton,
-    required this.yesButton,
-    required this.yesSleep,
-    required this.suggestionsTitle,
-    required this.confirmTitle,
-    required this.confirmFallback,
-    required this.routineTitle,
-    required this.routineFallback,
-    required this.routineAllow,
-    required this.routineNotNow,
-    required this.stopButton,
-    required this.stopSent,
-    required this.notConnectedAction,
-    required this.refreshScreen,
-    required this.commandSent,
-    required this.logTitle,
-    required this.logEmpty,
-    required this.liveEmpty,
-    required this.liveOn,
-    required this.liveOff,
-    required this.liveFps,
-    required this.tapHint,
-    required this.lastFrameTemplate,
-    required this.clickSent,
-    required this.languageTitle,
-    required this.connectionTitle,
-    required this.pcNameLabel,
-    required this.addressLabel,
-    required this.reconnect,
-    required this.disconnect,
-    required this.unpair,
-    required this.unpairConfirmTitle,
-    required this.unpairConfirmBody,
-    required this.relayTitle,
-    required this.relayNote,
-    required this.modeDirect,
-    required this.modeRelay,
-    required this.relayUrlLabel,
-    required this.relayUrlHelper,
-    required this.relayUrlEmpty,
-    required this.relayUrlInvalid,
-    required this.relayCodeHelper,
-    required this.relaySettingsNote,
-    required this.providerTitle,
-    required this.providerIntro,
-    required this.providerActive,
-    required this.providerSetUpOnPc,
-    required this.providerBuiltInTitle,
-    required this.providerBuiltInDesc,
-    required this.providerGeminiTitle,
-    required this.providerGeminiDesc,
-    required this.providerClaudeCodeTitle,
-    required this.providerClaudeCodeDesc,
-    required this.providerClaudeApiTitle,
-    required this.providerClaudeApiDesc,
-    required this.providerChatGptTitle,
-    required this.providerChatGptDesc,
-    required this.providerOpenAiTitle,
-    required this.providerOpenAiDesc,
-    required this.providerAntigravityTitle,
-    required this.providerAntigravityDesc,
-    required this.providerLocalTitle,
-    required this.providerLocalDesc,
-    required this.aboutTitle,
-    required this.versionLabel,
-    required this.doneOk,
-    required this.doneFail,
-    required this.moreCommandsTitle,
-    required this.chipTimer10,
-    required this.chipTimerList,
-    required this.chipUndo,
-    required this.chipNextTab,
-    required this.chipPreviousTab,
-    required this.chipNewTab,
-    required this.chipZoomIn,
-    required this.chipZoomOut,
-    required this.chipZoomReset,
-    required this.chipUsage,
-    required this.chipShowMeWhere,
-    required this.cmdTimer10,
-    required this.cmdTimerList,
-    required this.cmdUndo,
-    required this.cmdNextTab,
-    required this.cmdPreviousTab,
-    required this.cmdNewTab,
-    required this.cmdZoomIn,
-    required this.cmdZoomOut,
-    required this.cmdZoomReset,
-    required this.cmdUsage,
-    required this.showMeWhereTemplate,
-    required this.showMeWhereTitle,
-    required this.showMeWhereBody,
-    required this.showMeWhereFieldHint,
-    required this.helpTitle,
-    required this.helpNote,
-    required this.catalogFromPcTemplate,
-    required this.catalogBuiltInTemplate,
-    required this.pausedTitle,
-    required this.resumeButton,
-    required this.pauseButton,
-    required this.redirectButton,
-    required this.redirectTitle,
-    required this.redirectHint,
-    required this.redirectedTemplate,
-    required this.stepsTitle,
-    required this.stopShort,
-    required this.noticeTitle,
-    required this.questionNoticeTitle,
-    required this.timerNoticeTitle,
-    required this.dismissButton,
-    required this.markedTemplate,
-    required this.viewLiveButton,
-    required this.clearMarkButton,
-    required this.pcSettingsTitle,
-    required this.pcSettingsNote,
-    required this.privateModeTitle,
-    required this.privateModeDesc,
-    required this.voiceReplyTitle,
-    required this.voiceReplyDesc,
-    required this.annotateOnlyTitle,
-    required this.annotateOnlyDesc,
-    required this.pauseOnInputTitle,
-    required this.pauseOnInputDesc,
-    required this.autonomyTitle,
-    required this.autonomyRisky,
-    required this.autonomyRiskyDesc,
-    required this.autonomyEvery,
-    required this.autonomyEveryDesc,
-    required this.autonomyNever,
-    required this.autonomyNeverDesc,
-    required this.customInstructionsTitle,
-    required this.customInstructionsHint,
-    required this.saveButton,
-    required this.settingsSavedPhoneOnly,
-    required this.settingsSentToPc,
-    required this.settingsFromPc,
-    required this.usageTitle,
-    required this.usageTodayTemplate,
-    required this.usageUnknown,
-    required this.refreshButton,
-    required this.pauseNotSupported,
-    required this.settingsNotAccepted,
-  });
+  const AppStrings._(this._bn);
 
-  final String tabCommand;
-  final String tabLive;
-  final String tabSettings;
-  final String statusConnected;
-  final String statusConnecting;
-  final String statusDisconnected;
-  final String statusSleeping;
-  final String statusLocked;
-  final String statusReconnecting;
-  final String statusPcOffline;
-  final String pcOfflineNote;
-  final String pcOfflinePair;
-  final String routeWifi;
-  final String routeRelay;
-  final String commandWaiting;
-  final String commandKept;
-  final String notDeliveredTemplate;
-  final String wakeNote;
-  final String pairTitle;
-  final String pairIntro;
-  final String qrEasiest;
-  final String qrEasiestNote;
-  final String scanQr;
-  final String orManual;
-  final String hostLabel;
-  final String hostHelper;
-  final String portLabel;
-  final String portHelper;
-  final String codeLabel;
-  final String codeHint;
-  final String codeHelper;
-  final String connectButton;
-  final String connectingButton;
-  final String fillAllFields;
-  final String hostEmpty;
-  final String hostInvalid;
-  final String codeEmpty;
-  final String badPort;
-  final String connectFailed;
-  final String authFailed;
-  final String qrInvalid;
-  final String qrTitle;
-  final String qrHint;
-  final String cameraPermissionNote;
-  final String commandHint;
-  final String commandEmpty;
-  final String sendButton;
-  final String voiceTooltip;
-  final String voiceListening;
-  final String voiceUnavailable;
-  final String voiceNoBangla;
-  final String quickTitle;
-  final String screenshot;
-  final String volumeDown;
-  final String volumeUp;
-  final String mute;
-  final String lockPc;
-  final String sleepPc;
-  final String lockConfirmTitle;
-  final String lockConfirmBody;
-  final String yesLock;
-  final String sleepConfirmTitle;
-  final String sleepConfirmBody;
-  final String cancel;
-  final String noButton;
-  final String yesButton;
-  final String yesSleep;
-  final String suggestionsTitle;
-  final String confirmTitle;
-  final String confirmFallback;
-  final String routineTitle;
-  final String routineFallback;
-  final String routineAllow;
-  final String routineNotNow;
-  final String stopButton;
-  final String stopSent;
-  final String notConnectedAction;
-  final String refreshScreen;
-  final String commandSent;
-  final String logTitle;
-  final String logEmpty;
-  final String liveEmpty;
-  final String liveOn;
-  final String liveOff;
-  final String liveFps;
-  final String tapHint;
-  final String lastFrameTemplate;
-  final String clickSent;
-  final String languageTitle;
-  final String connectionTitle;
-  final String pcNameLabel;
-  final String addressLabel;
-  final String reconnect;
-  final String disconnect;
-  final String unpair;
-  final String unpairConfirmTitle;
-  final String unpairConfirmBody;
-  final String relayTitle;
-  final String relayNote;
-  final String modeDirect;
-  final String modeRelay;
-  final String relayUrlLabel;
-  final String relayUrlHelper;
-  final String relayUrlEmpty;
-  final String relayUrlInvalid;
-  final String relayCodeHelper;
-  final String relaySettingsNote;
-  // AI provider status, read-only on the phone: every provider is
-  // set up on the PC (key, sign-in or local model). The phone
-  // cannot tell which ones are set up, so rows say so plainly.
-  final String providerTitle;
-  final String providerIntro;
-  final String providerActive;
-  final String providerSetUpOnPc;
-  final String providerBuiltInTitle;
-  final String providerBuiltInDesc;
-  final String providerGeminiTitle;
-  final String providerGeminiDesc;
-  final String providerClaudeCodeTitle;
-  final String providerClaudeCodeDesc;
-  final String providerClaudeApiTitle;
-  final String providerClaudeApiDesc;
-  final String providerChatGptTitle;
-  final String providerChatGptDesc;
-  final String providerOpenAiTitle;
-  final String providerOpenAiDesc;
-  final String providerAntigravityTitle;
-  final String providerAntigravityDesc;
-  final String providerLocalTitle;
-  final String providerLocalDesc;
-  final String aboutTitle;
-  final String versionLabel;
-  final String doneOk;
-  final String doneFail;
-  final String moreCommandsTitle;
-  final String chipTimer10;
-  final String chipTimerList;
-  final String chipUndo;
-  final String chipNextTab;
-  final String chipPreviousTab;
-  final String chipNewTab;
-  final String chipZoomIn;
-  final String chipZoomOut;
-  final String chipZoomReset;
-  final String chipUsage;
-  final String chipShowMeWhere;
-  final String cmdTimer10;
-  final String cmdTimerList;
-  final String cmdUndo;
-  final String cmdNextTab;
-  final String cmdPreviousTab;
-  final String cmdNewTab;
-  final String cmdZoomIn;
-  final String cmdZoomOut;
-  final String cmdZoomReset;
-  final String cmdUsage;
-  final String showMeWhereTemplate;
-  final String showMeWhereTitle;
-  final String showMeWhereBody;
-  final String showMeWhereFieldHint;
-  final String helpTitle;
-  final String helpNote;
-  final String catalogFromPcTemplate;
-  final String catalogBuiltInTemplate;
-  final String pausedTitle;
-  final String resumeButton;
-  final String pauseButton;
-  final String redirectButton;
-  final String redirectTitle;
-  final String redirectHint;
-  final String redirectedTemplate;
-  final String stepsTitle;
-  final String stopShort;
-  final String noticeTitle;
-  final String questionNoticeTitle;
-  final String timerNoticeTitle;
-  final String dismissButton;
-  final String markedTemplate;
-  final String viewLiveButton;
-  final String clearMarkButton;
-  final String pcSettingsTitle;
-  final String pcSettingsNote;
-  final String privateModeTitle;
-  final String privateModeDesc;
-  final String voiceReplyTitle;
-  final String voiceReplyDesc;
-  final String annotateOnlyTitle;
-  final String annotateOnlyDesc;
-  final String pauseOnInputTitle;
-  final String pauseOnInputDesc;
-  final String autonomyTitle;
-  final String autonomyRisky;
-  final String autonomyRiskyDesc;
-  final String autonomyEvery;
-  final String autonomyEveryDesc;
-  final String autonomyNever;
-  final String autonomyNeverDesc;
-  final String customInstructionsTitle;
-  final String customInstructionsHint;
-  final String saveButton;
-  final String settingsSavedPhoneOnly;
-  final String settingsSentToPc;
-  final String settingsFromPc;
-  final String usageTitle;
-  final String usageTodayTemplate;
-  final String usageUnknown;
-  final String refreshButton;
-  final String pauseNotSupported;
-  final String settingsNotAccepted;
-
-  String lastFrame(String time) => lastFrameTemplate.replaceAll('{time}', time);
-
-  String showMeWhere(String target) =>
-      showMeWhereTemplate.replaceAll('{target}', target);
-  String catalogFromPc(int count) =>
-      catalogFromPcTemplate.replaceAll('{count}', '$count');
-  String catalogBuiltIn(int count) =>
-      catalogBuiltInTemplate.replaceAll('{count}', '$count');
-  String notDelivered(String command) =>
-      notDeliveredTemplate.replaceAll('{command}', command);
-
-  String sendResult(SendResult result) => switch (result) {
-    SendResult.sent => commandSent,
-    SendResult.waiting => commandWaiting,
-    SendResult.kept => commandKept,
-    SendResult.notConnected => notConnectedAction,
-  };
-
-  String redirected(String goal) =>
-      redirectedTemplate.replaceAll('{goal}', goal);
-  String marked(String label) => markedTemplate.replaceAll('{label}', label);
-  String usageToday(int commands, int sessions) => usageTodayTemplate
-      .replaceAll('{commands}', '$commands')
-      .replaceAll('{sessions}', '$sessions');
+  static const bangla = AppStrings._(true);
+  static const english = AppStrings._(false);
 
   static AppStrings of(AppLanguage language) =>
       language == AppLanguage.bangla ? bangla : english;
 
-  static const AppStrings bangla = AppStrings._(
-    tabCommand: 'Command',
-    tabLive: 'Live screen',
-    tabSettings: 'Setting',
-    statusConnected: 'Connected আছে',
-    statusConnecting: 'Connect হচ্ছে…',
-    statusDisconnected: 'Connected নেই',
-    statusSleeping: 'PC Sleep-এ আছে',
-    statusLocked: 'PC Lock করা আছে',
-    statusReconnecting: 'আবার connect করার চেষ্টা চলছে…',
-    statusPcOffline: 'PC চালু নেই',
-    pcOfflineNote: 'PC এলেই নিজে connect হবে।',
-    pcOfflinePair: 'Relay চলছে, কিন্তু PC-তে SayDesk চালু নেই। PC-তে SayDesk খুলে আবার চেষ্টা করুন।',
-    routeWifi: 'একই Wi-Fi-তে',
-    routeRelay: 'বাইরে থেকে (relay)',
-    commandWaiting: 'এখন connection নেই। Connect হলেই পাঠানো হবে।',
-    commandKept: 'PC চালু নেই। 15 মিনিটের মধ্যে PC চালু হলে কাজটা হবে।',
-    notDeliveredTemplate: 'PC-তে পৌঁছায়নি: {command}',
-    wakeNote: 'PC জাগলে নিজে নিজেই আবার connect হবে।',
-    pairTitle: 'PC-র সঙ্গে connect করুন',
-    pairIntro:
-        'PC-তে SayDesk চালু করুন। সেখানে একটা QR code আর pairing code দেখাবে। '
-        'QR scan করুন, না হলে নিজে তথ্য বসান। '
-        'একই Wi-Fi-তে সরাসরি, আর বাইরে থেকে relay দিয়ে connect করা যাবে।',
-    qrEasiest: 'সবচেয়ে সহজ: QR scan করুন',
-    qrEasiestNote:
-        'IP, port, pairing code — কিছুই নিজে বসাতে হবে না। '
-        'PC window-র QR code-টা scan করলেই সব তথ্য নিজে নিজে চলে আসবে।',
-    scanQr: 'QR code scan করুন',
-    orManual: 'অথবা নিজে বসান',
-    hostLabel: 'PC-র IP address',
-    hostHelper: 'PC window-তে যে IP দেখাচ্ছে সেটা বসান।',
-    portLabel: 'Port',
-    portHelper: 'সাধারণত বদলাতে হয় না।',
-    codeLabel: 'Pairing code',
-    codeHint: 'PC-র screen-এ দেখানো code',
-    codeHelper: 'PC window-র বড় code-টা বসান। মাঝের dash না বসালেও চলবে।',
-    connectButton: 'Connect করুন',
-    connectingButton: 'Connect হচ্ছে…',
-    fillAllFields: 'IP address আর pairing code দুটোই বসান।',
-    hostEmpty: 'IP address খালি আছে। PC window-তে যে IP দেখাচ্ছে সেটা বসান।',
-    hostInvalid:
-        'IP address-এর ফরম্যাট ঠিক নেই। যেমন: 192.168.0.130 — '
-        'PC window-তে যে IP দেখাচ্ছে, হুবহু সেটাই বসান।',
-    codeEmpty: 'Pairing code খালি আছে। PC window-র বড় code-টা বসান।',
-    badPort: 'Port ঠিকমতো বসান, 1 থেকে 65535-এর মধ্যে একটা সংখ্যা হবে।',
-    connectFailed:
-        'PC-তে connect করা গেল না। দেখুন: phone আর PC একই Wi-Fi-তে আছে কিনা, '
-        'PC-তে SayDesk software চালু আছে কিনা, আর IP address ঠিক '
-        'বসিয়েছেন কিনা। তারপর আবার চেষ্টা করুন।',
-    authFailed:
-        'Pairing code মিলল না। PC-র screen-এ এখন যে code দেখাচ্ছে, সেটাই বসান।',
-    qrInvalid:
-        'এই QR code-টা SayDesk-এর না। PC-র screen-এর QR code-টাই scan করুন।',
-    qrTitle: 'QR code scan করুন',
-    qrHint: 'PC-র screen-এর QR code-এর দিকে camera ধরুন।',
-    cameraPermissionNote:
-        'Scan করতে camera permission লাগবে। Permission না দিলেও সমস্যা নেই, '
-        'নিজে code বসিয়ে connect করা যাবে।',
-    commandHint: 'এখানে command লিখুন। যেমন: Chrome খুলে YouTube চালাও',
-    commandEmpty: 'আগে command লিখুন, তারপর পাঠান চাপুন।',
-    sendButton: 'পাঠান',
-    voiceTooltip: 'কথা বলে command দিন',
-    voiceListening: 'শুনছি… কথা বলুন। শেষ হলে mic button-এ আবার চাপ দিন।',
-    voiceUnavailable:
-        'এই phone-এ voice command চালু করা যাচ্ছে না। Mic permission দেওয়া আছে '
-        'কিনা দেখুন। না হলে লিখেই command পাঠান।',
-    voiceNoBangla:
-        'এই phone-এ বাংলা voice নেই, তাই phone-এর নিজের ভাষায় শুনছি।',
-    quickTitle: 'Quick button',
-    screenshot: 'Screenshot',
-    volumeDown: 'Volume কমান',
-    volumeUp: 'Volume বাড়ান',
-    mute: 'Mute',
-    lockPc: 'PC Lock করুন',
-    sleepPc: 'PC Sleep-এ দিন',
-    lockConfirmTitle: 'PC Lock করবেন?',
-    lockConfirmBody:
-        'PC lock করলে phone থেকে unlock করা যাবে না। '
-        'PC-র সামনে গিয়ে PIN দিতে হবে। তবু lock করবেন?',
-    yesLock: 'হ্যাঁ, lock করুন',
-    sleepConfirmTitle: 'PC Sleep-এ যাবে',
-    sleepConfirmBody:
-        'PC sleep-এ গেলে connection কেটে যাবে, আর phone দিয়ে জাগানো '
-        'যাবে না। PC-র কাছে গিয়ে keyboard বা mouse ছুঁয়ে জাগাতে হবে। '
-        'তবু sleep-এ দেবেন?',
-    cancel: 'না, থাক',
-    noButton: 'না',
-    yesButton: 'হ্যাঁ',
-    yesSleep: 'হ্যাঁ, Sleep-এ দিন',
-    suggestionsTitle: 'এগুলোর একটা চেষ্টা করে দেখুন:',
-    confirmTitle: 'আপনার অনুমতি লাগবে',
-    confirmFallback: 'PC এই কাজটার জন্য আপনার অনুমতি চাইছে। অনুমতি দেবেন?',
-    routineTitle: 'PC একটা routine-এর কথা বলছে',
-    routineFallback: 'PC একটা routine চালু করার অনুমতি চাইছে। অনুমতি দেবেন?',
-    routineAllow: 'অনুমতি দিন',
-    routineNotNow: 'এখন না',
-    stopButton: 'সব কাজ এখনই বন্ধ করুন',
-    stopSent: 'Stop পাঠানো হয়েছে।',
-    notConnectedAction: 'আগে PC-র সঙ্গে connect করুন।',
-    refreshScreen: 'স্ক্রিনটি পুরোনো বা আড়াল করা আছে। লাইভ ভিউতে নতুন ছবি আসা পর্যন্ত অপেক্ষা করুন।',
-    commandSent: 'Command পাঠানো হয়েছে।',
-    logTitle: 'কী হলো',
-    logEmpty: 'এখনো কিছু হয়নি। Command পাঠালে এখানে দেখাবে।',
-    liveEmpty:
-        'এখনো PC-র ছবি আসেনি। Screenshot button চাপুন, অথবা live চালু করুন।',
-    liveOn: 'Live চালু',
-    liveOff: 'Live বন্ধ',
-    liveFps: 'প্রতি সেকেন্ডে ছবি',
-    tapHint:
-        'ছবিতে tap করলে PC-তে click যাবে। চেপে ধরে রাখলে right click যাবে।',
-    lastFrameTemplate: 'শেষ ছবি: {time}',
-    clickSent: 'Click পাঠানো হয়েছে।',
-    languageTitle: 'ভাষা / Language',
-    connectionTitle: 'Connection',
-    pcNameLabel: 'PC-র নাম',
-    addressLabel: 'Address',
-    reconnect: 'আবার connect করুন',
-    disconnect: 'Connection কাটুন',
-    unpair: 'এই PC বাদ দিন',
-    unpairConfirmTitle: 'PC বাদ দেবেন?',
-    unpairConfirmBody: 'Pairing তথ্য মুছে যাবে। পরে আবার QR scan করে বা code বসিয়ে connect করতে হবে।',
-    relayTitle: 'বাইরে থেকে connect (relay)',
-    relayNote:
-        'Relay URL দেওয়া নেই, তাই বাইরে থেকে connect করা যাচ্ছে না। '
-        'Pairing-এর সময় relay বেছে URL আর লম্বা pairing code বসান।',
-    modeDirect: 'একই Wi-Fi',
-    modeRelay: 'বাইরে থেকে (relay)',
-    relayUrlLabel: 'Relay URL',
-    relayUrlHelper: 'PC-তে relay setup-এর সময় পাওয়া ঠিকানাটা বসান।',
-    relayUrlEmpty: 'Relay URL খালি আছে। Relay setup-এর ঠিকানাটা বসান।',
-    relayUrlInvalid:
-        'Relay URL-টা ঠিক মনে হচ্ছে না। যেমন: '
-        'https://remote-pc-agent-signaling.ACCOUNT.workers.dev',
-    relayCodeHelper:
-        'PC window-র বড় code-টাই বসান। মাঝের dash না বসালেও চলবে।',
-    relaySettingsNote:
-        'Relay দিয়ে connect হলে mobile data-তেও চলবে, বাসার shared IP '
-        'হলেও সমস্যা নেই। PC-র window-তে relay URL বসিয়ে QR code আবার '
-        'scan করলেই phone relay দিয়ে connect হবে।',
-    providerTitle: 'AI provider — PC-তে setup করা',
-    providerIntro:
-        'সব provider PC-তেই setup হয়: API key, sign-in, local model — '
-        'সব PC-র window-তে। Phone-এ key বসাতে হয় না, বসানোর জায়গাও '
-        'নেই। কোনটা setup করা আছে এই phone থেকে বোঝা যায় না; PC '
-        'window-তে দেখুন। কাজের সময় কোন AI চলছে, Command tab-এ '
-        'PC নিজেই জানিয়ে দেয়।',
-    providerActive: 'চালু আছে',
-    providerSetUpOnPc: 'PC-তে setup করুন',
-    providerBuiltInTitle: 'Built-in command (কোনো AI না)',
-    providerBuiltInDesc:
-        'সবসময় চলে। Internet বা key লাগে না। App যে command চেনে, '
-        'সেগুলো PC-তেই হয়ে যায়। না চিনলে app সোজা বলবে বুঝতে '
-        'পারেনি, আন্দাজে কিছু করবে না।',
-    providerGeminiTitle: 'Gemini · টেক্সট ও লাইভ ভয়েস',
-    providerGeminiDesc:
-        'পিসির Connect AI থেকে Gemini API কী যোগ করুন। ব্যবহারসীমা ও খরচ '
-        'আপনার Google প্রজেক্টের ওপর নির্ভর করে। লাইভ ভয়েস চালালে অডিও, '
-        'আর অনুমতি দিলে প্রয়োজনীয় স্ক্রিনশট ও নির্দেশনা Google-এ পাঠানো হয়।',
-    providerClaudeCodeTitle: 'Claude Code (আপনার plan)',
-    providerClaudeCodeDesc:
-        'PC-তে Claude Code বসিয়ে নিজের plan দিয়ে sign in করতে হয়। '
-        'ব্যবহার আপনার plan-এর limit থেকেই যাবে।',
-    providerClaudeApiTitle: 'Claude API key',
-    providerClaudeApiDesc:
-        'নিজের Claude API key PC-র window-তে বসাতে হয়। খরচ আপনার '
-        'key-র হবে।',
-    providerChatGptTitle: 'ChatGPT (আপনার plan দিয়ে sign in)',
-    providerChatGptDesc:
-        'PC-তে নিজের ChatGPT plan দিয়ে sign in করতে হয়। ব্যবহার '
-        'আপনার plan-এর limit থেকেই যাবে।',
-    providerOpenAiTitle: 'OpenAI API key',
-    providerOpenAiDesc:
-        'নিজের OpenAI API key PC-র window-তে বসাতে হয়। খরচ আপনার '
-        'key-র হবে।',
-    providerAntigravityTitle: 'Antigravity CLI (optional)',
-    providerAntigravityDesc:
-        'PC-তে Antigravity CLI (agy) থাকলে app সেটা দিয়ে text '
-        'command-এর সাহায্য নিতে পারে।',
-    providerLocalTitle: 'Ollama local model (PC-তেই চলে)',
-    providerLocalDesc:
-        'Model PC-তেই চলে, তাই command বাইরে যায় না। গতি PC-র '
-        'শক্তির (RAM/GPU) ওপর নির্ভর করে। PC-তে Ollama বসিয়ে model '
-        'নামাতে হয়।',
-    aboutTitle: 'App সম্পর্কে',
-    versionLabel: 'Version',
-    doneOk: 'হয়ে গেছে।',
-    doneFail: 'কাজটা হয়নি।',
-    moreCommandsTitle: 'আরো command',
-    chipTimer10: '10 মিনিটের timer',
-    chipTimerList: 'Timer তালিকা',
-    chipUndo: 'Undo',
-    chipNextTab: 'পরের tab',
-    chipPreviousTab: 'আগের tab',
-    chipNewTab: 'নতুন tab',
-    chipZoomIn: 'Zoom বাড়ান',
-    chipZoomOut: 'Zoom কমান',
-    chipZoomReset: 'Zoom reset',
-    chipUsage: 'আজকের usage',
-    chipShowMeWhere: 'কোথায় আছে দেখাও',
-    cmdTimer10: '১০ মিনিটের timer দাও',
-    cmdTimerList: 'timer list',
-    cmdUndo: 'আগের কাজ ফেরত নাও',
-    cmdNextTab: 'পরের tab',
-    cmdPreviousTab: 'আগের tab',
-    cmdNewTab: 'নতুন tab খোলো',
-    cmdZoomIn: 'zoom বাড়াও',
-    cmdZoomOut: 'zoom কমাও',
-    cmdZoomReset: 'zoom reset',
-    cmdUsage: 'usage দেখাও',
-    showMeWhereTemplate: '{target} কোথায় আছে দেখাও',
-    showMeWhereTitle: 'কী খুঁজে দেখাব?',
-    showMeWhereBody:
-        'PC click করবে না, জায়গাটা Live screen-এ দাগ দিয়ে দেখাবে।',
-    showMeWhereFieldHint: 'যেমন: Save button',
-    helpTitle: 'সব command',
-    helpNote:
-        'কোনো command-এ tap করলে উদাহরণটা উপরের বাক্সে বসবে। বদলে নিয়ে পাঠান।',
-    catalogFromPcTemplate: 'তালিকাটা PC থেকেই এসেছে ({count}টা command)।',
-    catalogBuiltInTemplate: 'PC তালিকা পাঠায়নি, তাই app-এর ভেতরের তালিকা দেখাচ্ছে ({count}টা command)।',
-    pausedTitle: 'কাজ থেমে আছে',
-    resumeButton: 'আবার চালান',
-    pauseButton: 'থামান',
-    redirectButton: 'কাজ বদলান',
-    redirectTitle: 'নতুন কাজটা কী?',
-    redirectHint: 'যেমন: Chrome বন্ধ করে Notepad খোলো',
-    redirectedTemplate: 'কাজ বদলে গেছে: {goal}',
-    stepsTitle: 'এ পর্যন্ত যা হলো',
-    stopShort: 'Stop',
-    noticeTitle: 'PC থেকে খবর',
-    questionNoticeTitle: 'PC জানতে চাইছে',
-    timerNoticeTitle: 'Timer শেষ',
-    dismissButton: 'বন্ধ করুন',
-    markedTemplate: 'দাগ দেওয়া হয়েছে: {label}',
-    viewLiveButton: 'Live screen দেখুন',
-    clearMarkButton: 'দাগ সরান',
-    pcSettingsTitle: 'PC-র setting',
-    pcSettingsNote:
-        'এখানে বদলালে PC-তে পাঠানো হয়। PC window-তেও একই setting আছে।',
-    privateModeTitle: 'Private mode',
-    privateModeDesc: 'চালু থাকলে screen-এর ছবি PC-র বাইরে যাবে না। শুধু PC-র ভেতরের AI আর built-in command চলবে।',
-    voiceReplyTitle: 'Voice reply',
-    voiceReplyDesc: 'কাজ শেষ হলে PC নিজে মুখে ফলটা বলবে।',
-    annotateOnlyTitle: 'শুধু দেখাও, click কোরো না',
-    annotateOnlyDesc: 'চালু থাকলে PC জায়গাটা দাগ দিয়ে দেখাবে, click করবে না।',
-    pauseOnInputTitle: 'আমি PC ব্যবহার করলে থামো',
-    pauseOnInputDesc: 'কাজের মাঝে আপনি mouse বা keyboard ধরলে PC থেমে যাবে, হাত সরালে আবার চলবে।',
-    autonomyTitle: 'কতটা জিজ্ঞেস করে করবে',
-    autonomyRisky: 'শুধু ঝুঁকির কাজে জিজ্ঞেস করো',
-    autonomyRiskyDesc:
-        'সাধারণ কাজ নিজে করবে। Lock, delete-এর মতো কাজে আগে জিজ্ঞেস করবে।',
-    autonomyEvery: 'প্রতিটা কাজে জিজ্ঞেস করো',
-    autonomyEveryDesc: 'যে কাজে কিছু বদলায়, প্রতিবার আগে আপনার অনুমতি নেবে।',
-    autonomyNever: 'শুধু ধ্বংসাত্মক কাজে জিজ্ঞেস করো',
-    autonomyNeverDesc: 'বেশিরভাগ কাজ জিজ্ঞেস না করেই করবে। Delete, shutdown-এর মতো কাজে তবু জিজ্ঞেস করবে।',
-    customInstructionsTitle: 'আপনার নিজের নিয়ম',
-    customInstructionsHint: 'যেমন: email সবসময় Chrome-এ খুলবে',
-    saveButton: 'Save করুন',
-    settingsSavedPhoneOnly: 'এই phone-এ save হয়েছে। PC এখনো setting নেয়নি — PC app update করে আবার চেষ্টা করুন।',
-    settingsSentToPc: 'PC-তে পাঠানো হয়েছে।',
-    settingsFromPc: 'Setting PC থেকেই এসেছে।',
-    usageTitle: 'আজকের usage',
-    usageTodayTemplate: 'আজ: {commands}টা command, {sessions}টা live session।',
-    usageUnknown: 'PC এখনো আজকের usage পাঠায়নি।',
-    refreshButton: 'আবার জানুন',
-    pauseNotSupported: 'PC app এটা মেনে নেয়নি। PC app update করে আবার চেষ্টা করুন, না হলে Stop চাপুন।',
-    settingsNotAccepted: 'PC settingটা নেয়নি। এই phone-এ save আছে।',
+  final bool _bn;
+  bool get isBangla => _bn;
+
+  String _t(String en, String bn) => _bn ? bn : en;
+
+  // --- Everywhere ---
+  String get tabTalk => _t('Talk', 'কথা');
+  String get tabScreen => _t('Screen', 'Screen');
+  String get tabSettings => _t('Settings', 'Settings');
+  String get cancel => _t('Cancel', 'থাক');
+  String get close => _t('Close', 'বন্ধ করুন');
+  String get no => _t('No', 'না');
+  String get yes => _t('Yes', 'হ্যাঁ');
+  String get save => _t('Save', 'Save করুন');
+  String get delete => _t('Delete', 'মুছে দিন');
+  String get stop => _t('Stop', 'থামান');
+  String get stopEverything => _t('Stop everything', 'সব থামান');
+  String get stopSent => _t('Told the PC to stop.', 'PC-কে থামতে বলেছি।');
+  String get done => _t('Done.', 'হয়ে গেছে।');
+  String get didNotWork => _t('That did not work.', 'কাজটা হলো না।');
+
+  // --- The connection ---
+  String get connected => _t('Connected', 'Connect আছে');
+  String get connecting => _t('Connecting…', 'Connect হচ্ছে…');
+  String get reconnecting =>
+      _t('Connecting again…', 'আবার connect করার চেষ্টা করছি…');
+  String get disconnected => _t('Not connected', 'Connect নেই');
+  String get pcOffline =>
+      _t('The PC is off or asleep', 'PC বন্ধ বা ঘুমিয়ে আছে');
+  String get pcOfflineNote => _t(
+    'It connects by itself when the PC is back.',
+    'PC চালু হলেই নিজে নিজে connect হয়ে যাবে।',
+  );
+  String get sleeping => _t('The PC is asleep', 'PC ঘুমিয়ে আছে');
+  String get locked => _t('The PC is locked', 'PC lock করা');
+  String get lockedNote => _t(
+    'Unlock it at the PC first. Until then it cannot open or click anything.',
+    'আগে PC-তে গিয়ে unlock করুন। তার আগে কিছু খোলা বা click করা যাবে না।',
+  );
+  String get overWifi => _t('same Wi-Fi', 'একই Wi-Fi');
+  String get overRelay => _t('through the internet', 'internet দিয়ে');
+  String get connectFirst =>
+      _t('Connect to the PC first.', 'আগে PC-র সাথে connect করুন।');
+  String get waitNote => _t(
+    'What you send now goes out once the PC is back.',
+    'এখন যা পাঠাবেন, connect হলেই চলে যাবে।',
+  );
+  String get reconnect => _t('Connect again', 'আবার connect করুন');
+  String get disconnect => _t('Disconnect', 'Connection কেটে দিন');
+  String get wakePc => _t('Wake the PC', 'PC জাগান');
+  String get wakeSent => _t(
+    'Wake signal sent. A PC that allows it is up in about half a minute.',
+    'জাগার signal পাঠিয়েছি। PC-তে চালু করা থাকলে আধা মিনিটে জেগে উঠবে।',
+  );
+  String get wakeOnlyWifi => _t(
+    'Waking works only when the phone is on the same Wi-Fi as the PC.',
+    'Phone আর PC একই Wi-Fi-তে থাকলে তবেই এখান থেকে জাগানো যায়।',
+  );
+  String get wrongCode => _t(
+    'The code on the PC has changed. Remove this PC and scan the QR code again.',
+    'PC-র code বদলে গেছে। এই PC-টা বাদ দিয়ে QR code আবার scan করুন।',
+  );
+  String get voiceLost =>
+      _t('The connection to the PC was lost.', 'PC-র connection কেটে গেছে।');
+  String get addressLabel => _t('Address', 'Address');
+
+  // --- Sending something to do ---
+  String get waitingToSend => _t(
+    'No connection right now. It goes out as soon as the PC is back.',
+    'এখন connection নেই। Connect হলেই পাঠিয়ে দেব।',
+  );
+  String get keptForPc => _t(
+    'The PC is off. It will do this if it is back within 15 minutes.',
+    'PC বন্ধ। 15 মিনিটের মধ্যে চালু হলে কাজটা করে দেবে।',
+  );
+  String notDelivered(String command) =>
+      _t('Did not reach the PC: $command', 'PC পর্যন্ত যায়নি: $command');
+  String get sent => _t('Sent.', 'পাঠিয়েছি।');
+
+  String sendResult(SendResult result) => switch (result) {
+    SendResult.sent => sent,
+    SendResult.waiting => waitingToSend,
+    SendResult.kept => keptForPc,
+    SendResult.notConnected => connectFirst,
+  };
+
+  // --- Pairing ---
+  String get pairTitle =>
+      _t('Connect to your PC', 'আপনার PC-র সাথে connect করুন');
+  String get pairIntro => _t(
+    'Open SayDesk on the PC and go to Phone. Scan the QR code you see there.',
+    'PC-তে SayDesk খুলে Phone-এ যান। ওখানে যে QR code দেখবেন, সেটা scan করুন।',
+  );
+  String get scanQr => _t('Scan the QR code', 'QR code scan করুন');
+  String get orManual => _t('Type it in instead', 'Scan না করে লিখে দিন');
+  String get sameWifi => _t('Same Wi-Fi', 'একই Wi-Fi');
+  String get fromAnywhere => _t('From anywhere', 'যেকোনো জায়গা থেকে');
+  String get hostLabel => _t('IP address of the PC', 'PC-র IP address');
+  String get hostHelper => _t(
+    'It is under the QR code on the PC.',
+    'PC-তে QR code-এর নিচেই লেখা আছে।',
+  );
+  String get hostEmpty => _t(
+    'Type the IP address first. It is under the QR code on the PC.',
+    'আগে IP address লিখুন। PC-তে QR code-এর নিচেই লেখা আছে।',
+  );
+  String get hostInvalid => _t(
+    'This is not an IP address. It looks like 192.168.0.130.',
+    'এটা IP address-এর মতো না। দেখতে এমন হবে: 192.168.0.130',
+  );
+  String get portLabel => _t('Port', 'Port');
+  String get badPort =>
+      _t('A number from 1 to 65535.', '1 থেকে 65535-এর মধ্যে একটা সংখ্যা।');
+  String get codeLabel => _t('Pairing code', 'Pairing code');
+  String get codeHelper => _t(
+    'The code on the PC. The dashes are not needed.',
+    'PC-তে যে code দেখাচ্ছে। মাঝের dash না দিলেও চলবে।',
+  );
+  String get codeEmpty =>
+      _t('Type the code from the PC first.', 'আগে PC-র code-টা লিখুন।');
+  String get relayUrlLabel => _t('Relay address', 'Relay address');
+  String get relayUrlHelper => _t(
+    'It is on the Phone page of SayDesk on the PC.',
+    'PC-র SayDesk-এ Phone page-এ পাবেন।',
+  );
+  String get relayUrlEmpty =>
+      _t('Type the relay address first.', 'আগে relay address লিখুন।');
+  String get relayUrlInvalid => _t(
+    'This is not a web address. It begins with https://',
+    'এটা web address-এর মতো না। শুরুতে https:// থাকবে।',
+  );
+  String get connect => _t('Connect', 'Connect করুন');
+  String get connectFailed => _t(
+    'The PC did not answer. Is SayDesk open on it, and are both on the same Wi-Fi?',
+    'PC থেকে সাড়া পেলাম না। PC-তে SayDesk খোলা আছে তো? দুটো একই Wi-Fi-তে আছে?',
+  );
+  String get codeDidNotMatch => _t(
+    'The code did not match. Use the one the PC shows now.',
+    'Code মেলেনি। PC-তে এখন যেটা দেখাচ্ছে সেটা দিন।',
+  );
+  String get noRelay => _t(
+    'There is no relay address, so the phone can reach the PC only on the same Wi-Fi.',
+    'Relay address দেওয়া নেই। তাই একই Wi-Fi ছাড়া PC-কে পাওয়া যাবে না।',
+  );
+  String get pcOfflinePair => _t(
+    'The internet way works, but SayDesk is not open on the PC. Open it and try again.',
+    'Internet ঠিক আছে, কিন্তু PC-তে SayDesk খোলা নেই। খুলে আবার চেষ্টা করুন।',
+  );
+  String get qrInvalid => _t(
+    'That is not a SayDesk code. Scan the one on the PC.',
+    'এটা SayDesk-এর code না। PC-তে যেটা দেখাচ্ছে সেটা scan করুন।',
+  );
+  String get qrHint => _t(
+    'Point the camera at the QR code on the PC.',
+    'PC-র QR code-টার দিকে camera ধরুন।',
+  );
+  String get cameraNeeded => _t(
+    'The camera is not allowed. Allow it in the phone settings, or go back and type the code.',
+    'Camera-র permission নেই। Phone-এর settings থেকে দিন, না হলে পেছনে গিয়ে code লিখে দিন।',
   );
 
-  static const AppStrings english = AppStrings._(
-    tabCommand: 'Command',
-    tabLive: 'Live screen',
-    tabSettings: 'Settings',
-    statusConnected: 'Connected',
-    statusConnecting: 'Connecting…',
-    statusDisconnected: 'Not connected',
-    statusSleeping: 'PC is sleeping',
-    statusLocked: 'PC is locked',
-    statusReconnecting: 'Trying to connect again…',
-    statusPcOffline: 'The PC is off or asleep',
-    pcOfflineNote: 'It connects by itself when the PC is back.',
-    pcOfflinePair: 'The relay works, but SayDesk is not running on the PC. Open SayDesk on the PC and try again.',
-    routeWifi: 'On your Wi-Fi',
-    routeRelay: 'From outside, through the relay',
-    commandWaiting: 'No connection right now. It will be sent when the PC is connected again.',
-    commandKept: 'The PC is off or asleep. It will run if the PC is back within 15 minutes.',
-    notDeliveredTemplate: 'Did not reach the PC: {command}',
-    wakeNote: 'It will reconnect by itself when the PC wakes up.',
-    pairTitle: 'Connect to your PC',
-    pairIntro:
-        'Open SayDesk on your PC. It will show a QR code and a pairing code. '
-        'Scan the QR code, or type the details yourself. '
-        'Connect directly on the same Wi-Fi, or from outside through the relay.',
-    qrEasiest: 'Easiest: scan the QR code',
-    qrEasiestNote:
-        'No need to type the IP, port or pairing code yourself. '
-        'Scan the QR code in the PC window and everything fills in by itself.',
-    scanQr: 'Scan QR code',
-    orManual: 'Or type it yourself',
-    hostLabel: 'PC IP address',
-    hostHelper: 'Type the IP shown in the PC window.',
-    portLabel: 'Port',
-    portHelper: 'You usually do not need to change this.',
-    codeLabel: 'Pairing code',
-    codeHint: 'The code shown on the PC screen',
-    codeHelper:
-        'Type the big code shown in the PC window. The dashes are optional.',
-    connectButton: 'Connect',
-    connectingButton: 'Connecting…',
-    fillAllFields: 'Please fill in both the IP address and the pairing code.',
-    hostEmpty: 'The IP address is empty. Type the IP shown in the PC window.',
-    hostInvalid:
-        'That IP address does not look right. For example: 192.168.0.130. '
-        'Type exactly the IP shown in the PC window.',
-    codeEmpty:
-        'The pairing code is empty. Type the big code shown in the PC window.',
-    badPort: 'Enter a valid port, a number between 1 and 65535.',
-    connectFailed:
-        'Could not connect to the PC. Check: are the phone and PC on the same '
-        'Wi-Fi, is the SayDesk software running on the PC, and is the '
-        'IP address typed correctly? Then try again.',
-    authFailed: 'The pairing code did not match. Type the code currently shown on the PC screen.',
-    qrInvalid:
-        'That QR code is not from SayDesk. Scan the QR code on the PC screen.',
-    qrTitle: 'Scan the QR code',
-    qrHint: 'Point the camera at the QR code on the PC screen.',
-    cameraPermissionNote:
-        'Scanning needs camera permission. If you do not allow it, you can still '
-        'connect by typing the code yourself.',
-    commandHint:
-        'Type a command here. For example: Open Chrome and play YouTube',
-    commandEmpty: 'Type a command first, then tap Send.',
-    sendButton: 'Send',
-    voiceTooltip: 'Say a command',
-    voiceListening:
-        'Listening… say your command. It is sent when you stop talking.',
-    voiceUnavailable:
-        "Voice commands can't start on this phone. Check the mic permission, "
-        'or just type the command.',
-    voiceNoBangla: "Bangla voice is not available on this phone, so it will listen in the phone's own language.",
-    quickTitle: 'Quick actions',
-    screenshot: 'Screenshot',
-    volumeDown: 'Volume down',
-    volumeUp: 'Volume up',
-    mute: 'Mute',
-    lockPc: 'Lock PC',
-    sleepPc: 'Sleep PC',
-    lockConfirmTitle: 'Lock the PC?',
-    lockConfirmBody:
-        'Once locked, you cannot unlock the PC from your phone. '
-        'You will have to go to the PC and enter the PIN. Lock it anyway?',
-    yesLock: 'Yes, lock it',
-    sleepConfirmTitle: 'Put the PC to sleep?',
-    sleepConfirmBody:
-        'Once the PC sleeps, the connection will drop and you cannot '
-        'wake it from your phone. You will need to wake it at the PC '
-        'with its keyboard or mouse. Put it to sleep anyway?',
-    cancel: 'Cancel',
-    noButton: 'No',
-    yesButton: 'Yes',
-    yesSleep: 'Yes, sleep',
-    suggestionsTitle: 'Try one of these:',
-    confirmTitle: 'Your permission is needed',
-    confirmFallback: 'The PC is asking your permission for this. Allow it?',
-    routineTitle: 'The PC is suggesting a routine',
-    routineFallback:
-        'The PC is asking permission to turn on a routine. Allow it?',
-    routineAllow: 'Allow',
-    routineNotNow: 'Not now',
-    stopButton: 'Stop everything',
-    stopSent: 'Stop sent.',
-    notConnectedAction: 'Connect to the PC first.',
-    refreshScreen: 'Screen out of date or hidden. Wait for a new live frame.',
-    commandSent: 'Command sent.',
-    logTitle: 'Activity',
-    logEmpty:
-        'Nothing yet. What you send and what the PC replies will show here.',
-    liveEmpty: 'No picture from the PC yet. Tap Screenshot, or turn live on.',
-    liveOn: 'Live on',
-    liveOff: 'Live off',
-    liveFps: 'Pictures per second',
-    tapHint:
-        'Tap the picture to click on the PC. Press and hold for a right click.',
-    lastFrameTemplate: 'Last picture: {time}',
-    clickSent: 'Click sent.',
-    languageTitle: 'Language',
-    connectionTitle: 'Connection',
-    pcNameLabel: 'PC name',
-    addressLabel: 'Address',
-    reconnect: 'Reconnect',
-    disconnect: 'Disconnect',
-    unpair: 'Remove this PC',
-    unpairConfirmTitle: 'Remove this PC?',
-    unpairConfirmBody:
-        'The pairing details will be deleted. You will need to scan the QR code '
-        'or type the code again to connect.',
-    relayTitle: 'Connect from outside (relay)',
-    relayNote:
-        'No relay URL is set, so connecting from outside is not possible yet. '
-        'Choose relay while pairing and enter the URL and the long pairing code.',
-    modeDirect: 'Same Wi-Fi',
-    modeRelay: 'From outside (relay)',
-    relayUrlLabel: 'Relay URL',
-    relayUrlHelper: 'Enter the address from the relay setup on your PC.',
-    relayUrlEmpty: 'The relay URL is empty. Enter the relay setup address.',
-    relayUrlInvalid:
-        'That relay URL does not look right. For example: '
-        'https://remote-pc-agent-signaling.ACCOUNT.workers.dev',
-    relayCodeHelper: 'Type the same big code shown in the PC window. The dashes are optional.',
-    relaySettingsNote:
-        'With the relay it works on mobile data too, even when your home '
-        'internet uses a shared IP. Set the relay URL in the PC window '
-        'and scan the QR code again to connect through the relay.',
-    providerTitle: 'AI providers on your PC',
-    providerIntro:
-        'Every provider is set up on the PC: API keys, sign-ins and '
-        'the local model all live in the PC window. You never enter '
-        'a key on this phone, and there is nowhere to enter one. '
-        'This phone cannot tell which providers are set up. Check '
-        'the PC window. While the PC works, the Command tab shows '
-        'which AI it is using.',
-    providerActive: 'On',
-    providerSetUpOnPc: 'Set up on your PC',
-    providerBuiltInTitle: 'Built-in commands (no AI)',
-    providerBuiltInDesc:
-        'Always on. No internet or key needed. Commands the app '
-        'knows are handled on the PC itself. If it does not know '
-        'one, it says so instead of guessing.',
-    providerGeminiTitle: 'Gemini · Text and live voice',
-    providerGeminiDesc:
-        'Add a Gemini API key in Connect AI on your PC. Your Google project '
-        'determines usage limits and charges. Google receives your prompts, '
-        'audio during live voice and any screenshots you allow.',
-    providerClaudeCodeTitle: 'Claude Code (your plan)',
-    providerClaudeCodeDesc:
-        'Install Claude Code on the PC and sign in with your own '
-        'plan there. Use counts against your plan limits.',
-    providerClaudeApiTitle: 'Claude API key',
-    providerClaudeApiDesc:
-        'Put your own Claude API key in the PC window. The cost is '
-        'on your key.',
-    providerChatGptTitle: 'ChatGPT (sign in with your plan)',
-    providerChatGptDesc:
-        'Sign in on the PC with your own ChatGPT plan. Use counts '
-        'against your plan limits.',
-    providerOpenAiTitle: 'OpenAI API key',
-    providerOpenAiDesc:
-        'Put your own OpenAI API key in the PC window. The cost is '
-        'on your key.',
-    providerAntigravityTitle: 'Antigravity CLI (optional)',
-    providerAntigravityDesc:
-        'If the Antigravity CLI (agy) is on the PC, the app can ask '
-        'it for help with text commands.',
-    providerLocalTitle: 'Ollama local model (runs on the PC)',
-    providerLocalDesc:
-        'The model runs on the PC itself, so commands stay on the '
-        'PC. Speed depends on the PC\'s power (RAM/GPU). Install '
-        'Ollama on the PC and download a model there.',
-    aboutTitle: 'About',
-    versionLabel: 'Version',
-    doneOk: 'Done.',
-    doneFail: 'That did not work.',
-    moreCommandsTitle: 'More commands',
-    chipTimer10: 'Timer 10 min',
-    chipTimerList: 'Timer list',
-    chipUndo: 'Undo',
-    chipNextTab: 'Next tab',
-    chipPreviousTab: 'Previous tab',
-    chipNewTab: 'New tab',
-    chipZoomIn: 'Zoom in',
-    chipZoomOut: 'Zoom out',
-    chipZoomReset: 'Zoom reset',
-    chipUsage: 'Usage today',
-    chipShowMeWhere: 'Show me where',
-    cmdTimer10: 'set a timer for 10 minutes',
-    cmdTimerList: 'timer list',
-    cmdUndo: 'undo',
-    cmdNextTab: 'next tab',
-    cmdPreviousTab: 'previous tab',
-    cmdNewTab: 'new tab',
-    cmdZoomIn: 'zoom in',
-    cmdZoomOut: 'zoom out',
-    cmdZoomReset: 'zoom reset',
-    cmdUsage: 'usage',
-    showMeWhereTemplate: 'Show me where {target} is',
-    showMeWhereTitle: 'What should I point to?',
-    showMeWhereBody:
-        'The PC will not click. It marks the place on the live screen.',
-    showMeWhereFieldHint: 'For example: the Save button',
-    helpTitle: 'All commands',
-    helpNote: 'Tap a command and its example goes in the box above. Edit it, then send.',
-    catalogFromPcTemplate: 'This list came from your PC ({count} commands).',
-    catalogBuiltInTemplate: 'The PC did not send its list, so this is the list built into the app ({count} commands).',
-    pausedTitle: 'Paused',
-    resumeButton: 'Resume',
-    pauseButton: 'Pause',
-    redirectButton: 'Change task',
-    redirectTitle: 'What should it do instead?',
-    redirectHint: 'For example: Close Chrome and open Notepad',
-    redirectedTemplate: 'Task changed: {goal}',
-    stepsTitle: 'Steps so far',
-    stopShort: 'Stop',
-    noticeTitle: 'News from your PC',
-    questionNoticeTitle: 'Your PC has a question',
-    timerNoticeTitle: 'Timer finished',
-    dismissButton: 'Dismiss',
-    markedTemplate: 'Marked: {label}',
-    viewLiveButton: 'View live screen',
-    clearMarkButton: 'Clear mark',
-    pcSettingsTitle: 'PC settings',
-    pcSettingsNote: 'Changes here are sent to your PC. The same settings are in the PC window.',
-    privateModeTitle: 'Private mode',
-    privateModeDesc: 'When on, screenshots never leave the PC. Only on-PC AI and built-in commands run.',
-    voiceReplyTitle: 'Voice reply',
-    voiceReplyDesc: 'When a task finishes, the PC says the result out loud.',
-    annotateOnlyTitle: 'Show me, do not click',
-    annotateOnlyDesc: 'When on, the PC marks the place instead of clicking it.',
-    pauseOnInputTitle: 'Pause when I use the PC',
-    pauseOnInputDesc: 'If you grab the mouse or keyboard mid-task, the PC pauses and continues when you let go.',
-    autonomyTitle: 'Ask before acting',
-    autonomyRisky: 'Ask only when risky',
-    autonomyRiskyDesc: 'Ordinary work runs by itself. Risky work like lock or delete asks first.',
-    autonomyEvery: 'Ask before every action',
-    autonomyEveryDesc: 'Anything that changes something asks for your permission first, every time.',
-    autonomyNever: 'Ask only before destructive work',
-    autonomyNeverDesc: 'Most work runs without asking. Destructive work like delete or shutdown still asks.',
-    customInstructionsTitle: 'Your standing rules',
-    customInstructionsHint: 'For example: always open email in Chrome',
-    saveButton: 'Save',
-    settingsSavedPhoneOnly: 'Saved on this phone. The PC has not accepted settings yet. Update the PC app and try again.',
-    settingsSentToPc: 'Sent to your PC.',
-    settingsFromPc: 'Settings came from your PC.',
-    usageTitle: 'Usage today',
-    usageTodayTemplate: 'Today: {commands} commands, {sessions} live sessions.',
-    usageUnknown: 'The PC has not sent today\'s usage yet.',
-    refreshButton: 'Refresh',
-    pauseNotSupported: 'The PC app did not accept that. Update the PC app and try again, or tap Stop.',
-    settingsNotAccepted:
-        'The PC did not accept that setting. It is saved on this phone.',
+  // --- Talk ---
+  String get talkTitle =>
+      _t('What should the PC do?', 'PC-কে দিয়ে কী করাবেন?');
+  String get talkEmpty => _t(
+    'Say it or type it, in Bangla or English. For example:',
+    'মুখে বলুন বা লিখে দিন, বাংলা English যেটা ইচ্ছা। যেমন:',
+  );
+  List<String> get examples => _bn
+      ? const [
+          'Chrome খুলে YouTube-এ যাও',
+          'Volume 30 করে দাও',
+          'কাল সকাল 9টায় meeting-এর কথা মনে করিয়ে দিও',
+          'Downloads folder-টা খোলো',
+        ]
+      : const [
+          'Open Chrome and go to YouTube',
+          'Set the volume to 30',
+          'Remind me about the meeting tomorrow at 9 am',
+          'Open the Downloads folder',
+        ];
+  String get composerHint => _t('Type something to do', 'কী করতে হবে লিখুন');
+  String get send => _t('Send', 'পাঠান');
+  String get talk => _t('Talk', 'কথা বলুন');
+  String get stopTalking => _t('Stop talking', 'কথা শেষ');
+  String get gettingReady =>
+      _t('Getting ready to listen…', 'শোনার জন্য ready হচ্ছি…');
+  String get listening =>
+      _t('Listening. Say what to do.', 'শুনছি। কী করতে হবে বলুন।');
+  String get voiceReady =>
+      _t('Voice is on. Speak now.', 'Voice চালু। এবার বলুন।');
+  String youSaid(String text) => _t('You: $text', 'আপনি: $text');
+  String get heardNothing => _t(
+    'I did not hear any words. Tap the microphone and try again.',
+    'কিছু শুনতে পাইনি। Mic-এ চাপ দিয়ে আবার বলুন।',
+  );
+  String heardPart(String text) => _t(
+    'I heard only a part: "$text". Say it again.',
+    'পুরোটা শুনতে পাইনি, শুধু “$text”। আরেকবার বলুন।',
+  );
+  String get voiceNotStarted => _t(
+    'Voice did not start on the PC. Check the Gemini key on its AI page.',
+    'PC-তে voice চালু হয়নি। PC-র AI page-এ Gemini key ঠিক আছে কিনা দেখুন।',
+  );
+  String get voiceUnavailable => _t(
+    'This phone cannot listen now. Check the microphone permission, or type instead.',
+    'এই phone-এ এখন শোনা যাচ্ছে না। Mic-এর permission আছে কিনা দেখুন, না হলে লিখে দিন।',
+  );
+  String get noBanglaSpeech => _t(
+    'This phone has no Bangla speech, so it listens in its own language.',
+    'এই phone-এ বাংলা শোনার ব্যবস্থা নেই, তাই phone-এর নিজের ভাষায় শুনছি।',
+  );
+  String get tryOneOfThese => _t('Did you mean:', 'এর মধ্যে কোনটা?');
+
+  // The row of buttons over the text box.
+  String get screenshot => _t('Screenshot', 'Screenshot');
+  String get volumeDown => _t('Volume down', 'Volume কমান');
+  String get volumeUp => _t('Volume up', 'Volume বাড়ান');
+  String get soundOff => _t('Sound off', 'Sound বন্ধ');
+  String get mute => _t('Mute', 'Mute');
+  String get unmute => _t('Unmute', 'Unmute');
+  String get mutedNow => _t(
+    'You are muted. SayDesk hears nothing until you press Unmute.',
+    'Mute করা আছে। Unmute চাপার আগে SayDesk কিছু শুনবে না।',
+  );
+  String get undo => _t('Undo', 'আগের মতো করুন');
+  String get allCommands => _t('All commands', 'সব command');
+  String get ownButtons => _t('Your buttons', 'নিজের button');
+
+  // Sent to the PC as they are; its own command reader knows them.
+  String get undoCommand => _t('undo', 'আগের কাজ ফেরত নাও');
+  String showMeCommand(String target) =>
+      _t('Show me where $target is', '$target কোথায় আছে দেখাও');
+
+  String get searchCommands => _t('Search', 'খুঁজুন');
+  String commandsFromPc(int n) => _t(
+    '$n commands, straight from your PC.',
+    'আপনার PC যা যা পারে, মোট $nটা।',
+  );
+  String commandsBuiltIn(int n) => _t(
+    '$n commands. This is the list in the app; the PC has not sent its own.',
+    'মোট $nটা। PC এখনো নিজের list পাঠায়নি, এটা app-এর ভেতরেরটা।',
+  );
+  String get noCommandFound => _t(
+    'Nothing here by that name. You can still ask for it: the AI on the PC may know how.',
+    'এই নামে কিছু নেই। তবু বলে দেখুন, PC-র AI হয়তো পারবে।',
+  );
+
+  // Own buttons.
+  String get buttonsIntro => _t(
+    'One tap runs the lines of a button one after the other, without AI.',
+    'এক চাপেই লাইনগুলো পরপর চলবে, AI লাগবে না।',
+  );
+  String get newButton => _t('New button', 'নতুন button');
+  String get editButton => _t('Change button', 'Button বদলান');
+  String get buttonName => _t('Name', 'নাম');
+  String get buttonNameHint => _t('Start work', 'কাজ শুরু');
+  String get buttonLines =>
+      _t('What it does, one per line', 'কী কী করবে, এক লাইনে একটা');
+  String get buttonLinesHint => _t(
+    'open chrome\nopen outlook\nset volume to 20',
+    'chrome খোলো\noutlook খোলো\nvolume 20 করো',
+  );
+  String get buttonNeedsBoth => _t(
+    'Give it a name and at least one line.',
+    'একটা নাম আর অন্তত একটা লাইন দিন।',
+  );
+  String deleteButton(String name) =>
+      _t('Delete “$name”?', '“$name” মুছে দেব?');
+  String buttonStopped(String name, String line) =>
+      _t('“$name” stopped here: $line', '“$name” এখানে এসে আটকে গেছে: $line');
+  String get noButtonsYet => _t('No buttons yet.', 'এখনো কোনো button বানাননি।');
+
+  // --- While the PC works ---
+  String get working => _t('Working…', 'কাজ চলছে…');
+  String get paused => _t('Paused', 'থেমে আছে');
+  String get pausedByYou => _t('Paused by you.', 'আপনি থামিয়ে রেখেছেন।');
+  String get pause => _t('Pause', 'একটু থামান');
+  String get resume => _t('Resume', 'আবার চালান');
+  String get changeTask => _t('Change', 'কাজ বদলান');
+  String get changeTaskTitle =>
+      _t('What should it do instead?', 'এটার বদলে কী করবে?');
+  String get changeTaskHint =>
+      _t('Close Chrome and open Notepad', 'Chrome বন্ধ করে Notepad খোলো');
+  String taskChanged(String goal) => _t('Now: $goal', 'এখন করবে: $goal');
+  String get stepsSoFar => _t('Steps so far', 'এ পর্যন্ত যা হলো');
+  String get talkingToPc => _t('Talking to the PC', 'PC-র সাথে কথা চলছে');
+  String get pauseNotSupported => _t(
+    'This SayDesk on the PC cannot do that yet. Update it, or tap Stop.',
+    'PC-র SayDesk পুরনো, এটা পারে না। Update দিন, না হলে থামান চাপুন।',
+  );
+  String get taskDoneTitle => _t('The PC is done', 'PC-র কাজ শেষ');
+  String get taskFailedTitle =>
+      _t('The PC could not finish', 'PC কাজটা শেষ করতে পারেনি');
+
+  // --- Questions from the PC ---
+  String get confirmTitle => _t('Go ahead?', 'করব?');
+  String get confirmFallback => _t(
+    'The PC wants to do something that needs your yes.',
+    'PC একটা কাজ করতে চায়, আপনি হ্যাঁ বললে তবেই করবে।',
+  );
+  String get routineTitle => _t('Shall I remember this?', 'এটা মনে রাখব?');
+  String get routineFallback => _t(
+    'The PC noticed something you do often and can do it by itself.',
+    'আপনি একটা কাজ প্রায়ই করেন। চাইলে PC নিজেই করে দিতে পারে।',
+  );
+  String get allow => _t('Allow', 'হ্যাঁ, করুক');
+  String get notNow => _t('Not now', 'এখন না');
+  String get questionTitle => _t('One question', 'একটা কথা জানার ছিল');
+  String get questionHint => _t('Your answer', 'আপনার উত্তর');
+  String get sendAnswer => _t('Answer', 'বলে দিন');
+  String get iDontKnow => _t("I don't know", 'জানি না');
+  String get questionNotice =>
+      _t('Your PC has a question', 'PC আপনার কাছে কিছু জানতে চায়');
+  String get newsNotice => _t('From your PC', 'PC থেকে খবর');
+  String get timerNotice => _t('Time is up', 'সময় শেষ');
+
+  // --- What to do to the PC ---
+  String get lockPc => _t('Lock', 'Lock করুন');
+  String get lockTitle => _t('Lock the PC?', 'PC lock করবেন?');
+  String get lockBody => _t(
+    'You cannot unlock it from the phone. Somebody has to type the PIN at the PC.',
+    'Phone থেকে আর unlock করা যাবে না। PC-তে গিয়ে PIN দিতে হবে।',
+  );
+  String get sleepPc => _t('Sleep', 'ঘুম পাড়ান');
+  String get sleepTitle => _t('Put the PC to sleep?', 'PC-কে ঘুম পাড়াবেন?');
+  String get sleepBody => _t(
+    'The connection ends. You can try to wake it from the phone while on the same Wi-Fi.',
+    'Connection কেটে যাবে। একই Wi-Fi-তে থাকলে phone থেকে জাগানোর চেষ্টা করা যাবে।',
+  );
+
+  // --- Screen ---
+  String get watchLive => _t('Watch live', 'Live দেখুন');
+  String get stopWatching => _t('Stop watching', 'দেখা বন্ধ');
+  String get screenIntro => _t(
+    'See the PC screen here. Tap it to click, hold for a right click.',
+    'PC-র screen এখানেই দেখুন। চাপ দিলে click, ধরে রাখলে right click।',
+  );
+  String get waitingForScreen => _t('The screen is coming…', 'Screen আসছে…');
+  String get screenHidden => _t(
+    'Something private is open on the PC, so its screen is hidden. Close it and the picture comes back.',
+    'PC-তে গোপন কিছু খোলা আছে, তাই screen দেখাচ্ছি না। ওটা বন্ধ করলেই আবার আসবে।',
+  );
+  String get oldPicture => _t(
+    'This picture is old. Wait for a new one, then tap.',
+    'ছবিটা আগের। নতুন ছবি আসুক, তারপর চাপুন।',
+  );
+  String pictureFrom(String time) => _t('Picture from $time', '$time-এর ছবি');
+  String get fullScreen => _t('Full screen', 'Full screen');
+  String get onePicture => _t('Picture', 'একটা ছবি');
+  String get showMe => _t('Show me', 'দেখিয়ে দাও');
+  String get showMeTitle => _t('What are you looking for?', 'কী খুঁজছেন?');
+  String get showMeBody => _t(
+    'SayDesk marks it on the screen. It does not click.',
+    'SayDesk screen-এ দাগ দিয়ে দেখিয়ে দেবে, click করবে না।',
+  );
+  String get showMeHint => _t('the Save button', 'Save button');
+  String get quality => _t('Quality', 'Quality');
+  String get qualitySaver => _t('Less data', 'কম data');
+  String get qualityNormal => _t('Normal', 'Normal');
+  String get qualitySmooth => _t('Smoothest', 'সবচেয়ে smooth');
+  String marked(String label) =>
+      label.isEmpty ? _t('Marked', 'দাগ দেওয়া হয়েছে') : label;
+  String get seeIt => _t('See it', 'দেখুন');
+  String get clearMark => _t('Clear the mark', 'দাগ মুছুন');
+  String get scrollUp => _t('Scroll up', 'উপরে যান');
+  String get scrollDown => _t('Scroll down', 'নিচে যান');
+  String get resetZoom => _t('Whole screen', 'পুরো screen');
+
+  // Full screen.
+  String get leaveFullScreen =>
+      _t('Leave full screen', 'Full screen থেকে বের হন');
+  String get turnScreen => _t('Turn the screen', 'Screen ঘোরান');
+  String get typeAndKeys => _t('Type and keys', 'লেখা আর key');
+
+  String get dragOneFinger => _t('Drag with one finger', 'এক আঙুলে টানা');
+  String get dragOn => _t(
+    'Drag is on: move a window or mark text with one finger.',
+    'এখন এক আঙুলে window সরানো বা লেখা select করা যাবে।',
+  );
+  String get dragOff =>
+      _t('Drag is off: one finger scrolls.', 'এখন এক আঙুলে scroll হবে।');
+  String get textOrCommand =>
+      _t('Text, or something to do', 'লেখা বা কোনো কাজ');
+  String get typeIt => _t('Type it', 'লিখে দাও');
+  String get doIt => _t('Do it', 'করে দাও');
+  String get selectAll => _t('Select all', 'সব select');
+  String get switchApp => _t('Switch app', 'অন্য app');
+
+  // --- Files and clipboard ---
+  String get sendFile => _t('Send a file to the PC', 'PC-তে file পাঠান');
+  String sendThisFile(String name) =>
+      _t('Send “$name” to the PC?', '“$name” PC-তে পাঠাব?');
+  String get sendIt => _t('Send it', 'পাঠান');
+  String sendingFile(String name) => _t('Sending $name', '$name যাচ্ছে');
+  String gettingFile(String name) => _t('Getting $name', '$name আসছে');
+  String fileOnPc(String name) => _t(
+    '$name is on the PC, in Downloads.',
+    '$name PC-তে চলে গেছে, Downloads folder-এ আছে।',
+  );
+  String fileOnPhone(String name) => _t(
+    '$name is on the phone, in Downloads.',
+    '$name phone-এ চলে এসেছে, Downloads-এ আছে।',
+  );
+  String fileOffered(String name, String size) => _t(
+    'The PC sends $name ($size).',
+    'PC একটা file পাঠাচ্ছে: $name ($size)।',
+  );
+  String get saveFile => _t('Save', 'রাখুন');
+  String get openFile => _t('Open', 'খুলুন');
+  String get noThanks => _t('No thanks', 'লাগবে না');
+  String fileFailed(String name) =>
+      _t('$name did not get through.', '$name পাঠানো গেল না।');
+  String get fileUnreadable =>
+      _t('This file cannot be read.', 'File-টা খোলা যাচ্ছে না।');
+  String get fileTooLarge =>
+      _t('Files up to 4 GB can be sent.', '4 GB-র বড় file পাঠানো যায় না।');
+  String get fileNoRoom => _t(
+    'The file could not be saved on the phone. Is there room?',
+    'File-টা phone-এ রাখা গেল না। জায়গা আছে তো?',
+  );
+  String get clipboardTitle =>
+      _t('Shared copy and paste', 'Copy-paste দুই জায়গায়');
+  String get clipboardDesc => _t(
+    'Copy on the PC, paste on the phone, and the other way round. Text only.',
+    'PC-তে copy করে phone-এ paste, আবার উল্টোটাও। শুধু লেখা।',
+  );
+  String get fromPcClipboard => _t(
+    'Copied on the PC. Paste it here.',
+    'PC-তে copy হয়েছে, এখানে paste করতে পারেন।',
+  );
+
+  // --- Settings ---
+  String get talkingTitle => _t('Talking', 'কথা বলা');
+  String get answersTitle => _t('SayDesk answers', 'SayDesk উত্তর দেবে');
+  String get answersAloud => _t('Aloud', 'মুখে বলে');
+  String get answersWritten => _t('In writing', 'লিখে');
+  String get speechLanguage => _t('You speak', 'আপনি বলবেন');
+  String get speechLanguageNote => _t(
+    'For when the phone itself writes down your words. With a Gemini key on the PC, every language works.',
+    'Phone নিজে যখন আপনার কথা লেখে, তখনকার জন্য। PC-তে Gemini key থাকলে সব ভাষাই চলে।',
+  );
+  String get bubbleTitle => _t('Floating button', 'ভাসমান button');
+  String get bubbleOff => _t('Off', 'বন্ধ');
+  String get bubbleOn => _t('On, over other apps', 'চালু, সব app-এর উপরে');
+  String get bubbleListening =>
+      _t('On, always listening', 'চালু, সবসময় শুনছে');
+
+  String get workTitle => _t('How the PC works', 'PC কীভাবে কাজ করবে');
+  String get workOffline => _t(
+    'Connect to the PC to change these.',
+    'এগুলো বদলাতে PC-র সাথে connect থাকতে হবে।',
+  );
+  String get speedTitle => _t('Speed', 'গতি');
+  String get speedCareful => _t('Careful', 'ধীরে');
+  String get speedNormal => _t('Normal', 'Normal');
+  String get speedFast => _t('Fast', 'দ্রুত');
+  String speedNote(String speed) => switch (speed) {
+    'careful' => _t(
+      'Looks again after every step. Best for important work.',
+      'প্রতিবার দেখে নিয়ে তারপর এগোয়। জরুরি কাজে এটাই ভালো।',
+    ),
+    'fast' => _t(
+      'Does several steps in one go. Can miss something now and then.',
+      'একসাথে কয়েক ধাপ সেরে ফেলে। মাঝে মাঝে কিছু মিস হতে পারে।',
+    ),
+    _ => _t('Good for most work.', 'বেশিরভাগ কাজে এটাই যথেষ্ট।'),
+  };
+  String get askTitle => _t('When it asks you first', 'কখন আগে জিজ্ঞেস করবে');
+  String get askRisky => _t('Only for risky work', 'শুধু ঝুঁকির কাজে');
+  String get askRiskyDesc => _t(
+    'Sending, deleting, paying, locking.',
+    'কিছু পাঠানো, মোছা, টাকা দেওয়া, lock করা।',
+  );
+  String get askEvery => _t('For everything', 'সব কাজেই');
+  String get askEveryDesc => _t(
+    'Every time something would change.',
+    'কিছু বদলাতে গেলেই আগে জিজ্ঞেস করবে।',
+  );
+  String get askNever => _t('Almost never', 'প্রায় কখনোই না');
+  String get askNeverDesc => _t(
+    'Only before things that cannot be undone.',
+    'শুধু যেটা আর ফেরানো যায় না, সেটার আগে।',
+  );
+  String get privateTitle => _t('Private mode', 'Private mode');
+  String get privateDesc => _t(
+    'Nothing from the screen leaves the PC. Only the AI on the PC itself works.',
+    'Screen-এর কিছুই PC-র বাইরে যাবে না। শুধু PC-র ভেতরের AI চলবে।',
+  );
+  String get showOnlyTitle =>
+      _t('Show, do not click', 'শুধু দেখাবে, click করবে না');
+  String get showOnlyDesc => _t(
+    'It marks the place and you click yourself.',
+    'জায়গাটা দাগ দিয়ে দেখাবে, click আপনি করবেন।',
+  );
+  String get pauseOnInputTitle =>
+      _t('Wait while I use the PC', 'আমি PC ধরলে থেমে যাবে');
+  String get pauseOnInputDesc => _t(
+    'It goes on when you let go of the mouse and keyboard.',
+    'Mouse keyboard ছেড়ে দিলে আবার শুরু করবে।',
+  );
+  String get sayResultTitle =>
+      _t('PC says the result aloud', 'কাজ শেষে PC মুখে বলবে');
+  String get rulesTitle => _t('Your own rules', 'আপনার নিজের নিয়ম');
+  String get rulesHint =>
+      _t('Always open email in Chrome', 'Email সবসময় Chrome-এ খুলবে');
+  String get settingNotTaken => _t(
+    'The PC did not take that setting. Update SayDesk on the PC.',
+    'PC setting-টা নেয়নি। PC-র SayDesk update দিন।',
+  );
+
+  String get sharingTitle => _t('Between phone and PC', 'Phone আর PC-র মধ্যে');
+  String get appTitle => _t('This app', 'এই app');
+  String get languageTitle => _t('Language', 'ভাষা');
+  String get languageOfPhone => _t('Auto', 'Auto');
+
+  String get thisPc => _t('This PC', 'এই PC');
+  String get removePc => _t('Remove this PC', 'এই PC বাদ দিন');
+  String get removePcTitle => _t('Remove this PC?', 'PC-টা বাদ দেবেন?');
+  String get removePcBody => _t(
+    'To use it again, scan the QR code on the PC again.',
+    'আবার লাগলে PC-র QR code নতুন করে scan করতে হবে।',
+  );
+  String get usageTitle => _t('Today', 'আজকে');
+  String usage(int commands, int talks) => _t(
+    '$commands commands, $talks voice talks',
+    '$commandsটা command, $talksবার কথা',
+  );
+  String get usageUnknown => _t('Not known yet', 'এখনো জানা যায়নি');
+  String get aiOnPc => _t(
+    'The AI and its keys are set up on the PC. No key is kept on this phone.',
+    'AI আর তার key সব PC-তেই থাকে। Phone-এ কোনো key রাখা হয় না।',
+  );
+  String get version => _t('Version', 'Version');
+
+  // --- Floating button page ---
+  String get bubbleIntro => _t(
+    'A small button over all your apps. Tap it and talk to the PC; hold it to stop the PC.',
+    'সব app-এর উপরে ছোট একটা button থাকবে। চাপ দিয়ে PC-র সাথে কথা বলুন, ধরে রাখলে PC থেমে যাবে।',
+  );
+  String get bubbleAndroidOnly =>
+      _t('This works on Android phones only.', 'এটা শুধু Android phone-এ চলে।');
+  String get bubbleShow => _t('Show the button', 'Button দেখাবে');
+  String get bubbleNeedsOverlay => _t(
+    'Allow “Display over other apps” below first.',
+    'আগে নিচের “Display over other apps” চালু করুন।',
+  );
+  String get alwaysTitle => _t('Always listening', 'সবসময় শুনবে');
+  String get alwaysDesc => _t(
+    'Just start talking, no tap needed. A TV or other people can set it off too.',
+    'চাপ দিতে হবে না, কথা বললেই শুরু হবে। TV বা অন্য কারো কথাতেও চালু হয়ে যেতে পারে।',
+  );
+  String get alwaysNeeds => _t(
+    'Needs the microphone and “Display over other apps”. After the phone restarts, turn it on here again.',
+    'Mic আর “Display over other apps” দুটোর permission লাগবে। Phone restart দিলে এখানে এসে আবার চালু করতে হবে।',
+  );
+  String get notchTitle =>
+      _t('Keep it below the camera', 'Camera-র নিচে থাকবে');
+  String get notchDesc => _t(
+    'So it never covers the green microphone dot.',
+    'তাহলে mic-এর সবুজ dot কখনো ঢাকা পড়বে না।',
+  );
+  String get permissionsTitle =>
+      _t('What the phone must allow', 'যে permission লাগবে');
+  String get overlayPermission =>
+      _t('Display over other apps', 'Display over other apps');
+  String get overlayWhy => _t(
+    'For the button. Find SayDesk in the list that opens and turn it on.',
+    'Button দেখানোর জন্য। যে list খুলবে, ওখানে SayDesk খুঁজে চালু করুন।',
+  );
+  String get micPermission => _t('Microphone', 'Microphone');
+  String get micWhy => _t(
+    'To hear you. Android shows a green dot while it is on.',
+    'আপনার কথা শোনার জন্য। চালু থাকলে Android উপরে সবুজ dot দেখায়।',
+  );
+  String get notificationPermission => _t('Notifications', 'Notification');
+  String get notificationWhy => _t(
+    'For questions, timers and finished work while another app is open.',
+    'অন্য app-এ থাকলেও PC-র প্রশ্ন, timer আর কাজ শেষের খবর পাবেন।',
+  );
+  String get allowed => _t('Allowed', 'দেওয়া আছে');
+  String get allowIt => _t('Allow', 'Permission দিন');
+  String get openPhoneSettings => _t('Open settings', 'Settings খুলুন');
+  String get noPopup => _t(
+    'No pop-up? Then allow it in the phone settings.',
+    'কোনো popup আসেনি? তাহলে phone-এর settings থেকে দিন।',
+  );
+  String get privacyTitle =>
+      _t('Where your voice goes', 'আপনার কথা কোথায় যায়');
+  String get privacyBody => _t(
+    'While it only waits, the sound stays on the phone and is thrown away. '
+        'During a talk it goes to your PC, and from there to Google Gemini. '
+        'Always listening uses about 2 to 5 percent of the battery per hour.',
+    'শুধু অপেক্ষা করার সময় শব্দ phone-এই থাকে, সাথে সাথে মুছেও যায়। '
+        'কথা শুরু হলে সেটা আপনার PC-তে যায়, সেখান থেকে Google Gemini-তে। '
+        'সবসময় শুনলে ঘণ্টায় 2 থেকে 5 শতাংশ battery যায়।',
   );
 }

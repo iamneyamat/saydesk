@@ -1,6 +1,6 @@
 # Floating button + voice — phone side and wire protocol
 
-Phone app v1.1.0. The Gemini Live session runs **on the PC**. The
+The Gemini Live session runs **on the PC**. The
 phone is a thin audio endpoint: microphone PCM up, reply PCM down,
 floating bubble UI, speech trigger and barge-in flush locally. The
 Gemini API key never reaches the phone.
@@ -22,11 +22,10 @@ source of truth is `lib/protocol.dart` (`VoiceFrame`,
   last transcript line, Talk/Stop, Start/Stop always listening,
   Pause/Resume PC task and Stop PC task (shown while a task runs),
   Open app, Close, Hide. **Long-press = stop the PC task** and any
-  voice session; the bubble itself stays (Hide removes it). Bubble
-  colour/icon tell the truth: teal = mic off, amber = always
-  listening / starting, red = talking (mic live), blue = PC
-  thinking, violet = PC working, dark amber + pause icon = PC task
-  paused. Dart mirrors the brain state with the `setBrainState`
+  voice session; the bubble itself stays (Hide removes it). The
+  ring tells the truth: dark = ready, teal = the mic is live, a
+  breathing white ring = the PC thinks or works, amber = paused or
+  waiting for a yes, grey = no PC. Dart mirrors the brain state with the `setBrainState`
   method-channel call; the panel Pause/Resume/Stop emit
   `pauseRequested` / `resumeRequested` / `stopAllRequested` events.
 - **Tap-to-talk is the default.** Always listening is an opt-in
@@ -54,9 +53,7 @@ source of truth is `lib/protocol.dart` (`VoiceFrame`,
   with echo cancellation / noise suppression / gain control when the
   phone offers them, speakerphone routing, and transient audio
   focus, all restored when the session ends.
-- **UI is English only** (simple English). Voice commands stay
-  Bangla / Banglish / English. The in-app dictation mic has a
-  Bangla/English language toggle in the Command tab.
+- **Two languages**, Bangla and English, from Settings.
 
 ## Android rules that shape this
 

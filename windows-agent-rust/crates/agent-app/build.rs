@@ -1,5 +1,9 @@
 fn main() {
-    slint_build::compile("ui/app.slint").expect("Slint UI compile failed");
+    // The Bangla of the window is in ui/lang/bn, inside the program.
+    let config = slint_build::CompilerConfiguration::new()
+        .with_bundled_translations("ui/lang")
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None);
+    slint_build::compile_with_config("ui/app.slint", config).expect("Slint UI compile failed");
 
     // Embed the app icon + DPI manifest into the Windows exe. This runs
     // only when the *target* is Windows (native build or GNU cross-build
@@ -32,9 +36,7 @@ fn main() {
             println!("cargo:warning=winresource failed (icon/manifest not embedded): {e}");
         }
     }
-    println!("cargo:rerun-if-changed=ui/app.slint");
-    println!("cargo:rerun-if-changed=ui/notch.slint");
-    println!("cargo:rerun-if-changed=ui/icons");
+    println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=../../assets/logo.png");
     println!("cargo:rerun-if-changed=../../assets/app.ico");
 }

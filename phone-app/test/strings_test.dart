@@ -1,187 +1,104 @@
+/// The app's own words, read from their source: every line is there in
+/// both languages, the Bangla is the spoken kind, and no screen writes
+/// words of its own.
+library;
+
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_pc_agent/l10n/strings.dart';
+import 'package:remote_pc_agent/state/app_controller.dart';
+
+String _source(String path) =>
+    File(path).readAsStringSync().replaceAll('\r\n', '\n');
+
+/// The texts inside quotes, without comments.
+Iterable<String> _quoted(String source) sync* {
+  final code = source
+      .split('\n')
+      .where((line) => !line.trimLeft().startsWith('//'))
+      .join('\n');
+  for (final m in RegExp(
+    r"'((?:[^'\\\n]|\\.)*)'"
+    r'|"((?:[^"\\\n]|\\.)*)"',
+  ).allMatches(code)) {
+    yield m[1] ?? m[2]!;
+  }
+}
+
+final _bangla = RegExp('[\u0980-\u09FF]');
 
 void main() {
-  test('বাংলা আর English দুটোতেই সব লেখা আছে, কোনোটা খালি না', () {
-    for (final s in [AppStrings.bangla, AppStrings.english]) {
-      final all = [
-        s.tabCommand,
-        s.tabLive,
-        s.tabSettings,
-        s.statusConnected,
-        s.statusConnecting,
-        s.statusDisconnected,
-        s.statusSleeping,
-        s.statusLocked,
-        s.statusReconnecting,
-        s.statusPcOffline,
-        s.pcOfflineNote,
-        s.pcOfflinePair,
-        s.routeWifi,
-        s.routeRelay,
-        s.commandWaiting,
-        s.commandKept,
-        s.notDeliveredTemplate,
-        s.wakeNote,
-        s.pairTitle,
-        s.pairIntro,
-        s.qrEasiest,
-        s.qrEasiestNote,
-        s.scanQr,
-        s.orManual,
-        s.hostLabel,
-        s.hostHelper,
-        s.portLabel,
-        s.portHelper,
-        s.codeLabel,
-        s.codeHint,
-        s.codeHelper,
-        s.connectButton,
-        s.connectingButton,
-        s.fillAllFields,
-        s.hostEmpty,
-        s.hostInvalid,
-        s.codeEmpty,
-        s.badPort,
-        s.connectFailed,
-        s.authFailed,
-        s.qrInvalid,
-        s.qrTitle,
-        s.qrHint,
-        s.cameraPermissionNote,
-        s.commandHint,
-        s.commandEmpty,
-        s.sendButton,
-        s.voiceTooltip,
-        s.voiceListening,
-        s.voiceUnavailable,
-        s.voiceNoBangla,
-        s.quickTitle,
-        s.screenshot,
-        s.volumeDown,
-        s.volumeUp,
-        s.mute,
-        s.lockPc,
-        s.sleepPc,
-        s.lockConfirmTitle,
-        s.lockConfirmBody,
-        s.yesLock,
-        s.sleepConfirmTitle,
-        s.sleepConfirmBody,
-        s.lockConfirmBody,
-        s.qrEasiestNote,
-        s.hostInvalid,
-        s.routineFallback,
-        s.cancel,
-        s.noButton,
-        s.yesButton,
-        s.yesSleep,
-        s.suggestionsTitle,
-        s.confirmTitle,
-        s.confirmFallback,
-        s.routineTitle,
-        s.routineFallback,
-        s.routineAllow,
-        s.routineNotNow,
-        s.stopButton,
-        s.stopSent,
-        s.notConnectedAction,
-        s.commandSent,
-        s.logTitle,
-        s.logEmpty,
-        s.liveEmpty,
-        s.liveOn,
-        s.liveOff,
-        s.liveFps,
-        s.tapHint,
-        s.clickSent,
-        s.languageTitle,
-        s.connectionTitle,
-        s.pcNameLabel,
-        s.addressLabel,
-        s.reconnect,
-        s.disconnect,
-        s.unpair,
-        s.unpairConfirmTitle,
-        s.unpairConfirmBody,
-        s.relayTitle,
-        s.relayNote,
-        s.providerTitle,
-        s.providerIntro,
-        s.providerActive,
-        s.providerSetUpOnPc,
-        s.providerBuiltInTitle,
-        s.providerBuiltInDesc,
-        s.providerGeminiTitle,
-        s.providerGeminiDesc,
-        s.providerClaudeCodeTitle,
-        s.providerClaudeCodeDesc,
-        s.providerClaudeApiTitle,
-        s.providerClaudeApiDesc,
-        s.providerChatGptTitle,
-        s.providerChatGptDesc,
-        s.providerOpenAiTitle,
-        s.providerOpenAiDesc,
-        s.providerLocalTitle,
-        s.providerLocalDesc,
-        s.aboutTitle,
-        s.versionLabel,
-        s.doneOk,
-        s.doneFail,
-        s.lastFrame('10:30:00'),
-      ];
-      for (final text in all) {
-        expect(text.trim(), isNotEmpty);
+  final texts = _quoted(_source('lib/l10n/strings.dart')).toList();
+
+  test('there is something to check, and no text is empty', () {
+    expect(texts.length, greaterThan(300));
+    expect(texts.where(_bangla.hasMatch).length, greaterThan(150));
+    expect(texts.where((t) => t.trim().isEmpty && t != ' '), isEmpty);
+  });
+
+  test('the Bangla is how people talk', () {
+    // Words nobody says to a phone, or that the owner does not want.
+    const never = [
+      'রোজ', 'কুড়ি', 'বোতাম', 'অনুগ্রহ', 'দয়া করে', 'সফলভাবে', //
+      'ব্যর্থ', 'সংযোগ', 'সেটিংস', 'নির্বাচন', 'প্রদান', 'সম্পন্ন',
+      'উপলব্ধ', 'অনুমতি', 'কম্পিউটার', 'স্ক্রিন', 'ফাইল',
+    ];
+    for (final text in texts) {
+      for (final word in never) {
+        expect(text.contains(word), isFalse, reason: '"$word" in: $text');
+      }
+      // Digits the way phones and prices show them today.
+      expect(RegExp('[০-৯]').hasMatch(text), isFalse, reason: text);
+      expect(text.contains('—'), isFalse, reason: text);
+    }
+  });
+
+  test('Bangla and English are different texts for whole sentences', () {
+    const en = AppStrings.english;
+    const bn = AppStrings.bangla;
+    for (final (a, b) in [
+      (en.pairIntro, bn.pairIntro),
+      (en.lockBody, bn.lockBody),
+      (en.privacyBody, bn.privacyBody),
+      (en.fileOnPc('a.pdf'), bn.fileOnPc('a.pdf')),
+      (en.usage(3, 1), bn.usage(3, 1)),
+      (en.speedNote('fast'), bn.speedNote('fast')),
+      for (final result in SendResult.values)
+        (en.sendResult(result), bn.sendResult(result)),
+    ]) {
+      expect(_bangla.hasMatch(a), isFalse, reason: a);
+      expect(_bangla.hasMatch(b), isTrue, reason: b);
+    }
+    expect(bn.fileOnPc('a.pdf'), contains('a.pdf'));
+    expect(bn.examples.length, en.examples.length);
+  });
+
+  test('no screen has words that are only in one language', () {
+    final sentence = RegExp(r'[A-Za-z]{3,} [A-Za-z]{2,}|[\u0980-\u09FF]');
+    for (final folder in ['lib/screens', 'lib/widgets', 'lib/state']) {
+      for (final file in Directory(folder).listSync().whereType<File>()) {
+        for (final text in _quoted(_source(file.path))) {
+          if (text.contains('.dart')) continue;
+          // Words of the PC that the app looks for, not its own.
+          if (text == 'Looking at the screen') continue;
+          if (text == 'Screen দেখছি') continue;
+          expect(
+            sentence.hasMatch(text),
+            isFalse,
+            reason: '${file.path}: "$text" belongs in strings.dart',
+          );
+        }
       }
     }
   });
 
-  test('বাংলা লেখায় নিষিদ্ধ শব্দ নেই', () {
-    final s = AppStrings.bangla;
-    final joined = [
-      s.pairIntro,
-      s.connectFailed,
-      s.commandHint,
-      s.voiceListening,
-      s.sleepConfirmBody,
-      s.liveEmpty,
-      s.relayNote,
-      s.unpairConfirmBody,
-      s.logEmpty,
-      s.qrInvalid,
-      s.authFailed,
-      s.voiceUnavailable,
-    ].join(' ');
-    expect(joined.contains('রোজ'), isFalse);
-    expect(joined.contains('কুড়ি'), isFalse);
-    expect(joined.contains('বোতাম'), isFalse);
-  });
-
-  test('ভাষা অনুযায়ী কথা শোনার locale ঠিক থাকে', () {
-    expect(AppLanguage.bangla.speechLocaleId, 'bn_BD');
-    expect(AppLanguage.english.speechLocaleId, 'en_US');
+  test('the language is the chosen one, else the one of the phone', () {
+    expect(AppLanguage.fromCode('bn'), AppLanguage.bangla);
     expect(AppLanguage.fromCode('en'), AppLanguage.english);
-    expect(AppLanguage.fromCode(null), AppLanguage.bangla);
-  });
-
-  test('provider wording has no coming-soon claims', () {
-    for (final s in [AppStrings.bangla, AppStrings.english]) {
-      final joined = [
-        s.providerTitle,
-        s.providerIntro,
-        s.providerSetUpOnPc,
-        s.providerGeminiDesc,
-        s.providerClaudeCodeDesc,
-        s.providerClaudeApiDesc,
-        s.providerChatGptDesc,
-        s.providerOpenAiDesc,
-        s.providerLocalDesc,
-      ].join(' ').toLowerCase();
-      expect(joined.contains('coming soon'), isFalse);
-      expect(joined.contains('coming later'), isFalse);
-      expect(joined.contains('not built yet'), isFalse);
-      expect(joined.contains('পরে আসবে'), isFalse);
-    }
-    expect(AppStrings.english.providerSetUpOnPc, 'Set up on your PC');
+    expect(AppLanguage.fromCode(null), isNull);
+    expect(AppLanguage.fromCode('fr'), isNull);
+    expect(AppStrings.of(AppLanguage.bangla).yes, 'হ্যাঁ');
+    expect(AppStrings.of(AppLanguage.english).yes, 'Yes');
   });
 }

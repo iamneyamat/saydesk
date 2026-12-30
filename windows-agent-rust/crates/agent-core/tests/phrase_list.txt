@@ -303,3 +303,7 @@ kholo notepad => open_app {"name":"notepad"}
 bondho koro chrome => close_app {"name":"chrome"}
 opne chrome => open_app {"name":"chrome"}
 open chorme => open_app {"name":"chorme"}
+send the latest pdf to my phone => send_file {"query":"latest pdf"}
+শেষ ছবিটা ফোনে পাঠাও => send_file {"query":"শেষ ছবিটা"}
+report.docx ta phone e pathao => send_file {"query":"report.docx"}
+আজকের download করা PDF-টা আমার ফোনে পাঠিয়ে দাও => send_file {"query":"আজকের download করা PDF-টা"}

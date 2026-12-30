@@ -8,16 +8,26 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod adapter;
+mod away;
+#[cfg(feature = "core")]
+mod ask;
 mod cli;
 #[cfg(feature = "core")]
 mod core_adapter;
+mod crash;
 mod hotkey;
-mod mcp;
+mod instance;
+mod jobs;
+mod language;
 mod live;
-mod mascot;
+mod marks;
+mod look;
+mod mcp;
 mod notch;
 mod pointer;
+mod prefs;
 mod speech;
+mod update;
 mod drawing;
 mod providers;
 mod qr;
@@ -30,6 +40,7 @@ use live::{LiveEvent, LiveSessionHandle, LiveState};
 use providers::secret_store::{
     KEY_CLAUDE, KEY_GEMINI, KEY_OPENAI,
 };
+use prefs::{load as load_pref, save as save_pref};
 use providers::SecretStore;
 use slint::{ModelRc, SharedString, VecModel, Weak};
 
@@ -77,6 +88,17 @@ fn fmt_remaining(seconds: u64) -> String {
     }
 }
 
+/// "Last here today at 14:05" for a time in Unix seconds.
+fn last_seen(at: i64) -> String {
+    use chrono::TimeZone;
+    let now = chrono::Local::now();
+    match chrono::Local.timestamp_opt(at, 0).single() {
+        Some(t) if t.date_naive() == now.date_naive() => format!("Last here today at {}", t.format("%H:%M")),
+        Some(t) => format!("Last here {}", t.format("%d %b, %H:%M")),
+        None => String::new(),
+    }
+}
+
 /// Rows for a list, or None when it already shows exactly these. A new
 /// model builds every row again, which every few seconds made the
 /// window stutter and took a row away from under the mouse.
@@ -98,31 +120,7 @@ fn activity_rows(items: Vec<adapter::ActivityItem>) -> Vec<ActivityItem> {
         .collect()
 }
 
-/// Give the main window a sharp mascot for the screen it is on.
-fn refresh_mascot(app: &AppWindow) {
-    thread_local! {
-        static DONE_FOR: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
-    }
-    let scale = app.window().scale_factor();
-    if DONE_FOR.replace(scale) == scale {
-        return;
-    }
-    let ui = app.global::<MascotArt>();
-    let art = ui.get_art();
-    if let Some(image) =
-        mascot::for_scale(&art, ui.get_small_width(), ui.get_small_height(), scale)
-    {
-        ui.set_small(image);
-    }
-    if let Some(image) =
-        mascot::for_scale(&art, ui.get_large_width(), ui.get_large_height(), scale)
-    {
-        ui.set_large(image);
-    }
-}
-
 fn refresh(app: &AppWindow, state: &AppState) {
-    refresh_mascot(app);
     let st = state.adapter.status();
     app.set_running(st.running);
     app.set_phone_connected(st.phone_connected);
@@ -143,18 +141,24 @@ fn refresh(app: &AppWindow, state: &AppState) {
         }
         .into(),
     );
-    app.set_last_connected(st.last_connected.into());
     app.set_current_task(st.current_task.unwrap_or_default().into());
-    app.set_active_provider(st.active_provider.clone().into());
     if st.brain_line.is_empty() {
         // Mock mode: no core router, pick from saved providers.
         let brain = providers::planner::pick_brain(&state.secrets);
-        app.set_brain_line(brain.line().into());
+        app.set_brain_line(brain.name.as_str().into());
         app.set_brain_note(brain.strength_note.into());
+        app.set_brain_ready(false);
     } else {
         // Real core: brain line from the same router the loop uses.
-        app.set_brain_line(st.brain_line.clone().into());
+        app.set_brain_line(st.brain_line.trim_start_matches("AI: ").into());
         app.set_brain_note(st.brain_note.clone().into());
+        // A saved key does not help while private mode keeps every
+        // cloud AI out, so the router has the last word.
+        let named = !st.brain_line.contains("none connected") && !st.brain_line.contains("private mode");
+        app.set_brain_ready(named && (app.get_chatgpt_connected() || app.get_claude_code_found()
+            || app.get_gemini_connected() || app.get_claude_key_connected()
+            || app.get_openai_connected() || app.get_custom_connected()
+            || st.brain_line.contains("Local model")));
     }
     // Confirm banner: brain-loop prompt (adapter) wins, else the
     // desk live-voice gate prompt.
@@ -163,6 +167,7 @@ fn refresh(app: &AppWindow, state: &AppState) {
         .clone()
         .or_else(|| state.live_confirm.lock().unwrap().clone())
         .unwrap_or_default();
+    app.set_confirm_label(notch::yes_label(&confirm).into());
     app.set_confirm_prompt(confirm.into());
     match &st.loop_progress {
         Some(progress) => {
@@ -228,7 +233,7 @@ fn refresh(app: &AppWindow, state: &AppState) {
         let s = state.adapter.settings();
         app.set_set_private_mode(s.private_mode);
         app.set_autonomy_level(s.autonomy_level.into());
-        app.set_mouse_speed(s.mouse_speed.into());
+        app.set_work_speed(s.work_speed.into());
         app.set_monitor_value(s.monitor.into());
         let monitors: Vec<MonitorItem> = s
             .monitors
@@ -246,6 +251,22 @@ fn refresh(app: &AppWindow, state: &AppState) {
         app.set_set_annotate_only(s.annotate_only);
         app.set_set_dry_run(s.dry_run);
         app.set_set_cloud_consent(s.cloud_screen_consent);
+        app.set_set_clipboard_sync(s.clipboard_sync);
+        app.set_set_keep_timeline(s.keep_timeline);
+    }
+    let phones: Vec<PhoneItem> = state
+        .adapter
+        .phones()
+        .into_iter()
+        .map(|p| PhoneItem {
+            id: p.id.into(),
+            name: p.name.into(),
+            when: if p.connected { "Connected now".into() } else { last_seen(p.last_seen).into() },
+            connected: p.connected,
+        })
+        .collect();
+    if let Some(rows) = fresh(app.get_phones(), phones) {
+        app.set_phones(rows);
     }
     if let Some(rows) = fresh(app.get_activity(), activity_rows(state.adapter.activity())) {
         app.set_activity(rows);
@@ -378,11 +399,6 @@ fn key_action(
                 set_status(&weak, msg.clone(), true);
                 state.adapter.refresh_providers();
                 notice(&weak, msg);
-                if provider == "gemini" {
-                    ui(&weak, |app| {
-                        app.set_active_provider("Gemini".into());
-                    });
-                }
             }
             Err(e) => {
                 // Exact provider error in the card + notice + log (already
@@ -401,6 +417,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
         return;
     }
     if drawing::active() { notch::error("Finish drawing before starting voice."); return; }
+    if st.recording.lock().unwrap().is_none() { st.adapter.get_ready(); }
     if st.recording.lock().unwrap().is_some() || speech::start(w, st) { return; }
     // Private mode: live voice is a cloud session, blocked honestly.
     if st.adapter.settings().private_mode {
@@ -423,7 +440,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
     }
     let Some(key) = st.secrets.get(KEY_GEMINI).filter(|k| !k.trim().is_empty()) else {
         ui(w, |app| {
-            let msg = "Add a Gemini API key in Connect AI to start live voice.";
+            let msg = "Live voice needs a Gemini key. Add one under AI.";
             app.set_live_status(msg.into());
             app.set_notice(msg.into());
             app.set_page(2);
@@ -452,6 +469,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
                 app.set_live_on(s != LiveState::Stopped);
                 notch::live(s);
                 if s == LiveState::Stopped {
+                    set_muted(app, false);
                     // In the notch too: most people talk to that one,
                     // and silence there looks like nothing was heard.
                     let status = app.get_live_status();
@@ -468,7 +486,6 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
                     app.set_live_level(0.0);
                     app.set_live_time_left("".into());
                     *st3.live.lock().unwrap() = None;
-                    st3.adapter.set_phone_audio_sink(None);
                     refresh(app, &st3);
                 }
             }
@@ -478,7 +495,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
                 notch::say(format!("You said: {}", push_transcript(app, &st3, "You", t)));
             }
             LiveEvent::AssistantText(t) => {
-                let line = push_transcript(app, &st3, "Agent", t);
+                let line = push_transcript(app, &st3, "SayDesk", t);
                 if quiet {
                     pointer::caption(&line);
                 } else {
@@ -487,6 +504,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
             }
             LiveEvent::ConfirmationNeeded { prompt } => {
                 *st3.live_confirm.lock().unwrap() = Some(prompt.clone());
+                app.set_confirm_label(notch::yes_label(&prompt).into());
                 app.set_confirm_prompt(prompt.into())
             }
             LiveEvent::ConfirmationDone => {
@@ -501,7 +519,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
             LiveEvent::ReplyAudio(_) => {}
             LiveEvent::Flush => pointer::clear_caption(),
             LiveEvent::TimeLeft(secs) => app.set_live_time_left(
-                format!("{}:{:02} left", secs / 60, secs % 60).into(),
+                secs.map_or(String::new(), |s| format!("I stop listening in {s} seconds.")).into(),
             ),
         });
     });
@@ -522,10 +540,72 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
         quiet,
         on_event,
     );
-    st.adapter.set_phone_audio_sink(Some(Arc::new(
-        live::SessionPhoneSink(handle.clone()),
-    )));
     *st.live.lock().unwrap() = Some(handle);
+}
+
+/// Mute the user's voice, or hear it again. A new talk always begins
+/// unmuted.
+fn set_muted(app: &AppWindow, on: bool) {
+    live::audio::set_muted(on);
+    app.set_live_muted(on);
+}
+
+/// "SayDesk stop" and "SayDesk on": the windows go and come back. Asked
+/// from any thread; answers what to tell the user.
+fn power_sink(
+    w: Weak<AppWindow>,
+    st: std::sync::Weak<AppState>,
+    bar: Option<Weak<FloatingBar>>,
+) -> agent_core::dispatcher::PowerSink {
+    Arc::new(move |on| {
+        let st = st.upgrade()?;
+        let (w2, bar) = (w.clone(), bar.clone());
+        if on {
+            speech::switched_on(&w, &st);
+            notch::set_off(false);
+            ui(&w, move |app| {
+                match bar.and_then(|b| b.upgrade()) {
+                    Some(bar) if float_style() != "Off" => show_floating(&bar),
+                    _ => {
+                        let _ = app.show();
+                    }
+                }
+                notch::say("SayDesk is on.");
+            });
+            return Some("SayDesk is on.".into());
+        }
+        let hears = speech::wait_to_be_switched_on(&w, &st);
+        let said = if hears {
+            "SayDesk is off. Say \"SayDesk on\" when you need me.".to_string()
+        } else {
+            format!("SayDesk is off. To start it again, click its icon by the clock or press {}.", st.adapter.settings().hotkey)
+        };
+        let told = said.clone();
+        ui(&w, move |app| {
+            stop_voice_and_visuals(&st);
+            let _ = app.hide();
+            notch::say(told);
+            // Long enough to read how to call it back.
+            slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+                if !st.adapter.asleep() {
+                    return;
+                }
+                notch::set_off(true);
+                if let Some(bar) = bar.and_then(|b| b.upgrade()) {
+                    let _ = bar.hide();
+                }
+                let _ = w2.upgrade().map(|app| app.hide());
+            });
+        });
+        Some(said)
+    })
+}
+
+/// Whoever opens SayDesk by hand wants it on.
+fn wake(st: &AppState) {
+    if st.adapter.asleep() {
+        st.adapter.set_power(true);
+    }
 }
 
 fn stop_voice_and_visuals(st: &AppState) {
@@ -562,6 +642,7 @@ fn talk_key(
         pressed: Arc::new(move || {
             let (w, st, bar) = (w.clone(), state.clone(), bar.clone());
             let _ = slint::invoke_from_event_loop(move || {
+                wake(&st);
                 if float_style() != "Off" {
                     if let Some(bar) = bar.and_then(|b| b.upgrade()) {
                         show_floating(&bar);
@@ -619,6 +700,9 @@ fn handle_escape(
         }
         *last = Some(now);
     }
+    if marks::clear_if_open() {
+        return;
+    }
     let running = st.adapter.status().brain_running
         || st.live.lock().unwrap().is_some() || st.recording.lock().unwrap().is_some();
     if !running {
@@ -666,10 +750,7 @@ fn mark_place(st: &AppState, a: &adapter::AnnotationItem) -> (i64, i64) {
 }
 
 fn floating_pos_path() -> std::path::PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    base.join("SayDesk").join("floating-bar-pos.txt")
+    prefs::folder().join("floating-bar-pos.txt")
 }
 fn load_floating_pos() -> Option<(i32, i32)> {
     let text = std::fs::read_to_string(floating_pos_path()).ok()?;
@@ -684,41 +765,6 @@ fn save_floating_pos(x: i32, y: i32) {
     let _ = std::fs::write(path, format!("{x},{y}"));
 }
 
-
-// ----- SayDesk prefs (theme, floating style, wizard done) -----
-fn prefs_path() -> std::path::PathBuf {
-    floating_pos_path().with_file_name("prefs.txt")
-}
-/// The file as it was read once; everything that changes it goes
-/// through `save_pref`.
-static PREFS: Mutex<Option<String>> = Mutex::new(None);
-fn load_pref(key: &str) -> Option<String> {
-    let mut prefs = PREFS.lock().unwrap();
-    let text = prefs
-        .get_or_insert_with(|| std::fs::read_to_string(prefs_path()).unwrap_or_default());
-    text.lines().find_map(|l| {
-        l.split_once('=')
-            .filter(|(k, _)| *k == key)
-            .map(|(_, v)| v.trim().to_string())
-    })
-}
-fn save_pref(key: &str, value: &str) {
-    let mut prefs = PREFS.lock().unwrap();
-    let path = prefs_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.starts_with(&format!("{key}=")))
-        .map(|l| l.to_string())
-        .collect();
-    lines.push(format!("{key}={value}"));
-    let text = lines.join("\n");
-    let _ = std::fs::write(path, &text);
-    *prefs = Some(text);
-}
 
 /// Floating-window styles. Default is the notch pill: a slim pill
 /// anchored top-centre of the screen that expands on hover, click
@@ -786,7 +832,7 @@ fn anchor_top_center(bar: &FloatingBar, logical_w: f32) {
 /// Width of the floating window. In the notch style the window is
 /// always this wide; only the shape inside it changes.
 fn floating_logical_width(bar: &FloatingBar) -> f32 {
-    if bar.get_notch() { 560.0 } else { 520.0 }
+    if bar.get_notch() { 560.0 } else { 500.0 }
 }
 
 /// Apply a floating style to the window: set the Slint style,
@@ -794,7 +840,7 @@ fn floating_logical_width(bar: &FloatingBar) -> f32 {
 fn place_mini(bar: &FloatingBar, x: i32, y: i32) {
     let scale = bar.window().scale_factor();
     let (l,t,w,h) = pointer::work_area();
-    let x = x.clamp(l, l + (w - (520.0 * scale) as i32).max(0));
+    let x = x.clamp(l, l + (w - (500.0 * scale) as i32).max(0));
     let y = y.clamp(t, t + (h - (344.0 * scale) as i32).max(0));
     bar.window().set_position(slint::PhysicalPosition::new(x, y));
 }
@@ -817,7 +863,7 @@ fn apply_float_style(bar: &FloatingBar, style: &str, show: bool) {
         "Minimal" => {
             bar.invoke_collapse();
             let scale = bar.window().scale_factor();
-            let x = top_center_x(primary_screen_width(), 520.0, scale);
+            let x = top_center_x(primary_screen_width(), 500.0, scale);
             let y = (44.0 * scale) as i32;
             let (x, y) = load_pref("minimal_pos").and_then(|p| {
                 let (x, y) = p.split_once(',')?;
@@ -864,66 +910,27 @@ fn show_floating(bar: &FloatingBar) {
     }
 }
 
-fn apply_theme(app: &AppWindow, name: &str) {
-    let t = app.global::<Theme>();
-    let c = |hex: u32| slint::Color::from_rgb_u8(
-        (hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    t.set_dark(name != "Light");
-    match name {
-        // Light is designed on its own terms: white ground, grey
-        // hairlines, every text colour >= 4.5:1
-        // on its ground (dim #475569, faint #5b6b82, success #15803d,
-        // warning #b45309, danger #b91c1c on white).
-        "Light" => {
-            t.set_bg(c(0xf8fafc)); t.set_rail(c(0xeef2f7));
-            t.set_card(c(0xffffff)); t.set_border(c(0xd7dee8));
-            t.set_text(c(0x0f172a)); t.set_text_2(c(0x1e293b));
-            t.set_dim(c(0x475569)); t.set_faint(c(0x5b6b82));
-            t.set_ghost(c(0xeef2f7)); t.set_ghost_hover(c(0xe2e8f0));
-            t.set_success(c(0x15803d)); t.set_warning(c(0xb45309));
-            t.set_danger_text(c(0xb91c1c));
-        }
-        _ => {
-            t.set_bg(c(0x0a0d16)); t.set_rail(c(0x0e121e));
-            t.set_card(c(0x141927)); t.set_border(c(0x262e44));
-            t.set_text(c(0xf8fafc)); t.set_text_2(c(0xe2e8f0));
-            t.set_dim(c(0x9ba6bc)); t.set_faint(c(0x919db5));
-            t.set_ghost(c(0x1a2032)); t.set_ghost_hover(c(0x20273a));
-            t.set_success(c(0x86efac)); t.set_warning(c(0xfde68a));
-            t.set_danger_text(c(0xfca5a5));
-        }
-    }
-    // Teal / Blue are real accent themes: the accent drives the
-    // selected nav row, selected chips/tiles, toggles, wizard
-    // progress and link labels. The primary button is a deeper shade
-    // of it, so that white text stays readable.
-    let (primary, hover) = match name {
-        "Teal" => (0x0f766e, 0x128178),
-        "Blue" => (0x2563eb, 0x3570ee),
-        _ => (0x6d4df2, 0x7d60f5),
-    };
-    t.set_primary(c(primary)); t.set_primary_hover(c(hover));
-    t.set_on_primary(c(0xffffff));
-    match name {
-        "Teal" => {
-            t.set_accent(c(0x14b8a6)); t.set_accent_hover(c(0x2dd4bf));
-            t.set_accent_soft(c(0x5eead4));
-        }
-        "Blue" => {
-            t.set_accent(c(0x3b82f6)); t.set_accent_hover(c(0x60a5fa));
-            t.set_accent_soft(c(0x93c5fd));
-        }
-        _ => {
-            if name == "Light" {
-                t.set_accent(c(0x7c3aed)); t.set_accent_hover(c(0x5b21b6));
-                t.set_accent_soft(c(0x6d28d9));
-            } else {
-                t.set_accent(c(0x8b5cf6)); t.set_accent_hover(c(0xa78bfa));
-                t.set_accent_soft(c(0xc4b5fd));
+thread_local! {
+    /// The windows beside the main one: each has its own colours.
+    static THEMED: std::cell::RefCell<Vec<Box<dyn Fn(&str)>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keep this window in the theme and the language of the main one.
+fn themed<T: slint::ComponentHandle + 'static>(window: &T, apply: fn(&T, &str)) {
+    let weak = window.as_weak();
+    THEMED.with(|all| {
+        all.borrow_mut().push(Box::new(move |name| {
+            if let Some(window) = weak.upgrade() {
+                apply(&window, name);
             }
-        }
-    }
-    app.set_theme_name(name.into());
+        }))
+    });
+}
+
+fn apply_theme(app: &AppWindow, name: &str) {
+    look::apply(&app.global::<Theme>(), name);
+    THEMED.with(|all| all.borrow().iter().for_each(|apply| apply(name)));
+    app.set_theme_name(look::known(name).into());
 }
 
 /// Cursor-follow companion: while style is "Follow cursor" and the bar
@@ -1003,8 +1010,24 @@ fn main() {
     if let Some(code) = cli::dispatch() {
         std::process::exit(code);
     }
-    let app = AppWindow::new().expect("could not create the app window");
+    crash::install();
     let mock = std::env::args().any(|a| a == "--mock") || !cfg!(feature = "core");
+    let minimized = std::env::args().any(|a| a == "--minimized");
+    // One SayDesk for each person signed in to this PC.
+    let _only = match if mock { None } else { instance::claim(instance::APP) } {
+        Some(claim) => Some(claim),
+        None if mock => None,
+        None => {
+            // Started by Windows a second time: nothing to show.
+            if !minimized {
+                instance::show_the_other();
+            }
+            return;
+        }
+    };
+    let app = AppWindow::new().expect("could not create the app window");
+    language::teach(&app.global::<Words>());
+    app.set_ui_language(language::picked().into());
     let secrets = providers::default_store();
     let adapter: Arc<dyn CoreAdapter> = if mock {
         Arc::new(MockAdapter::new())
@@ -1103,21 +1126,21 @@ fn main() {
         if state.secrets.get(KEY_GEMINI).is_some() {
             app.set_gemini_saved(true);
             app.set_gemini_status(
-                "Key saved on this PC. Press Test connection to check it now.".into(),
+                "Key saved on this PC. Press Test to check it now.".into(),
             );
             app.set_gemini_connected(true);
         }
         if state.secrets.get(KEY_CLAUDE).is_some() {
             app.set_claude_key_saved(true);
             app.set_claude_key_status(
-                "Key saved on this PC. Press Test connection to check it now.".into(),
+                "Key saved on this PC. Press Test to check it now.".into(),
             );
             app.set_claude_key_connected(true);
         }
         if state.secrets.get(KEY_OPENAI).is_some() {
             app.set_openai_saved(true);
             app.set_openai_status(
-                "Key saved on this PC. Press Test connection to check it now.".into(),
+                "Key saved on this PC. Press Test to check it now.".into(),
             );
             app.set_openai_connected(true);
         }
@@ -1146,6 +1169,18 @@ fn main() {
     let bar = FloatingBar::new().ok();
     let overlay = AnnotationOverlay::new().ok();
     let captions = AnnotationOverlay::new().ok();
+    if let Some(bar) = &bar {
+        themed(bar, |w, name| {
+            look::apply(&w.global::<Theme>(), name);
+            language::teach(&w.global::<Words>());
+        });
+    }
+    for view in [&overlay, &captions].into_iter().flatten() {
+        themed(view, |w, name| {
+            look::apply(&w.global::<Theme>(), name);
+            language::teach(&w.global::<Words>());
+        });
+    }
     if let Some(view) = &captions {
         pointer::attach_caption(view);
     }
@@ -1161,6 +1196,7 @@ fn main() {
     if let Some(overlay) = &overlay {
         let (w, st) = (app.as_weak(), state.clone());
         pointer::attach(overlay);
+        marks::attach();
         state.adapter.set_brain_event_sink(Some(Arc::new(move |event| {
             let (w, st) = (w.clone(), st.clone());
             let _ = slint::invoke_from_event_loop(move || match event {
@@ -1170,6 +1206,9 @@ fn main() {
                         notch::say(format!("Here it is: {}", a.label));
                     }
                 }
+                BrainUiEvent::Drawing { marks, screen } => marks::show(&marks, screen),
+                BrainUiEvent::Started => marks::clear(),
+                BrainUiEvent::Finished => pointer::finished(),
                 BrainUiEvent::Paused { reason } => {
                     pointer::paused(&reason);
                     notch::say(reason);
@@ -1213,18 +1252,27 @@ fn main() {
         notch::attach(bar, state.clone());
     }
     let talk_bar = bar.as_ref().map(|b| b.as_weak());
+    state.adapter.set_power_sink(power_sink(app.as_weak(), Arc::downgrade(&state), talk_bar.clone()));
+    {
+        let w = app.as_weak();
+        let mute = move || ui(&w, |app| set_muted(app, !live::audio::muted()));
+        if let Some(bar) = &bar {
+            bar.on_mute(mute.clone());
+        }
+        app.global::<Desk>().on_live_mute(mute);
+    }
     {
         let hotkey_text = state.adapter.settings().hotkey;
         match hotkey::register(&hotkey_text, talk_key(&app.as_weak(), &state, &talk_bar)) {
             Ok(msg) => app.set_hotkey_status(msg.into()),
             Err(e) => {
-                let msg = format!("{hotkey_text} is unavailable. Use Talk or choose another shortcut in Settings. {e}");
+                let msg = format!("{hotkey_text} is unavailable. Use Talk, or choose other keys under Voice. {e}");
                 app.set_hotkey_status(msg.clone().into());
                 app.set_notice(msg.clone().into());
                 if float_style() != "Off" {
                     notch::error(&msg);
                 } else {
-                    app.set_page(7);
+                    app.set_page(3);
                     let _ = app.show();
                 }
             }
@@ -1236,7 +1284,7 @@ fn main() {
     // ----- home / pairing -----
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_stop_task(move || {
+        app.global::<Desk>().on_stop_task(move || {
             stop_voice_and_visuals(&st);
             let msg = st
                 .adapter
@@ -1249,7 +1297,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_start_stop(move || {
+        app.global::<Desk>().on_start_stop(move || {
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 let running = st.adapter.status().running;
@@ -1275,7 +1323,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_copy_code(move || {
+        app.global::<Desk>().on_copy_code(move || {
             let code = st.adapter.status().pairing_code;
             match copy_to_clipboard(&code) {
                 Ok(()) => notice(&w, "Pairing code copied.".into()),
@@ -1285,7 +1333,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_new_code(move || {
+        app.global::<Desk>().on_new_code(move || {
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 let msg = st
@@ -1300,7 +1348,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_save_relay(move |url: SharedString| {
+        app.global::<Desk>().on_save_relay(move |url: SharedString| {
             let (w, st) = (w.clone(), st.clone());
             let url = url.to_string();
             std::thread::spawn(move || {
@@ -1315,12 +1363,30 @@ fn main() {
     }
 
     speech::bind(&app);
+    speech::bind_call(&app, &state);
     app.set_build_version(env!("CARGO_PKG_VERSION").into());
-    app.on_developer(|| { let _ = providers::open_url("https://github.com/iamneyamat"); });
+    {
+        let (w, st) = (weak.clone(), state.clone());
+        app.global::<Desk>().on_remove_phone(move |id: SharedString| {
+            let (w, st) = (w.clone(), st.clone());
+            std::thread::spawn(move || {
+                let msg = st.adapter.remove_phone(&id).unwrap_or_else(|e| e);
+                notice(&w, msg);
+                ui(&w, move |app| refresh(app, &st));
+            });
+        });
+    }
+    app.set_update_check(update::wanted());
+    app.global::<Desk>().on_open_update(|| { let _ = providers::open_url(update::PAGE); });
+    if !state.mock {
+        let w = weak.clone();
+        update::watch(move |version| ui(&w, move |app| app.set_new_version(version.into())));
+    }
+    app.global::<Desk>().on_developer(|| { let _ = providers::open_url("https://github.com/iamneyamat"); });
     // ----- providers -----
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_chatgpt_sign_in(move || {
+        app.global::<Desk>().on_chatgpt_sign_in(move || {
             let Some(window) = w.upgrade() else { return };
             if window.get_signing_in() { return; }
             window.set_signing_in(true);
@@ -1370,7 +1436,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_chatgpt_sign_out(move || {
+        app.global::<Desk>().on_chatgpt_sign_out(move || {
             if let Err(e) = providers::chatgpt::sign_out(&st.secrets) {
                 notice(&w, e);
                 return;
@@ -1385,7 +1451,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_chatgpt_test(move || {
+        app.global::<Desk>().on_chatgpt_test(move || {
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 ui(&w, |app| {
@@ -1418,14 +1484,14 @@ fn main() {
     app.set_first_brain(first.into());
     {
         let w = weak.clone();
-        app.on_pick_model(move |brain, model| {
+        app.global::<Desk>().on_pick_model(move |brain, model| {
             save_pref(&format!("{brain}_model"), &model);
             providers::set_model_choice(&brain, &model);
             let Some(app) = w.upgrade() else { return };
             if brain == "chatgpt" { app.set_chatgpt_model(model) } else { app.set_claude_code_model(model) }
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_pick_first(move |brain| {
+        app.global::<Desk>().on_pick_first(move |brain| {
             save_pref("first_brain", &brain);
             providers::set_model_choice("first", &brain);
             if let Some(app) = w.upgrade() { app.set_first_brain(brain); }
@@ -1460,7 +1526,7 @@ fn main() {
     macro_rules! simple_action {
         ($on:ident, $body:expr) => {{
             let (w, st) = (weak.clone(), state.clone());
-            app.$on(move || {
+            app.global::<Desk>().$on(move || {
                 let (w, st) = (w.clone(), st.clone());
                 std::thread::spawn(move || {
                     let f: fn(&Weak<AppWindow>, &Arc<AppState>) = $body;
@@ -1486,7 +1552,7 @@ fn main() {
         });
     });
     if !state.mock && load_pref("claude_code").as_deref() == Some("1") {
-        app.invoke_claude_code_check();
+        app.global::<Desk>().invoke_claude_code_check();
     }
     simple_action!(on_agy_check, |w, st| {
         let s = providers::check_agy();
@@ -1521,7 +1587,7 @@ fn main() {
     // ----- custom provider + Ollama download -----
     {
         let w = weak.clone();
-        app.on_custom_detect(move |base: SharedString, key: SharedString| {
+        app.global::<Desk>().on_custom_detect(move |base: SharedString, key: SharedString| {
             let detected =
                 providers::openai_compat::detect_provider(&base, &key);
             let line = if detected.base_url.is_empty() {
@@ -1534,7 +1600,7 @@ fn main() {
             ui(&w, move |app| app.set_custom_detected(line.into()));
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_custom_list_models(move |base: SharedString, key: SharedString| {
+        app.global::<Desk>().on_custom_list_models(move |base: SharedString, key: SharedString| {
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 let key = if key.trim().is_empty() {
@@ -1580,7 +1646,7 @@ fn main() {
             });
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_custom_save(
+        app.global::<Desk>().on_custom_save(
             move |base: SharedString, key: SharedString, model: SharedString| {
                 let (w, st) = (w.clone(), st.clone());
                 std::thread::spawn(move || {
@@ -1628,7 +1694,7 @@ fn main() {
             },
         );
         let (w, st) = (weak.clone(), state.clone());
-        app.on_custom_vision(
+        app.global::<Desk>().on_custom_vision(
             move |base: SharedString, key: SharedString, model: SharedString| {
                 let (w, st) = (w.clone(), st.clone());
                 std::thread::spawn(move || {
@@ -1672,7 +1738,7 @@ fn main() {
             },
         );
         let (w, st) = (weak.clone(), state.clone());
-        app.on_custom_remove(move || {
+        app.global::<Desk>().on_custom_remove(move || {
             let msg = match providers::openai_compat::disconnect_custom_provider(&st.secrets) {
                 Ok(()) => "Custom provider removed from this PC.".to_string(),
                 Err(e) => e,
@@ -1689,7 +1755,7 @@ fn main() {
             });
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_ollama_download(move || {
+        app.global::<Desk>().on_ollama_download(move || {
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 let w2 = w.clone();
@@ -1730,32 +1796,32 @@ fn main() {
             notice(&w, msg);
         };
         match open {
-            "gemini" => app.on_gemini_get_key(handler),
-            "claude_code" => app.on_claude_code_open(handler),
-            "claude_key" => app.on_claude_key_get(handler),
-            "openai" => app.on_openai_get(handler),
-            _ => app.on_ollama_open(handler),
+            "gemini" => app.global::<Desk>().on_gemini_get_key(handler),
+            "claude_code" => app.global::<Desk>().on_claude_code_open(handler),
+            "claude_key" => app.global::<Desk>().on_claude_key_get(handler),
+            "openai" => app.global::<Desk>().on_openai_get(handler),
+            _ => app.global::<Desk>().on_ollama_open(handler),
         }
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_gemini_save(move |k: SharedString| {
+        app.global::<Desk>().on_gemini_save(move |k: SharedString| {
             key_action(w.clone(), st.clone(), "gemini", Some(k.to_string()))
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_gemini_test(move || key_action(w.clone(), st.clone(), "gemini", None));
+        app.global::<Desk>().on_gemini_test(move || key_action(w.clone(), st.clone(), "gemini", None));
         let (w, st) = (weak.clone(), state.clone());
-        app.on_claude_key_save(move |k: SharedString| {
+        app.global::<Desk>().on_claude_key_save(move |k: SharedString| {
             key_action(w.clone(), st.clone(), "claude", Some(k.to_string()))
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_claude_key_test(move || key_action(w.clone(), st.clone(), "claude", None));
+        app.global::<Desk>().on_claude_key_test(move || key_action(w.clone(), st.clone(), "claude", None));
         let (w, st) = (weak.clone(), state.clone());
-        app.on_openai_save(move |k: SharedString| {
+        app.global::<Desk>().on_openai_save(move |k: SharedString| {
             key_action(w.clone(), st.clone(), "openai", Some(k.to_string()))
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_openai_test(move || key_action(w.clone(), st.clone(), "openai", None));
+        app.global::<Desk>().on_openai_test(move || key_action(w.clone(), st.clone(), "openai", None));
     }
     for (which, store_key) in [
         ("gemini", KEY_GEMINI),
@@ -1788,20 +1854,20 @@ fn main() {
             });
         };
         match which {
-            "gemini" => app.on_gemini_remove(handler),
-            "claude" => app.on_claude_key_remove(handler),
-            _ => app.on_openai_remove(handler),
+            "gemini" => app.global::<Desk>().on_gemini_remove(handler),
+            "claude" => app.global::<Desk>().on_claude_key_remove(handler),
+            _ => app.global::<Desk>().on_openai_remove(handler),
         }
     }
 
     // ----- live voice + desk mode -----
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_live_start(move || start_live(&w, &st));
+        app.global::<Desk>().on_live_start(move || start_live(&w, &st));
         let (w, st) = (weak.clone(), state.clone());
-        app.on_desk_mic(move || toggle_live(&w, &st));
+        app.global::<Desk>().on_desk_mic(move || toggle_live(&w, &st));
         let (w, st) = (weak.clone(), state.clone());
-        app.on_desk_command(move |text: SharedString| {
+        app.global::<Desk>().on_desk_command(move |text: SharedString| {
             let text = text.trim().to_string();
             if text.is_empty() {
                 return;
@@ -1815,7 +1881,7 @@ fn main() {
             });
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_hotkey_save(move |text: SharedString| {
+        app.global::<Desk>().on_hotkey_save(move |text: SharedString| {
             let text = text.trim().to_string();
             let msg = match hotkey::register(&text, talk_key(&w, &st, &talk_bar)) {
                 Ok(msg) => {
@@ -1834,7 +1900,7 @@ fn main() {
     }
     {
         let st = state.clone();
-        app.on_live_stop(move || {
+        app.global::<Desk>().on_live_stop(move || {
             speech::finish(&st, false);
             if let Some(handle) = st.live.lock().unwrap().as_ref() {
                 handle.stop();
@@ -1847,7 +1913,7 @@ fn main() {
         // Answering both would silently approve a prompt the user
         // never saw.
         let st = state.clone();
-        app.on_confirm_yes(move || {
+        app.global::<Desk>().on_confirm_yes(move || {
             if st.adapter.status().confirm_prompt.is_some() {
                 st.adapter.answer_confirmation(true);
             } else if let Some(handle) = st.live.lock().unwrap().as_ref() {
@@ -1855,7 +1921,7 @@ fn main() {
             }
         });
         let st = state.clone();
-        app.on_confirm_no(move || {
+        app.global::<Desk>().on_confirm_no(move || {
             if st.adapter.status().confirm_prompt.is_some() {
                 st.adapter.answer_confirmation(false);
             } else if let Some(handle) = st.live.lock().unwrap().as_ref() {
@@ -1866,7 +1932,7 @@ fn main() {
 
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_clarify_answer(move |answer: SharedString| {
+        app.global::<Desk>().on_clarify_answer(move |answer: SharedString| {
             if answer.trim().is_empty() {
                 return;
             }
@@ -1880,10 +1946,12 @@ fn main() {
         });
     }
 
+    jobs::attach(&app, &state);
+
     // ----- permissions / checklist / settings -----
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_permission_toggled(move |id: SharedString, enabled: bool| {
+        app.global::<Desk>().on_permission_toggled(move |id: SharedString, enabled: bool| {
             if let Err(e) = st.adapter.set_permission(&id, enabled) {
                 notice(&w, e);
             }
@@ -1893,11 +1961,7 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_checklist_open(move |id: SharedString| {
-            if id.as_str() == "relay" {
-                let w2 = w.clone();
-                ui(&w2, |app| app.set_page(1));
-            }
+        app.global::<Desk>().on_checklist_open(move |id: SharedString| {
             let msg = st
                 .adapter
                 .open_checklist_item(&id)
@@ -1907,7 +1971,11 @@ fn main() {
     }
     {
         let (w, st) = (weak.clone(), state.clone());
-        app.on_setting_toggled(move |key: SharedString, value: bool| {
+        app.global::<Desk>().on_setting_toggled(move |key: SharedString, value: bool| {
+            if key == "update_check" {
+                update::set_wanted(value);
+                return;
+            }
             match st.adapter.set_setting(&key, value) {
                 Ok(()) => {
                     let st2 = st.clone();
@@ -1917,7 +1985,7 @@ fn main() {
             }
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_setting_text(move |key: SharedString, value: SharedString| {
+        app.global::<Desk>().on_setting_text(move |key: SharedString, value: SharedString| {
             match st.adapter.set_setting_text(&key, &value) {
                 Ok(()) => {
                     let st2 = st.clone();
@@ -1927,23 +1995,23 @@ fn main() {
             }
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_custom_instructions_save(move |text: SharedString| {
+        app.global::<Desk>().on_custom_instructions_save(move |text: SharedString| {
             match st.adapter.set_setting_text("custom_instructions", &text) {
                 Ok(()) => notice(&w, "Instructions saved.".into()),
                 Err(e) => notice(&w, e),
             }
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_pause_resume(move || toggle_pause(&w, &st));
+        app.global::<Desk>().on_pause_resume(move || toggle_pause(&w, &st));
         let (w, st) = (weak.clone(), state.clone());
-        app.on_cancel_timers(move || {
+        app.global::<Desk>().on_cancel_timers(move || {
             let msg = st.adapter.cancel_timer(None).unwrap_or_else(|e| e);
             notice(&w, msg);
             let st2 = st.clone();
             ui(&w, move |app| refresh(app, &st2));
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_consent_allow(move || {
+        app.global::<Desk>().on_consent_allow(move || {
             if let Err(error) = st.adapter.set_setting("cloud_screen_consent", true) {
                 notice(&w, format!("Could not save your choice. {error}"));
                 return;
@@ -1957,7 +2025,7 @@ fn main() {
             ui(&w, move |app| refresh(app, &st2));
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_consent_decline(move || {
+        app.global::<Desk>().on_consent_decline(move || {
             *st.pending_live_consent.lock().unwrap() = false;
             ui(&w, |app| app.set_consent_needed(false));
             notice(
@@ -1966,7 +2034,7 @@ fn main() {
             );
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_practice(move |which: SharedString| {
+        app.global::<Desk>().on_practice(move |which: SharedString| {
             let (name, args) = match which.as_str() {
                 "timer" => (
                     "timer_set",
@@ -1988,11 +2056,27 @@ fn main() {
         });
     }
     // ----- tray + floating bar -----
+    if !state.mock {
+        let (w, st) = (weak.clone(), state.clone());
+        instance::on_show(move || {
+            wake(&st);
+            ui(&w, |app| {
+                let _ = app.show();
+                app.window().set_minimized(false);
+                #[cfg(windows)]
+                notch::bring_to_front(app.window());
+            });
+        });
+        if let Some(line) = crash::unseen() {
+            notice(&weak, line);
+        }
+    }
     let tray = AppTray::new().ok();
     if let Some(tray) = &tray {
         let bar_weak = bar.as_ref().map(|b| b.as_weak());
-        let w = weak.clone();
+        let (w, st) = (weak.clone(), state.clone());
         tray.on_open_app(move || {
+            wake(&st);
             // "Open SayDesk" opens the main window; the floating
             // bar comes with it unless the style is Off. (Before,
             // only the bar showed, so a minimized/tray start could
@@ -2033,8 +2117,14 @@ fn main() {
         });
         let bar_weak = bar.as_weak();
         bar.on_drag_by(move |dx: f32, dy: f32| {
-            // Only the draggable styles move; the notch is anchored
-            // and Follow cursor positions itself.
+            // The notch moves along the top edge; Follow cursor
+            // positions itself.
+            if float_style() == "Notch pill" {
+                if let Some(bar) = bar_weak.upgrade() {
+                    notch::nudge(&bar, dx);
+                }
+                return;
+            }
             if !matches!(float_style(), "Floating bar" | "Top bar" | "Minimal") {
                 return;
             }
@@ -2147,13 +2237,22 @@ fn main() {
             app.get_wizard_step(),
         );
         let w = weak.clone();
-        app.on_wizard_theme(move |name: SharedString| {
+        app.global::<Desk>().on_language_picked(move |picked: SharedString| {
+            save_pref("language", &picked);
+            ui(&w, move |app| {
+                language::teach(&app.global::<Words>());
+                app.set_ui_language(picked);
+                apply_theme(app, &app.get_theme_name());
+            });
+        });
+        let w = weak.clone();
+        app.global::<Desk>().on_wizard_theme(move |name: SharedString| {
             save_pref("theme", &name);
             ui(&w, move |app| apply_theme(app, &name));
         });
         let w = weak.clone();
         let bar_weak = bar.as_ref().map(|b| b.as_weak());
-        app.on_wizard_float_style(move |name: SharedString| {
+        app.global::<Desk>().on_wizard_float_style(move |name: SharedString| {
             save_pref("float_style", &name);
             let name2 = name.clone();
             ui(&w, move |app| app.set_float_style(name2));
@@ -2173,19 +2272,19 @@ fn main() {
         // last step exits and sets wizard_done. That callback was
         // the bug: pressing Connect closed setup for good.
         let (w, st) = (weak.clone(), state.clone());
-        app.on_wizard_next(move || {
+        app.global::<Desk>().on_wizard_next(move || {
             wizard_transition(&w, &st, wizard::WizardFlow::next, false)
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_wizard_back(move || {
+        app.global::<Desk>().on_wizard_back(move || {
             wizard_transition(&w, &st, wizard::WizardFlow::back, false)
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_wizard_skip(move || {
+        app.global::<Desk>().on_wizard_skip(move || {
             wizard_transition(&w, &st, wizard::WizardFlow::skip, false)
         });
         let (w, st) = (weak.clone(), state.clone());
-        app.on_wizard_finish(move || {
+        app.global::<Desk>().on_wizard_finish(move || {
             wizard_transition(&w, &st, wizard::WizardFlow::finish, true)
         });
         if let Some(bar) = &bar {
@@ -2235,7 +2334,6 @@ fn main() {
             show_floating(bar);
         }
     }
-    let minimized = std::env::args().any(|a| a == "--minimized");
     // The notch is SayDesk's place on the screen: it is there after a
     // quiet start with Windows too. The other styles wait to be called.
     if matches!(float_style(), "Notch pill" | "Minimal") || (!minimized && float_style() != "Off") {
@@ -2243,12 +2341,12 @@ fn main() {
             show_floating(bar);
         }
     }
-    if minimized {
-        // Tray only; the event loop still runs.
-        slint::run_event_loop().expect("event loop failed");
-    } else {
-        app.run().expect("app failed to run");
+    // Until "Quit": SayDesk also works while no window is open, in the
+    // tray or switched off.
+    if !minimized {
+        app.show().expect("app failed to run");
     }
+    slint::run_event_loop_until_quit().expect("event loop failed");
     // Keep tray/bar/timer alive for the whole run.
     drop(timer);
     drop(tray);
@@ -2273,6 +2371,7 @@ fn push_transcript(app: &AppWindow, state: &AppState, who: &str, text: String) -
     rows.push(TranscriptItem {
         who: who.into(),
         text: text.clone().into(),
+        mine: who == "You",
     });
     if rows.len() > 60 {
         let excess = rows.len() - 60;

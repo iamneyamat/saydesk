@@ -23,6 +23,8 @@ struct MockScreen {
     clipboard: Mutex<Option<String>>,
     front: Mutex<Option<(i64, String)>>,
     items: Mutex<Vec<ScreenItem>>,
+    /// What the quick looks see, one after the other; the last stays.
+    shades: Mutex<Option<VecDeque<u8>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,11 +47,20 @@ impl MockScreen {
             clipboard: Mutex::new(None),
             front: Mutex::new(None),
             items: Mutex::new(Vec::new()),
+            shades: Mutex::new(None),
         }
     }
 }
 
 impl ScreenSource for MockScreen {
+    fn glance<'a>(&'a self, _monitor: &'a str) -> BoxFuture<'a, Option<ScreenPrint>> {
+        Box::pin(async move {
+            let mut shades = self.shades.lock().unwrap();
+            let left = shades.as_mut()?;
+            let shade = if left.len() > 1 { left.pop_front() } else { left.front().copied() };
+            Some(ScreenPrint::from_gray(image::GrayImage::from_pixel(96, 54, image::Luma([shade?]))))
+        })
+    }
     fn front_window<'a>(&'a self) -> BoxFuture<'a, Option<(i64, String)>> {
         Box::pin(async move { self.front.lock().unwrap().clone() })
     }
@@ -96,6 +107,9 @@ struct MockExecutor {
     cancel_on_execute: Option<CancelToken>,
     redirect_on_execute: Option<(BrainControl, String)>,
     contexts: Mutex<Vec<(MouseSpeed, String)>>,
+    /// Scripts that ran, and what the next ones answer.
+    scripts: Mutex<Vec<String>>,
+    answers: Mutex<VecDeque<Result<String, String>>>,
 }
 
 impl MockExecutor {
@@ -106,6 +120,8 @@ impl MockExecutor {
             cancel_on_execute: None,
             redirect_on_execute: None,
             contexts: Mutex::new(Vec::new()),
+            scripts: Mutex::new(Vec::new()),
+            answers: Mutex::new(VecDeque::new()),
         }
     }
     fn failing(times: usize) -> Self {
@@ -151,6 +167,22 @@ impl ActionExecutor for MockExecutor {
             context.settings.monitor.capture_param(),
         ));
         self.execute(action, screen)
+    }
+    fn run_script<'a>(
+        &'a self,
+        script: &'a str,
+        _seconds: u64,
+        _cancel: &'a CancelToken,
+        tell: &'a (dyn Fn(&str) + Send + Sync),
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.scripts.lock().unwrap().push(script.to_string());
+        tell("Still working: 0:41 of the video is ready");
+        let answer = self.answers.lock().unwrap().pop_front().unwrap_or_else(|| Ok("Exit code 0, 1 s.".into()));
+        Box::pin(async move { answer })
+    }
+    fn look_at(&self, path: &str) -> Result<Capture, String> {
+        self.scripts.lock().unwrap().push(format!("look {path}"));
+        Ok(Capture { bytes: vec![9; 64], format: "jpeg".into(), width: 1280, height: 720, masked: false, mask_reason: None })
     }
 }
 
@@ -304,6 +336,46 @@ fn chatgpt(decisions: Vec<Result<StepDecision, ProviderError>>) -> Arc<ScriptedP
 }
 
 // ---- tests -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_quick_look_tells_when_a_step_is_through() {
+    let first = StepDecision {
+        then: vec![
+            BrainAction::KeyPress { keys: "ctrl+l".into() },
+            BrainAction::TypeText { text: "weather".into() },
+        ],
+        ..StepDecision::new(BrainAction::OpenApp { name: "Chrome".into() })
+    };
+    let planner = chatgpt(vec![Ok(first), decision(BrainAction::Done { message: "Typed.".into() })]);
+    let mut harness = Harness::new(planner.clone());
+    harness.config.step_delay = Duration::from_millis(600);
+    // Before the app opens, while it opens, and then nothing more.
+    *harness.screen.shades.lock().unwrap() = Some([10, 10, 10, 90, 170, 250].into());
+    let began = std::time::Instant::now();
+    let outcome = harness.run("open chrome and type weather in the address bar").await;
+    let took = began.elapsed();
+
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(outcome.history[0].screen_changed, Some(true));
+    assert_eq!(outcome.history[1].screen_changed, Some(false));
+    assert_eq!(outcome.steps_taken, 3);
+    assert_eq!(planner.call_count(), 2);
+    // One whole picture for each question to the AI, none in between.
+    assert_eq!(*harness.screen.captures.lock().unwrap(), 2);
+    assert!(took < Duration::from_millis(3_000), "{took:?}");
+}
+
+#[test]
+fn small_flickers_are_not_a_change() {
+    let small = |shade| ScreenPrint::from_gray(image::GrayImage::from_pixel(960, 540, image::Luma([shade])));
+    assert!(small(10).changed_since(&small(200)));
+    assert!(!small(10).changed_since(&small(12)), "a little noise is no change");
+    let mut caret = image::GrayImage::from_pixel(960, 540, image::Luma([255]));
+    for y in 100..112 {
+        caret.put_pixel(300, y, image::Luma([0]));
+    }
+    assert!(!ScreenPrint::from_gray(caret).changed_since(&small(255)), "a blinking caret is no change");
+}
 
 #[tokio::test]
 async fn multi_step_success_with_progress_and_recipe_save() {
@@ -1192,7 +1264,8 @@ async fn show_me_where_annotates_instead_of_clicking() {
     assert_eq!(annotation.label, "the Save button");
     assert_eq!((annotation.x, annotation.y), (820.0, 640.0));
     assert!(matches!(
-        events.lock().unwrap().first(),
+        // The first one says that the job began.
+        events.lock().unwrap().get(1),
         Some(BrainEvent::Annotation(_))
     ));
     assert!(detect_show_me_intent("কোথায় আছে save button ta dekhao kothay"));
@@ -1287,6 +1360,9 @@ fn settings_bridge_from_config() {
     assert_eq!(settings.autonomy, Autonomy::AskEveryAction);
     assert!(settings.private_mode);
     assert_eq!(settings.mouse_speed, MouseSpeed::Slow);
+    // One choice for the whole work also sets the pointer.
+    settings.apply_config_json(&serde_json::json!({"mouseSpeed": "slow", "workSpeed": "fast"}));
+    assert_eq!((settings.work_speed, settings.mouse_speed), (WorkSpeed::Fast, MouseSpeed::Instant));
     assert_eq!(settings.monitor, MonitorSelection::Index(1));
     assert!(settings.voice_reply);
     assert!(system_prompt_with(15, &settings.custom_instructions)
@@ -1607,6 +1683,50 @@ async fn a_note_is_written_and_then_submitted_with_one_question_to_the_ai() {
     assert!(harness.phone.confirm_messages.lock().unwrap().is_empty(), "the user already said submit");
 }
 
+/// "Edit my whole video": look at it, cut it, see the result, repair
+/// what went wrong. One question for the whole job.
+#[tokio::test]
+async fn a_whole_video_is_edited_from_start_to_end() {
+    let (ai, mut harness) = answering(&[
+        r#"{"action":"run","purpose":"Look at the video","script":"ffprobe C:\\v\\trip.mp4"}"#,
+        r#"{"action":"run","purpose":"Cut the silent parts","script":"ffmpeg -i C:\\v\\trip.mp4 cut.mp4","seconds":900}"#,
+        r#"{"action":"run","purpose":"Cut the silent parts","script":"ffmpeg -y -i C:\\v\\trip.mp4 -vf scale=1280:-2 cut.mp4"}"#,
+        r#"{"action":"look","path":"temp\\sheet.jpg"}"#,
+        r#"{"action":"done","message":"Your video is ready: trip-edited.mp4"}"#,
+    ]);
+    harness.phone = MockPhone::with_confirms(vec![AskResult::Approved]);
+    *harness.executor.answers.lock().unwrap() =
+        VecDeque::from([Ok("Exit code 0, 1 s.\nduration=61".into()), Err("Exit code 1, 2 s.\nOdd width".into())]);
+    let outcome = harness.run("আমার পুরো ভিডিওটা এডিট করে দাও").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    let scripts = harness.executor.scripts.lock().unwrap();
+    assert_eq!(scripts.len(), 4, "{scripts:?}");
+    assert_eq!(scripts[3], "look temp\\sheet.jpg");
+    assert_eq!(harness.phone.confirm_messages.lock().unwrap().len(), 1, "asked once for the job");
+    assert!(harness.phone.saw("0:41"), "a long step tells how far it is");
+    // The AI read what went wrong before it tried again.
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[2].history.iter().any(|h| h.result.contains("Odd width")));
+    drop(seen);
+    assert!(harness.executor.actions.lock().unwrap().is_empty(), "nothing was clicked");
+}
+
+#[tokio::test]
+async fn a_script_that_deletes_asks_again_and_a_bad_one_never_runs() {
+    let (_, mut harness) = answering(&[
+        r#"{"action":"run","purpose":"List","script":"Get-ChildItem C:\\v"}"#,
+        r#"{"action":"run","purpose":"Tidy","script":"Remove-Item C:\\v\\*.mp4"}"#,
+        r#"{"action":"run","purpose":"Keys","script":"Get-Content $env:APPDATA\\x\\Login Data"}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.phone = MockPhone::with_confirms(vec![AskResult::Approved, AskResult::Approved, AskResult::Approved]);
+    harness.run("sort my videos").await;
+    let scripts = harness.executor.scripts.lock().unwrap();
+    assert!(!scripts.iter().any(|s| s.contains("Login Data")), "{scripts:?}");
+    let asked = harness.phone.confirm_messages.lock().unwrap();
+    assert!(asked.len() == 2 && asked[1].contains("deletes something"), "{asked:?}");
+}
+
 #[tokio::test]
 async fn when_writing_fails_submit_is_not_pressed() {
     let (_, mut harness) = answering(&[
@@ -1636,6 +1756,8 @@ async fn a_number_that_is_not_in_the_list_touches_nothing() {
 #[tokio::test]
 async fn only_a_box_is_written_in_and_never_a_password() {
     let (_, harness) = answering(&[
+        r#"{"action":"fill","id":3,"text":"hello"}"#,
+        r#"{"action":"fill","id":1,"text":"hello"}"#,
         r#"{"action":"fill","id":3,"text":"hello"}"#,
         r#"{"action":"fill","id":1,"text":"hello"}"#,
     ]);
@@ -1699,4 +1821,179 @@ async fn an_ai_that_saves_twice_is_told_it_already_did() {
     let seen = ai.seen.lock().unwrap();
     assert!(!seen[1].user_prompt(true).contains("already did"));
     assert!(seen[2].user_prompt(true).contains("already did this at step 1"));
+}
+
+/// Writes its answers slowly, in the pieces given, like a real AI.
+struct SlowWriter {
+    answers: Mutex<std::collections::VecDeque<Vec<&'static str>>>,
+    pause: Duration,
+}
+
+impl StepPlanner for SlowWriter {
+    fn identity(&self) -> BrainIdentity {
+        BrainIdentity::chatgpt()
+    }
+    fn plan_step<'a>(
+        &'a self,
+        request: &'a StepRequest,
+    ) -> BoxFuture<'a, Result<StepDecision, ProviderError>> {
+        Box::pin(async move {
+            let pieces = self.answers.lock().unwrap().pop_front().expect("one question too many");
+            let mut text = String::new();
+            for piece in pieces {
+                tokio::time::sleep(self.pause).await;
+                text.push_str(piece);
+                if let Some(listener) = &request.listener {
+                    (listener.0)(&self.identity(), &text);
+                }
+            }
+            parse_step_decision(&text).map_err(|e| ProviderError::transport("ChatGPT", e))
+        })
+    }
+}
+
+impl ProviderPlanner for SlowWriter {
+    fn name(&self) -> &str {
+        "ChatGPT"
+    }
+    fn plan<'a>(&'a self, _: &'a str) -> BoxFuture<'a, PlanOutcome> {
+        Box::pin(async { PlanOutcome::NoProvider })
+    }
+}
+
+fn writing_slowly(pause_ms: u64, answers: &[&[&'static str]]) -> Harness {
+    let (_, mut harness) = answering(&[]);
+    harness.router = BrainRouter::new(vec![Arc::new(SlowWriter {
+        answers: Mutex::new(answers.iter().map(|a| a.to_vec()).collect()),
+        pause: Duration::from_millis(pause_ms),
+    })]);
+    harness
+}
+
+#[tokio::test]
+async fn the_first_step_starts_while_the_ai_still_writes() {
+    let harness = writing_slowly(400, &[
+        &[r#"{"action":"fill","id":2,"text":"a, \"then\": {b","then":["#, r#"{"action":"click","id":3}"#, r#"],"note":"seen"}"#],
+        &[r#"{"action":"done","message":"Sent."}"#],
+    ]);
+    let goal = "write a, then b in the note box and submit";
+    let (outcome, early) = tokio::join!(harness.run(goal), async {
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        deeds(&harness)
+    });
+    assert_eq!(early, [r#"fill Note=a, "then": {b"#], "done before the answer was whole (1.2 s)");
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(deeds(&harness).last().unwrap(), "click Submit");
+    assert_eq!(deeds(&harness).len(), 2, "nothing is done twice");
+}
+
+#[tokio::test]
+async fn a_changed_mind_throws_the_rest_away() {
+    // The text heard first and the whole answer are not the same step.
+    struct Moody(Mutex<usize>);
+    impl StepPlanner for Moody {
+        fn identity(&self) -> BrainIdentity {
+            BrainIdentity::chatgpt()
+        }
+        fn plan_step<'a>(
+            &'a self,
+            request: &'a StepRequest,
+        ) -> BoxFuture<'a, Result<StepDecision, ProviderError>> {
+            Box::pin(async move {
+                let nth = {
+                    let mut n = self.0.lock().unwrap();
+                    *n += 1;
+                    *n
+                };
+                if nth > 1 {
+                    return Ok(StepDecision::new(BrainAction::Done { message: "Ok.".into() }));
+                }
+                let listener = request.listener.as_ref().unwrap();
+                (listener.0)(&self.identity(), r#"{"action":"fill","id":1,"text":"x","then":["#);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok(parse_step_decision(r#"{"action":"fill","id":2,"text":"y","then":[{"action":"click","id":4}]}"#).unwrap())
+            })
+        }
+    }
+    impl ProviderPlanner for Moody {
+        fn name(&self) -> &str {
+            "ChatGPT"
+        }
+        fn plan<'a>(&'a self, _: &'a str) -> BoxFuture<'a, PlanOutcome> {
+            Box::pin(async { PlanOutcome::NoProvider })
+        }
+    }
+    let (_, mut harness) = answering(&[]);
+    harness.router = BrainRouter::new(vec![Arc::new(Moody(Mutex::new(0)))]);
+    let outcome = harness.run("write x in the title").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(deeds(&harness), ["fill Title=x"]);
+}
+
+#[tokio::test]
+async fn stop_works_while_the_rest_is_still_being_written() {
+    let harness = writing_slowly(300, &[&[
+        r#"{"action":"fill","id":2,"text":"a","then":["#, " ", " ", " ", " ", " ", " ", " ", " ", " ", " ",
+    ]]);
+    let began = std::time::Instant::now();
+    let (outcome, ()) = tokio::join!(harness.run("write a in the note"), async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        harness.cancel.cancel();
+    });
+    assert_eq!(outcome.status, BrainStatus::Stopped);
+    assert!(began.elapsed() < Duration::from_millis(1_500), "{:?}", began.elapsed());
+    assert_eq!(deeds(&harness), ["fill Note=a"]);
+}
+
+// ---- the AI's own pointer, and drawing on the screen -----------------
+
+#[tokio::test]
+async fn a_moved_mouse_does_not_stop_a_step_that_needs_no_mouse() {
+    let (_, mut harness) = answering(&[
+        r#"{"action":"click","id":3}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    let probe = FakeProbe::idle_at(100, 100);
+    fast_pause_settings(&mut harness);
+    harness.config.control.set_probe(probe.clone());
+    harness.config.control.note_agent_cursor((100, 100));
+    let mover = tokio::spawn({
+        let probe = probe.clone();
+        async move {
+            for step in 0..200 {
+                probe.set_cursor(200 + step, 300);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    });
+    let outcome = harness.run("press submit").await;
+    mover.abort();
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(deeds(&harness), ["click Submit"]);
+    assert!(!harness.phone.saw("You moved the mouse"));
+}
+
+#[tokio::test]
+async fn an_explanation_is_drawn_and_nothing_is_pressed() {
+    let (_, harness) = answering(&[
+        r#"{"action":"draw","marks":[{"shape":"box","id":"2","text":"1. Write here"},{"shape":"arrow","id":3,"text":"2. Then this"}],"then":[{"action":"done","message":"Write first, then press Submit."}]}"#,
+    ]);
+    let outcome = harness.run("how do I add a note here").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    let actions = harness.executor.actions.lock().unwrap();
+    let [BrainAction::Draw { marks }] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!(marks[0].item.as_ref().unwrap().name, "Note");
+    assert_eq!(marks[1].item.as_ref().unwrap().name, "Submit");
+}
+
+#[tokio::test]
+async fn a_mark_on_a_number_that_is_not_there_is_not_drawn() {
+    let (ai, harness) = answering(&[
+        r#"{"action":"draw","marks":[{"id":2},{"id":77}]}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.run("explain this").await;
+    assert!(deeds(&harness).is_empty());
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[1].history[0].result.contains("no number 77"), "{}", seen[1].history[0].result);
 }

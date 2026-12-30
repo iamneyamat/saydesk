@@ -4,11 +4,11 @@
 library;
 
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/strings.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/live_picture.dart';
@@ -29,7 +29,7 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   ];
 
   /// Shown on the button, sent to the PC.
-  static const _keys = [
+  static List<(String, String)> _keys(AppStrings s) => [
     ('Enter', 'enter'),
     ('Backspace', 'backspace'),
     ('Esc', 'esc'),
@@ -37,10 +37,10 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
     ('Copy', 'ctrl+c'),
     ('Paste', 'ctrl+v'),
     ('Undo', 'ctrl+z'),
-    ('Select all', 'ctrl+a'),
+    (s.selectAll, 'ctrl+a'),
     ('Save', 'ctrl+s'),
     ('Windows', 'win'),
-    ('Switch app', 'alt+tab'),
+    (s.switchApp, 'alt+tab'),
     ('←', 'left'),
     ('↑', 'up'),
     ('↓', 'down'),
@@ -50,12 +50,10 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
 
   final _text = TextEditingController();
   late final bool _liveBefore;
-  late final int _fpsBefore;
   bool _sideways = true;
   bool _typing = false;
   bool _dragging = false;
-  bool _listening = false;
-  bool _spoken = false;
+
   String? _message;
   Timer? _messageTimer;
 
@@ -63,7 +61,6 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   void initState() {
     super.initState();
     _liveBefore = widget.controller.liveEnabled;
-    _fpsBefore = widget.controller.liveFps;
     unawaited(SystemChrome.setPreferredOrientations(_landscape));
     unawaited(
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
@@ -79,24 +76,23 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
     unawaited(SystemChrome.setPreferredOrientations(const []));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     _messageTimer?.cancel();
-    if (_listening) unawaited(widget.controller.phoneSpeech.stop());
+
     _text.dispose();
     super.dispose();
   }
 
-  /// Smoother and sharper than in the small view.
+  /// Sharper than in the small view.
   void _watch() {
     final media = MediaQuery.of(context);
     final longest = media.size.longestSide * media.devicePixelRatio;
     widget.controller.setLive(
       enabled: true,
-      fps: math.max(5, _fpsBefore),
       width: longest.round().clamp(1280, 1920),
     );
   }
 
   void _leave() {
-    widget.controller.setLive(enabled: _liveBefore, fps: _fpsBefore);
+    widget.controller.setLive(enabled: _liveBefore);
     Navigator.of(context).pop();
   }
 
@@ -114,8 +110,8 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
       final c = widget.controller;
       _say(
         c.isConnected && !c.canPoint
-            ? c.strings.refreshScreen
-            : c.strings.notConnectedAction,
+            ? c.strings.oldPicture
+            : c.strings.connectFirst,
       );
     }
   }
@@ -132,13 +128,7 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   void _stop() {
     final controller = widget.controller;
     final sent = controller.stopAll();
-    // Stop ends the work, not the view.
-    if (sent) _watch();
-    _say(
-      sent
-          ? controller.strings.stopSent
-          : controller.strings.notConnectedAction,
-    );
+    _say(sent ? controller.strings.stopSent : controller.strings.connectFirst);
   }
 
   void _type() {
@@ -160,66 +150,47 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
     return result != SendResult.notConnected;
   }
 
-  Future<void> _speak() async {
-    final controller = widget.controller;
-    final voice = controller.phoneSpeech;
-    if (_listening) {
-      _spoken = false;
-      await voice.stop();
-      if (mounted) setState(() => _listening = false);
-      return;
-    }
-    if (!await voice.init()) {
-      _say(controller.strings.voiceUnavailable);
-      return;
-    }
-    if (!mounted) return;
-    _spoken = true;
-    setState(() => _listening = true);
-    await voice.start(
-      localeId: controller.voiceLocaleId,
-      onWords: (words, isFinal) {
-        if (!mounted || words.isEmpty) return;
-        if (isFinal && _spoken) {
-          _spoken = false;
-          _command(words);
-        } else if (_spoken) {
-          _say(words);
-        }
-      },
-      onDone: () {
-        if (mounted) setState(() => _listening = false);
-      },
-    );
-    if (mounted && !voice.isListening) setState(() => _listening = false);
-  }
-
   /// What to show over the picture: trouble first.
   String? _status() {
     final controller = widget.controller;
     final s = controller.strings;
     if (_message != null) return _message;
-    if (_listening) return s.voiceListening;
     switch (controller.linkState) {
       case LinkState.connected:
         break;
       case LinkState.connecting:
-        return s.statusConnecting;
+        return s.connecting;
       case LinkState.reconnecting:
-        return s.statusReconnecting;
+        return s.reconnecting;
       case LinkState.pcOffline:
-        return s.statusPcOffline;
+        return s.pcOffline;
       case LinkState.disconnected:
-        return s.statusDisconnected;
+        return s.disconnected;
     }
-    final log = controller.log;
-    if (log.isNotEmpty &&
-        log.first.kind == LogKind.fail &&
-        DateTime.now().difference(log.first.time) <
-            const Duration(seconds: 6)) {
-      return log.first.text;
+    final newest = controller.log.firstOrNull;
+    if (_question() case final question?) return question.text;
+    final fresh =
+        newest != null &&
+        DateTime.now().difference(newest.time) < const Duration(seconds: 6);
+    if (fresh && newest.kind == LogKind.fail) return newest.text;
+    if (controller.talkLine case final line?) {
+      final step = controller.brainProgress;
+      return step == null ? line : '$line\n$step';
     }
-    return controller.brainProgress;
+    if (controller.brainProgress case final step?) return step;
+    // What came of the last command.
+    return fresh && newest.kind == LogKind.ok ? newest.text : null;
+  }
+
+  /// A yes or no the PC waits for, as long as nothing came after it.
+  LogEntry? _question() {
+    final newest = widget.controller.log.firstOrNull;
+    return newest != null && newest.needsConfirmation ? newest : null;
+  }
+
+  Future<void> _talk() async {
+    final trouble = await widget.controller.toggleTalk();
+    if (trouble != null) _say(trouble);
   }
 
   @override
@@ -230,26 +201,31 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _leave();
       },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: SafeArea(
-          child: Builder(
-            builder: (context) {
-              final size = MediaQuery.sizeOf(context);
-              final wide = size.width > size.height;
-              final picture = Expanded(
-                child: Column(
-                  children: [
-                    Expanded(child: _picture(controller)),
-                    if (_typing) _keyboard(),
-                  ],
-                ),
-              );
-              final buttons = _buttons(wide ? Axis.vertical : Axis.horizontal);
-              return wide
-                  ? Row(children: [buttons, picture])
-                  : Column(children: [picture, buttons]);
-            },
+      child: Theme(
+        data: AppTheme.dark,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: Builder(
+              builder: (context) {
+                final size = MediaQuery.sizeOf(context);
+                final wide = size.width > size.height;
+                final picture = Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(child: _picture(controller)),
+                      if (_typing) _keyboard(widget.controller.strings),
+                    ],
+                  ),
+                );
+                final buttons = _buttons(
+                  wide ? Axis.vertical : Axis.horizontal,
+                );
+                return wide
+                    ? Row(children: [buttons, picture])
+                    : Column(children: [picture, buttons]);
+              },
+            ),
           ),
         ),
       ),
@@ -259,22 +235,20 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   Widget _picture(AppController controller) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
-      final frame = controller.frameBytes;
       final status = _status();
       return Stack(
         fit: StackFit.expand,
         children: [
-          if (frame == null)
-            const Center(
+          if (!controller.hasPicture)
+            Center(
               child: Text(
-                'Waiting for the PC screen',
-                style: TextStyle(color: SayDeskColors.textSecondary),
+                controller.strings.waitingForScreen,
+                style: const TextStyle(color: Colors.white70),
               ),
             )
           else
             LivePicture(
               controller: controller,
-              frame: frame,
               onSent: _sent,
               dragMode: _dragging,
               showButtons: false,
@@ -285,6 +259,8 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
               left: 24,
               right: 24,
               child: IgnorePointer(
+                // Only a question takes touches; the PC is under it.
+                ignoring: _question() == null || _message != null,
                 child: Center(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
@@ -292,15 +268,43 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: SayDeskColors.navySurface.withValues(alpha: 0.94),
-                      borderRadius: BorderRadius.circular(SayDeskRadius.pill),
-                      border: Border.all(color: SayDeskColors.border),
+                      color: const Color(0xE6131415),
+                      borderRadius: BorderRadius.circular(Corner.control),
                     ),
-                    child: Text(
-                      status,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            status,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        if (_question() != null && _message == null) ...[
+                          const SizedBox(height: Gap.s),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              OutlinedButton(
+                                onPressed: () => _command('no'),
+                                child: Text(controller.strings.no),
+                              ),
+                              const SizedBox(width: Gap.s),
+                              FilledButton(
+                                onPressed: () => _command('yes'),
+                                child: Text(controller.strings.yes),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
@@ -312,37 +316,29 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
   );
 
   Widget _buttons(Axis axis) {
+    final s = widget.controller.strings;
     final buttons = [
-      _button(Icons.fullscreen_exit, 'Leave full screen', _leave),
-      _button(Icons.screen_rotation_outlined, 'Turn the screen', _turn),
+      _button(Icons.fullscreen_exit, s.leaveFullScreen, _leave),
+      _button(Icons.screen_rotation_outlined, s.turnScreen, _turn),
       _button(
         Icons.keyboard_outlined,
-        'Type and keys',
+        s.typeAndKeys,
         () => setState(() => _typing = !_typing),
         on: _typing,
       ),
-      _button(
-        _listening ? Icons.stop_rounded : Icons.mic_none_outlined,
-        'Speak a command',
-        _speak,
-        on: _listening,
-      ),
-      _button(Icons.pan_tool_alt_outlined, 'Drag with one finger', () {
+
+      _button(Icons.pan_tool_alt_outlined, s.dragOneFinger, () {
         setState(() => _dragging = !_dragging);
-        _say(
-          _dragging
-              ? 'Drag is on: move a window or mark text with one finger.'
-              : 'Drag is off: one finger scrolls.',
-        );
+        _say(_dragging ? s.dragOn : s.dragOff);
       }, on: _dragging),
       _button(
         Icons.keyboard_arrow_up,
-        'Scroll up',
+        s.scrollUp,
         () => _sent(widget.controller.sendScroll(3)),
       ),
       _button(
         Icons.keyboard_arrow_down,
-        'Scroll down',
+        s.scrollDown,
         () => _sent(widget.controller.sendScroll(-3)),
       ),
     ];
@@ -355,16 +351,88 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
             child: Flex(direction: axis, children: buttons),
           ),
         ),
-        // Outside the scrolling part, so it is always in sight.
-        _button(
-          Icons.stop_circle_outlined,
-          'Stop everything',
-          _stop,
-          color: SayDeskColors.danger,
+        // Outside the scrolling part, so they are always in sight, and
+        // with their names: an icon alone did not say what it is for.
+        ListenableBuilder(
+          listenable: widget.controller,
+          builder: (context, _) {
+            final c = widget.controller;
+            return Flex(
+              direction: axis,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _named(
+                  c.talking ? Icons.check : Icons.mic,
+                  c.talking ? s.stopTalking : s.talk,
+                  _talk,
+                  fill: c.talking ? null : Look.dark.accent,
+                ),
+                if (c.canMute)
+                  _named(
+                    c.voiceMuted ? Icons.mic_off : Icons.mic_none,
+                    c.voiceMuted ? s.unmute : s.mute,
+                    () => c.setVoiceMuted(!c.voiceMuted),
+                    fill: c.voiceMuted ? Look.dark.accent : null,
+                  ),
+                _named(
+                  Icons.stop,
+                  s.stop,
+                  _stop,
+                  tip: s.stopEverything,
+                  color: Look.dark.dangerText,
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
   }
+
+  Widget _named(
+    IconData icon,
+    String name,
+    VoidCallback onPressed, {
+    String? tip,
+    Color? fill,
+    Color color = Colors.white,
+  }) => Tooltip(
+    message: tip ?? name,
+    child: Semantics(
+      button: true,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(Corner.control),
+        child: SizedBox(
+          width: 68,
+          height: 56,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 44,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: fill,
+                  borderRadius: BorderRadius.circular(Corner.control),
+                ),
+                child: Icon(icon, size: 22, color: color),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textScaler: MediaQuery.textScalerOf(context)
+                    .clamp(maxScaleFactor: 1.2),
+                style: TextStyle(color: color, fontSize: 12, height: 1.3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 
   Widget _button(
     IconData icon,
@@ -378,13 +446,14 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
     onPressed: onPressed,
     style: IconButton.styleFrom(
       minimumSize: const Size(48, 48),
-      backgroundColor: on ? SayDeskColors.teal : Colors.transparent,
+      backgroundColor: on ? Look.dark.accent : Colors.transparent,
     ),
-    icon: Icon(icon, color: on ? SayDeskColors.navy : color),
+    icon: Icon(icon, color: on ? Colors.white : color),
   );
 
-  Widget _keyboard() => Material(
-    color: SayDeskColors.navySurface,
+  /// Always dark here, like everything around the PC's picture.
+  Widget _keyboard(AppStrings s) => Material(
+    color: Look.dark.surface,
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -394,7 +463,7 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 4),
             children: [
-              for (final (name, keys) in _keys)
+              for (final (name, keys) in _keys(s))
                 TextButton(
                   onPressed: () => _sent(widget.controller.sendKey(keys)),
                   child: Text(name),
@@ -404,41 +473,57 @@ class _LiveFullScreenState extends State<LiveFullScreen> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _text,
-                  autofocus: true,
-                  // Words for the PC, maybe a password.
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  textInputAction: TextInputAction.send,
-                  // Keep the keyboard open for the next words.
-                  onEditingComplete: _type,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    hintText: 'Text or a command',
-                  ),
+          child: LayoutBuilder(
+            builder: (context, room) {
+              final field = TextField(
+                controller: _text,
+                autofocus: true,
+                // Words for the PC, maybe a password.
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.send,
+                // Keep the keyboard open for the next words.
+                onEditingComplete: _type,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: s.textOrCommand,
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                style: FilledButton.styleFrom(minimumSize: const Size(72, 48)),
+              );
+              final type = FilledButton(
                 onPressed: _type,
-                child: const Text('Type it'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(72, 48),
-                ),
+                child: Text(s.typeIt),
+              );
+              final run = OutlinedButton(
                 onPressed: () {
                   if (_command(_text.text)) _text.clear();
                 },
-                child: const Text('Do it'),
-              ),
-            ],
+                child: Text(s.doIt),
+              );
+              // Upright, the text needs the whole width.
+              return room.maxWidth < 560
+                  ? Column(
+                      children: [
+                        field,
+                        const SizedBox(height: Gap.s),
+                        Row(
+                          children: [
+                            Expanded(child: type),
+                            const SizedBox(width: Gap.s),
+                            Expanded(child: run),
+                          ],
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        Expanded(child: field),
+                        const SizedBox(width: Gap.s),
+                        type,
+                        const SizedBox(width: Gap.s),
+                        run,
+                      ],
+                    );
+            },
           ),
         ),
       ],

@@ -1,0 +1,98 @@
+// The job that is running, with Pause and Stop. On Home it is the first
+// thing on the page; on every other page it stands at the bottom.
+
+import { Brand, BrainUi, Theme, Words } from "theme.slint";
+import { Card, GhostButton, DangerButton, PrimaryButton, Field, Hint } from "controls.slint";
+import { Desk } from "state.slint";
+
+export component NowBar inherits HorizontalLayout {
+    out property <bool> any: Desk.loop-active || Desk.current-task != "";
+    spacing: 8px;
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: Desk.loop-goal != "" ? Desk.loop-goal : Desk.current-task;
+            color: Theme.text;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Hint {
+            text: BrainUi.paused ? (BrainUi.paused-reason != "" ? Words.say(BrainUi.paused-reason) : @tr("Paused"))
+                : Desk.loop-step != "" ? Words.say(Desk.loop-step) : @tr("Working on it");
+            color: BrainUi.paused ? Theme.warning : Theme.dim;
+        }
+    }
+    // Home and Voice have their own Mute beside the microphone.
+    if Desk.live-on && Desk.page != 0 && Desk.page != 3: GhostButton {
+        text: Desk.live-muted ? @tr("Unmute") : @tr("Mute");
+        clicked => { Desk.live-mute(); }
+    }
+    if Desk.loop-active: GhostButton {
+        text: BrainUi.paused ? @tr("Resume") : @tr("Pause");
+        clicked => { Desk.pause-resume(); }
+    }
+    DangerButton {
+        text: @tr("Stop");
+        clicked => { Desk.stop-task(); }
+    }
+}
+
+// Yes or no before something risky. "No" is the easy one to hit; the
+// other button says what it will really do.
+export component ConfirmBar inherits HorizontalLayout {
+    spacing: 8px;
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: Words.say(Desk.confirm-prompt);
+            color: Theme.text;
+            font-size: Brand.t-body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if Desk.live-on: Hint { text: @tr("You can also say \"allow\" or \"no\"."); }
+    }
+    DangerButton {
+        text: Desk.confirm-label != "" ? Words.say(Desk.confirm-label) : @tr("Yes, do it");
+        solid: false;
+        clicked => { Desk.confirm-yes(); }
+    }
+    PrimaryButton {
+        text: @tr("No");
+        clicked => { Desk.confirm-no(); }
+    }
+}
+
+export component QuestionBar inherits VerticalLayout {
+    spacing: 8px;
+    Text {
+        text: Words.say(Desk.clarify-question);
+        color: Theme.text;
+        font-size: Brand.t-body;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        answer := Field {
+            placeholder-text: @tr("Type your answer");
+            horizontal-stretch: 1;
+            accepted(text) => {
+                Desk.clarify-answer(text);
+                self.text = "";
+            }
+        }
+        PrimaryButton {
+            text: @tr("Answer");
+            clicked => {
+                Desk.clarify-answer(answer.text);
+                answer.text = "";
+            }
+        }
+    }
+}

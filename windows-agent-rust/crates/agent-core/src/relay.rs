@@ -453,6 +453,7 @@ async fn run_relay_once(
                 pc_name: pc_name.to_string(),
                 source: "phone",
                 code: Some(pairing_code.to_string()),
+                let_in: Default::default(),
             },
         ));
         PhoneSession { to_session, phone_here }
@@ -629,6 +630,7 @@ pub async fn wake_poll_collect(
             pc_name: pc_name.to_string(),
             source: "phone",
             code: Some(pairing_code.to_string()),
+            let_in: Default::default(),
         },
     ));
 

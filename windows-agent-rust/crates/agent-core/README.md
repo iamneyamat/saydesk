@@ -13,13 +13,21 @@ live-voice hook, and command execution entries
 |---|---|
 | `protocol` | Wire types, v1 phone-compatible JSON, result whitelist forwarding, pairing payload, `Frame` (text/binary) |
 | `parser` | Bangla/Banglish/English fuzzy parser, ported 1:1 from v1 `CommandParser.cs` (same normalization, folding, priority order) + v2 housekeeping intents |
-| `catalog` | 73 commands, with gated/dangerous flags |
+| `catalog` | The built-in commands (79), with gated/dangerous flags |
 | `dispatcher` | Routing, permission gate (confirm broadcast hub), action log, routine recording, provider planner hook + plan validation, vision-click two-step, stop switch |
 | `server` | Direct LAN WS + legacy HTTP on one port (8765), per-session queue, status push on lock-state change, adaptive stream, voice routing |
 | `relay` | Relay client: exact v1 HMAC scheme, register, challenge/proof, keepalive, backoff, bridge session, binary verbatim, wake-poll collection |
 | `voice` | RPA1 binary audio frames + `voice_*` contract, `LiveVoiceHandler` trait, `VoiceSink` |
 | `platform` | OS trait + Linux stub (honest `windows_only` errors) + shared pure-Rust commands |
-| `platform_windows` | Windows impl: `windows` crate Win32 + PowerShell helpers for COM-only surfaces |
+| `platform_windows`, `win_*` | Windows itself: screen, video, sound, buttons and lists, app windows, microphone |
+| `brain` | The AI loop: look, one step, look again, until done |
+| `workshop` | Scripts the AI writes, run only after a Yes |
+| `secure` | Encryption between phone and PC, on Wi-Fi and through the relay |
+| `video` | The screen as H.264 for the phone |
+| `files`, `clipboard`, `phones` | Files, shared copy and paste, and which phones may connect |
+| `timeline` | Steps and pictures of each job, kept on this PC for 14 days |
+| `marks`, `sketch` | Boxes, circles, arrows and drawings on the screen |
+| `words` | Bangla for everything a person reads |
 | `masking` | Sensitive-screen classification (fail-closed), toggle parsing |
 | `routines` | history.json learning, habit detection, proposals, scheduler |
 | `config` | v1-compatible config.json (unknown keys preserved), DPAPI key store |
@@ -80,8 +88,15 @@ on Linux: `cargo test -p agent-core`.
 
 Tried on one Windows 11 PC: opening and closing apps, typing (Bangla
 too), clicking and scrolling by name, screenshots, volume, and the
-relay. `tests/real_pc.rs` holds those checks; they are skipped by
-default because they take over the screen.
+relay. For 2.5.0 also: finding things in Windows Settings, playing a
+video on a web page, and choosing a shape and drawing in Paint.
+`tests/real_pc.rs` holds those checks. They take over the screen and the
+mouse, so they are skipped by default. Run them only when nobody uses
+the PC:
+
+```
+cargo test -p agent-core --test real_pc -- --ignored --test-threads=1
+```
 
 Not tried, or known to depend on the machine:
 
@@ -92,11 +107,8 @@ Not tried, or known to depend on the machine:
 
 ## Deliberate deviations / notes
 
-- Result messages for v1 commands stay Bangla (phone compatibility);
-  new housekeeping messages and the unknown-command reply are plain
-  English. GUI UI is English only; spoken commands unchanged.
-- `language` config key kept for compatibility; new configs default
-  to `"en"`.
+- Every text a person reads is written in English in the code; `words`
+  says it in Bangla when `language` in the config is `"bn"`.
 - LAN address for the QR code uses the UDP-route trick (single best address), not
   v1's full interface ranking.
 - Timestamps are local ISO-8601 with offset (chrono), 7 fractional

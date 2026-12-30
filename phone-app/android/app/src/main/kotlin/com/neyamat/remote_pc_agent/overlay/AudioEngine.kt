@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.LinkedBlockingQueue
+import com.neyamat.remote_pc_agent.Words
 import kotlin.math.sqrt
 
 /**
@@ -38,6 +39,9 @@ class AudioEngine(private val context: Context) {
     }
 
     var listener: Listener? = null
+
+    private fun say(english: String, bangla: String) =
+        Words.of(context).say(english, bangla)
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -104,7 +108,10 @@ class AudioEngine(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuffer <= 0) {
-            listener?.onCaptureError("This phone cannot record 16 kHz audio.")
+            listener?.onCaptureError(say(
+                "This phone cannot record sound the way voice needs it.",
+                "এই phone-এ voice-এর মতো করে record করা যায় না।",
+            ))
             return false
         }
         val record = try {
@@ -120,13 +127,19 @@ class AudioEngine(private val context: Context) {
                 .setBufferSizeInBytes(maxOf(minBuffer, CHUNK_BYTES * 8))
                 .build()
         } catch (e: Exception) {
-            listener?.onCaptureError("Microphone could not start: ${e.message}")
+            listener?.onCaptureError(say(
+                "The microphone did not start: ${e.message}",
+                "Mic চালু হলো না: ${e.message}",
+            ))
             return false
         }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
             listener?.onCaptureError(
-                "Microphone could not start. Check the mic permission.",
+                say(
+                    "The microphone did not start. Check its permission.",
+                    "Mic চালু হলো না। Permission আছে কিনা দেখুন।",
+                ),
             )
             return false
         }
@@ -138,14 +151,20 @@ class AudioEngine(private val context: Context) {
         } catch (e: Exception) {
             capturing = false
             releaseRecord()
-            listener?.onCaptureError("Microphone could not start: ${e.message}")
+            listener?.onCaptureError(say(
+                "The microphone did not start: ${e.message}",
+                "Mic চালু হলো না: ${e.message}",
+            ))
             return false
         }
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             capturing = false
             releaseRecord()
             listener?.onCaptureError(
-                "Microphone is busy or blocked by the system mic switch.",
+                say(
+                    "The microphone is in use, or switched off for the whole phone.",
+                    "Mic অন্য app ব্যবহার করছে, না হলে phone-এর mic বন্ধ করা আছে।",
+                ),
             )
             return false
         }
@@ -189,8 +208,10 @@ class AudioEngine(private val context: Context) {
                     if (failedReads >= MAX_FAILED_READS) {
                         if (generation == captureGeneration) {
                             listener?.onCaptureError(
-                                "Microphone stopped. Another app may " +
-                                    "be using it. Tap Talk to try again.",
+                                say(
+                                    "The microphone stopped. Another app may be using it. Tap Talk to try again.",
+                                    "Mic বন্ধ হয়ে গেছে, হয়তো অন্য app নিয়েছে। আবার \"কথা বলুন\" চাপুন।",
+                                ),
                             )
                         }
                         return
@@ -226,9 +247,10 @@ class AudioEngine(private val context: Context) {
             startCapture(sourceIndex + 1)
         } else {
             listener?.onCaptureError(
-                "The microphone gives no sound. Close other apps that use " +
-                    "it, and check that the microphone is not switched off " +
-                    "in the quick settings.",
+                say(
+                    "The microphone gives no sound. Close other apps that use it, and check that it is not switched off in the quick settings.",
+                    "Mic থেকে কোনো শব্দ আসছে না। অন্য কোনো app mic ব্যবহার করলে বন্ধ করুন, আর উপরের quick settings-এ mic চালু আছে কিনা দেখুন।",
+                ),
             )
         }
     }

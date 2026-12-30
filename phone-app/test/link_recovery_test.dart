@@ -67,11 +67,13 @@ class FakePc {
   final List<Map<String, dynamic>> commands = [];
   final List<String> readable = [];
   final List<Map<String, dynamic>> answersGiven = [];
+  final List<List<int>> heard = [];
   void Function(Map<String, Object?>)? sayNow;
   final Set<String> ran = {};
   bool asRelay = false;
   bool pcOnline = true;
   bool answers = true;
+  bool exchangesKeys = true;
   Map<String, Object?> helloExtras = {};
 
   int get port => server.port;
@@ -98,9 +100,20 @@ class FakePc {
         if (message.containsKey('__relay')) return;
         if (message['type'] == 'secure_hello') {
           if (asRelay && !pcOnline) return;
-          link = SecureLink.pcSide(code, message['n'] as String, 'a' * 32);
+          final offer = LinkOffer();
+          link = SecureLink.pcSide(
+            code,
+            message['n'] as String,
+            offer,
+            phoneKey: exchangesKeys ? message['k'] as String : null,
+          );
           socket.add(
-            jsonEncode({'type': 'secure_ready', 'v': 1, 'n': 'a' * 32}),
+            jsonEncode({
+              'type': 'secure_ready',
+              'v': 1,
+              'n': offer.nonce,
+              if (exchangesKeys) 'k': offer.publicKey,
+            }),
           );
           return;
         }
@@ -124,8 +137,13 @@ class FakePc {
         }
         return;
       }
-      final text = link!.open(Uint8List.fromList(raw as List<int>));
-      final message = jsonDecode(text! as String) as Map<String, dynamic>;
+      final opened = link!.open(Uint8List.fromList(raw as List<int>));
+      if (opened is! String) {
+        // Microphone sound, behind its header of 16 bytes.
+        heard.add((opened! as List<int>).sublist(16));
+        return;
+      }
+      final message = jsonDecode(opened) as Map<String, dynamic>;
       switch (message['type']) {
         case 'hello':
           say({
@@ -228,6 +246,28 @@ void main() {
     await pc.stop();
   });
 
+  test('an older PC without a key exchange still pairs', () async {
+    final pc = await FakePc.start()
+      ..exchangesKeys = false;
+    final app = AppController();
+    expect(await app.tryPair(wifi(pc)), PairResult.ok);
+    app.dispose();
+    await pc.stop();
+  });
+
+  test('a key exchange taken out on the way is noticed', () async {
+    final pc = await FakePc.start()
+      ..exchangesKeys = false
+      ..helloExtras = {'kx': 1};
+    final app = AppController();
+    unawaited(app.tryPair(wifi(pc)));
+    await until('the hello', () => pc.sayNow != null);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(app.isConnected, isFalse);
+    app.dispose();
+    await pc.stop();
+  });
+
   test('a question from the PC is shown and answered on the bubble', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -286,6 +326,76 @@ void main() {
       () => app.pendingConfirm == null && onBubble.last['text'] == null,
     );
     expect(notifications, hasLength(1), reason: 'the app itself was in front');
+    app.dispose();
+    await pc.stop();
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('Mute sends silence, and the next talk is heard again', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final told = <Object?>[];
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('remote_pc_agent/overlay'),
+      (call) async {
+        if (call.method == 'setMuted') {
+          told.add((call.arguments as Map)['muted']);
+        }
+        return null;
+      },
+    );
+    Future<void> bubble(String event, {bool muted = false}) =>
+        messenger.handlePlatformMessage(
+          'remote_pc_agent/overlay_events',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'event': event,
+            'mode': 'talking',
+            'muted': muted,
+          }),
+          (_) {},
+        );
+    Future<void> speak() => messenger.handlePlatformMessage(
+      'remote_pc_agent/audio_up',
+      ByteData.sublistView(Uint8List.fromList(List.filled(1280, 7))),
+      (_) {},
+    );
+    final pc = await FakePc.start();
+    final app = AppController();
+    await app.init();
+    expect(await app.tryPair(wifi(pc)), PairResult.ok);
+    app.setVoiceMuted(true);
+    expect(app.voiceMuted, isFalse, reason: 'there is no talk yet');
+
+    await bubble('talkRequested');
+    await until('Talk began', () => app.voiceActive);
+    pc.sayNow!({'type': 'voice_ready'});
+    await until('it listens', () => app.talkLine == app.strings.listening);
+    await speak();
+    await until('the voice', () => pc.heard.length == 1);
+    expect(pc.heard.last, everyElement(7));
+
+    app.setVoiceMuted(true);
+    expect(told, [true]);
+    expect(app.talkLine, app.strings.mutedNow);
+    await speak();
+    await until('the silence', () => pc.heard.length == 2);
+    expect(pc.heard.last, everyElement(0));
+
+    // Unmute on the floating button counts here too.
+    await bubble('muteChanged');
+    await until('unmuted', () => !app.voiceMuted);
+    await speak();
+    await until('the voice again', () => pc.heard.length == 3);
+    expect(pc.heard.last, everyElement(7));
+
+    app.setVoiceMuted(true);
+    await bubble('stopRequested');
+    await until('the end', () => !app.voiceActive);
+    await bubble('talkRequested');
+    await until('the next talk', () => app.voiceActive);
+    expect(app.voiceMuted, isFalse);
     app.dispose();
     await pc.stop();
     debugDefaultTargetPlatformOverride = null;
@@ -442,14 +552,14 @@ void main() {
       relayUrl: 'http://127.0.0.1:${relay.port}',
     );
     expect(await app.tryPair(info), PairResult.ok);
-    expect(app.routeLabel, app.strings.routeRelay);
+    expect(app.routeLabel, app.strings.overRelay);
 
     relay.pcOnline = false;
     relay.sockets.last.add('{"__relay":"peer_offline"}');
     await until('PC off', () => app.linkState == LinkState.pcOffline);
     expect(app.isConnected, isFalse, reason: 'the relay alone is not the PC');
     expect(app.sendCommand('lock the pc'), SendResult.kept);
-    await until('kept', () => app.log.first.text == app.strings.commandKept);
+    await until('kept', () => app.log.first.text == app.strings.keptForPc);
     expect(relay.readable.single, isNot(contains('lock')));
 
     relay.pcOnline = true;
@@ -466,7 +576,7 @@ void main() {
       await app.tryPair(wifi(pc, relayUrl: 'http://127.0.0.1:1')),
       PairResult.ok,
     );
-    expect(app.routeLabel, app.strings.routeWifi);
+    expect(app.routeLabel, app.strings.overWifi);
     app.dispose();
     await pc.stop();
   });

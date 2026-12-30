@@ -1,480 +1,356 @@
-/// SayDesk design tokens and theme.
+/// Colours, type and spacing for the whole phone app.
 ///
-/// One source of truth for the whole phone app. Same rules as the
-/// desktop: the mascot artwork is the one gradient on any screen,
-/// chrome is flat ink, and the mascot's violet marks what to press
-/// next and what is chosen. Every other colour means a state. Type
-/// scale 13/14/16/20/28, spacing on the 4pt grid, radius by role
-/// (14 buttons and fields, 20 cards).
-/// Dark-only by design — the navy is the brand surface.
+/// The same look as SayDesk on the PC (crates/agent-app/src/look.rs):
+/// neutral ground, one petrol accent for what to press and what is
+/// chosen, and colour otherwise only for a state. Follows the phone's
+/// light or dark setting.
 library;
 
 import 'package:flutter/material.dart';
 
-/// Brand colours, sampled from the mascot artwork.
-abstract final class SayDeskColors {
-  /// App background: deep navy.
-  static const navy = Color(0xFF0A0D16);
+@immutable
+class Look extends ThemeExtension<Look> {
+  const Look({
+    required this.bg,
+    required this.surface,
+    required this.raised,
+    required this.line,
+    required this.text,
+    required this.dim,
+    required this.accent,
+    required this.accentText,
+    required this.accentSoft,
+    required this.danger,
+    required this.dangerText,
+    required this.warning,
+    required this.success,
+  });
 
-  /// Raised surface on navy (cards, sheets, dialogs).
-  static const navySurface = Color(0xFF141927);
+  final Color bg;
 
-  /// Higher raised surface (inputs, chips, pressed states).
-  static const navyRaised = Color(0xFF20273A);
+  /// Cards, bars, sheets.
+  final Color surface;
 
-  /// The main button, the chosen answer, the microphone. White text
-  /// on it has a contrast of 5.3.
-  static const action = Color(0xFF6D4DF2);
+  /// Fields, quiet buttons, chips.
+  final Color raised;
+  final Color line;
+  final Color text;
+  final Color dim;
 
-  /// Behind a chosen row or tab.
-  static const actionSoft = Color(0xFF272047);
+  /// Behind the main button; white text on it.
+  final Color accent;
 
-  /// Mascot purple — deep end of the brand gradient.
-  static const purple = Color(0xFF7C3AED);
+  /// The accent as words or icons on [bg].
+  final Color accentText;
 
-  /// Mascot violet — primary brand colour.
-  static const violet = Color(0xFF8B5CF6);
+  /// Behind what is chosen.
+  final Color accentSoft;
+  final Color danger;
+  final Color dangerText;
+  final Color warning;
+  final Color success;
 
-  /// Soft lilac for small accent text on navy.
-  static const lilac = Color(0xFFC4B5FD);
+  static const dark = Look(
+    bg: Color(0xFF131415),
+    surface: Color(0xFF1C1E20),
+    raised: Color(0xFF282B2E),
+    line: Color(0xFF34383B),
+    text: Color(0xFFF1F2F3),
+    dim: Color(0xFFA6ACB1),
+    accent: Color(0xFF0F7C79),
+    accentText: Color(0xFF6CC9C4),
+    accentSoft: Color(0xFF17393A),
+    danger: Color(0xFFC93A34),
+    dangerText: Color(0xFFF2948E),
+    warning: Color(0xFFE9B949),
+    success: Color(0xFF7DCB92),
+  );
 
-  /// Mascot cyan — bright middle of the brand gradient.
-  static const cyan = Color(0xFF22D3EE);
+  static const light = Look(
+    bg: Color(0xFFFAFAFA),
+    surface: Color(0xFFFFFFFF),
+    raised: Color(0xFFEAEBEC),
+    line: Color(0xFFDADDDF),
+    text: Color(0xFF17191B),
+    dim: Color(0xFF565D62),
+    accent: Color(0xFF0F7C79),
+    accentText: Color(0xFF0B6967),
+    accentSoft: Color(0xFFD6EAE9),
+    danger: Color(0xFFC93A34),
+    dangerText: Color(0xFFB02A25),
+    warning: Color(0xFF8A5A00),
+    success: Color(0xFF1C7A3A),
+  );
 
-  /// Mascot teal — bright end of the brand gradient.
-  static const teal = Color(0xFF2DD4BF);
+  @override
+  Look copyWith() => this;
 
-  /// Primary text on navy.
-  static const textPrimary = Color(0xFFF2F6FC);
-
-  /// Secondary text on navy (captions, helper text).
-  static const textSecondary = Color(0xFF9BA6BC);
-
-  /// Hairline borders on glass surfaces.
-  static const border = Color(0xFF262E44);
-
-  /// Connected / allowed.
-  static const success = Color(0xFF34D399);
-
-  /// Connecting / locked / needs attention.
-  static const warning = Color(0xFFFBBF24);
-
-  /// Disconnected, errors, and the Stop action. Kept a true red so
-  /// danger never reads as a friendly brand colour.
-  static const danger = Color(0xFFEF4444);
-  static const dangerDeep = Color(0xFFB91C1C);
+  @override
+  Look lerp(Look? other, double t) => other == null || t < 0.5 ? this : other;
 }
 
-/// Legacy gradient names, kept only so existing call sites compile.
-/// Nothing renders these any more: buttons and tiles are flat, and
-/// [danger] is used purely as a marker for the Stop button.
-abstract final class SayDeskGradients {
-  static const primary = LinearGradient(colors: [Colors.white, Colors.white]);
-  static const mascot = LinearGradient(colors: [Colors.white, Colors.white]);
-  static const accent = LinearGradient(colors: [Colors.white, Colors.white]);
-  static const danger = LinearGradient(
-    colors: [SayDeskColors.dangerDeep, SayDeskColors.dangerDeep],
-  );
-  static const glass = LinearGradient(
-    colors: [SayDeskColors.navySurface, SayDeskColors.navySurface],
-  );
+extension LookOf on BuildContext {
+  /// Falls back to the dark set where no theme was given (tests).
+  Look get look => Theme.of(this).extension<Look>() ?? Look.dark;
 }
 
-/// 8pt spacing scale.
-abstract final class SayDeskSpacing {
+/// Spacing in steps of four.
+abstract final class Gap {
   static const xs = 4.0;
-  static const sm = 8.0;
-  static const md = 16.0;
-  static const lg = 24.0;
-  static const xl = 32.0;
-  static const xxl = 48.0;
+  static const s = 8.0;
+  static const m = 12.0;
+  static const l = 16.0;
+  static const xl = 24.0;
+  static const xxl = 32.0;
 
-  /// Standard screen edge padding.
-  static const screen = 16.0;
+  /// From the edge of the screen.
+  static const edge = 20.0;
 }
 
-/// Radius by role: 14 buttons and fields, 20 cards.
-abstract final class SayDeskRadius {
-  static const control = 14.0;
-  static const card = 20.0;
-  static const pill = 999.0;
+abstract final class Corner {
+  static const control = 12.0;
+  static const card = 16.0;
 }
 
-/// Confirm-dialog buttons. The safe answer (No / Cancel) is the
-/// solid FilledButton; the destructive yes is this red outline —
-/// never the primary. Same height/padding as FilledButton.
-abstract final class SayDeskButtons {
-  static final ButtonStyle dangerOutline = OutlinedButton.styleFrom(
-    foregroundColor: const Color(0xFFFCA5A5),
-    backgroundColor: Colors.transparent,
-    minimumSize: const Size(0, 52),
-    padding: const EdgeInsets.symmetric(
-      horizontal: SayDeskSpacing.lg,
-      vertical: SayDeskSpacing.md,
-    ),
-    // No textStyle: theme outlined label (14 w600) applies;
-    // the safe filled button's 16px label stays the louder one.
-    side: BorderSide(color: SayDeskColors.danger.withValues(alpha: 0.65)),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(SayDeskRadius.control),
-    ),
+abstract final class AppTheme {
+  static final ThemeData dark = _build(Look.dark, Brightness.dark);
+  static final ThemeData light = _build(Look.light, Brightness.light);
+
+  /// With letters of its own, for pictures of the screens in tests.
+  @visibleForTesting
+  static ThemeData withFont(
+    Brightness brightness,
+    String family,
+    List<String> fallback,
+  ) => _build(
+    brightness == Brightness.dark ? Look.dark : Look.light,
+    brightness,
+    family: family,
+    fallback: fallback,
   );
 
-  /// Non-destructive secondary (routine Allow): neutral outline,
-  /// still quieter than the safe white button beside it.
-  static final ButtonStyle neutralOutline = OutlinedButton.styleFrom(
-    foregroundColor: SayDeskColors.textPrimary,
-    backgroundColor: Colors.transparent,
-    minimumSize: const Size(0, 52),
-    padding: const EdgeInsets.symmetric(
-      horizontal: SayDeskSpacing.lg,
-      vertical: SayDeskSpacing.md,
-    ),
-    side: const BorderSide(color: SayDeskColors.border),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(SayDeskRadius.control),
-    ),
-  );
-}
-
-/// The SayDesk theme. Dark navy, mascot accents.
-abstract final class SayDeskTheme {
-  static ThemeData get dark {
-    const scheme = ColorScheme(
-      brightness: Brightness.dark,
-      primary: SayDeskColors.cyan,
-      onPrimary: Color(0xFF06222B),
-      primaryContainer: Color(0xFF0E3A44),
-      onPrimaryContainer: Color(0xFFB9F2FB),
-      secondary: SayDeskColors.violet,
-      onSecondary: Color(0xFF2E1065),
-      secondaryContainer: Color(0xFF2E1065),
-      onSecondaryContainer: Color(0xFFDDD6FE),
-      tertiary: SayDeskColors.teal,
-      onTertiary: Color(0xFF04211C),
-      tertiaryContainer: Color(0xFF0B3B34),
-      onTertiaryContainer: Color(0xFF99F6E4),
-      error: Color(0xFFF87171),
-      onError: Color(0xFF450A0A),
-      errorContainer: Color(0xFF4C1414),
-      onErrorContainer: Color(0xFFFECACA),
-      surface: SayDeskColors.navy,
-      onSurface: SayDeskColors.textPrimary,
-      onSurfaceVariant: SayDeskColors.textSecondary,
-      surfaceContainerLowest: Color(0xFF070D18),
-      surfaceContainerLow: Color(0xFF0E1729),
-      surfaceContainer: SayDeskColors.navySurface,
-      surfaceContainerHigh: Color(0xFF182642),
-      surfaceContainerHighest: SayDeskColors.navyRaised,
-      outline: SayDeskColors.border,
-      outlineVariant: Color(0xFF1E2C47),
-      shadow: Colors.black,
-      scrim: Color(0xB3000000),
-      inverseSurface: SayDeskColors.textPrimary,
-      onInverseSurface: SayDeskColors.navy,
-      inversePrimary: SayDeskColors.purple,
+  static ThemeData _build(
+    Look c,
+    Brightness brightness, {
+    String? family,
+    List<String>? fallback,
+  }) {
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: c.accent,
+          brightness: brightness,
+        ).copyWith(
+          primary: c.accentText,
+          onPrimary: c.bg,
+          primaryContainer: c.accentSoft,
+          onPrimaryContainer: c.text,
+          secondary: c.accentText,
+          secondaryContainer: c.accentSoft,
+          onSecondaryContainer: c.text,
+          error: c.dangerText,
+          surface: c.bg,
+          onSurface: c.text,
+          onSurfaceVariant: c.dim,
+          surfaceContainerLowest: c.bg,
+          surfaceContainerLow: c.surface,
+          surfaceContainer: c.surface,
+          surfaceContainerHigh: c.surface,
+          surfaceContainerHighest: c.raised,
+          outline: c.line,
+          outlineVariant: c.line,
+        );
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(Corner.control),
     );
-
-    final textTheme = _textTheme();
-
+    OutlineInputBorder field(Color color, [double width = 1]) =>
+        OutlineInputBorder(
+          borderRadius: BorderRadius.circular(Corner.control),
+          borderSide: BorderSide(color: color, width: width),
+        );
+    TextStyle type(double size, FontWeight weight, Color color, double line) =>
+        TextStyle(
+          fontFamily: family,
+          fontFamilyFallback: fallback,
+          fontSize: size,
+          fontWeight: weight,
+          color: color,
+          height: line,
+        );
+    // Four sizes: 13, 15, 17 and 24. Bangla letters need the height.
+    final text = TextTheme(
+      headlineSmall: type(24, FontWeight.w600, c.text, 1.3),
+      titleLarge: type(17, FontWeight.w600, c.text, 1.35),
+      titleMedium: type(17, FontWeight.w600, c.text, 1.35),
+      titleSmall: type(15, FontWeight.w600, c.text, 1.4),
+      bodyLarge: type(17, FontWeight.w400, c.text, 1.45),
+      bodyMedium: type(15, FontWeight.w400, c.text, 1.45),
+      bodySmall: type(13, FontWeight.w400, c.dim, 1.45),
+      labelLarge: type(15, FontWeight.w600, c.text, 1.3),
+      labelMedium: type(13, FontWeight.w500, c.dim, 1.3),
+      labelSmall: type(13, FontWeight.w500, c.dim, 1.3),
+    );
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
+      brightness: brightness,
       colorScheme: scheme,
-      scaffoldBackgroundColor: SayDeskColors.navy,
-      textTheme: textTheme,
-      iconTheme: const IconThemeData(color: SayDeskColors.textPrimary),
-      appBarTheme: const AppBarThemeData(
-        backgroundColor: Colors.transparent,
-        foregroundColor: SayDeskColors.textPrimary,
+      extensions: [c],
+      scaffoldBackgroundColor: c.bg,
+      textTheme: text,
+      splashFactory: InkRipple.splashFactory,
+      iconTheme: IconThemeData(color: c.text, size: 24),
+      appBarTheme: AppBarThemeData(
+        backgroundColor: c.bg,
+        foregroundColor: c.text,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: TextStyle(
-          color: SayDeskColors.textPrimary,
-          fontSize: 20,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.3,
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: SayDeskColors.navySurface,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.card),
-          side: const BorderSide(color: SayDeskColors.border),
-        ),
+        titleTextStyle: text.titleMedium,
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: SayDeskColors.navySurface,
+        backgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.card),
-          side: const BorderSide(color: SayDeskColors.border),
+          borderRadius: BorderRadius.circular(Corner.card),
         ),
-        titleTextStyle: textTheme.titleLarge,
-        contentTextStyle: textTheme.bodyMedium,
+        titleTextStyle: text.titleLarge,
+        contentTextStyle: text.bodyMedium,
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: SayDeskColors.navySurface,
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
+        showDragHandle: true,
+        dragHandleColor: c.line,
+        shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(SayDeskRadius.card),
+            top: Radius.circular(Corner.card),
           ),
         ),
       ),
       inputDecorationTheme: InputDecorationThemeData(
         filled: true,
-        fillColor: SayDeskColors.navySurface,
+        fillColor: c.surface,
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: SayDeskSpacing.md,
-          vertical: SayDeskSpacing.md,
+          horizontal: Gap.l,
+          vertical: 14,
         ),
-        labelStyle: const TextStyle(color: SayDeskColors.textSecondary),
-        hintStyle: TextStyle(color: SayDeskColors.textSecondary),
-        helperStyle: const TextStyle(
-          color: SayDeskColors.textSecondary,
-          fontSize: 13,
-        ),
-        errorStyle: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          borderSide: const BorderSide(color: SayDeskColors.border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          borderSide: const BorderSide(color: SayDeskColors.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          borderSide: const BorderSide(color: SayDeskColors.violet, width: 1.6),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          borderSide: const BorderSide(color: Color(0xFFF87171)),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          borderSide: const BorderSide(color: Color(0xFFF87171), width: 1.6),
-        ),
+        labelStyle: TextStyle(color: c.dim),
+        hintStyle: TextStyle(color: c.dim),
+        helperStyle: text.bodySmall,
+        helperMaxLines: 3,
+        errorMaxLines: 3,
+        errorStyle: text.bodySmall!.copyWith(color: c.dangerText),
+        border: field(c.line),
+        enabledBorder: field(c.line),
+        focusedBorder: field(c.accentText, 2),
+        errorBorder: field(c.dangerText),
+        focusedErrorBorder: field(c.dangerText, 2),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: SayDeskColors.action,
+          backgroundColor: c.accent,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: SayDeskColors.navyRaised,
-          disabledForegroundColor: SayDeskColors.textSecondary,
-          minimumSize: const Size(0, 52),
-          padding: const EdgeInsets.symmetric(
-            horizontal: SayDeskSpacing.lg,
-            vertical: SayDeskSpacing.md,
-          ),
-          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          ),
+          disabledBackgroundColor: c.raised,
+          disabledForegroundColor: c.dim,
+          minimumSize: const Size(64, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          textStyle: text.labelLarge,
+          shape: shape,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: SayDeskColors.textPrimary,
-          backgroundColor: SayDeskColors.navySurface,
-          disabledForegroundColor: SayDeskColors.textSecondary,
-          minimumSize: const Size(0, 48),
-          padding: const EdgeInsets.symmetric(
-            horizontal: SayDeskSpacing.md,
-            vertical: SayDeskSpacing.sm + 4,
-          ),
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          side: const BorderSide(color: SayDeskColors.border),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          ),
+          foregroundColor: c.text,
+          backgroundColor: c.raised,
+          disabledForegroundColor: c.dim,
+          minimumSize: const Size(64, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          textStyle: text.labelLarge,
+          side: BorderSide.none,
+          shape: shape,
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: SayDeskColors.lilac,
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          ),
+          foregroundColor: c.accentText,
+          minimumSize: const Size(48, 48),
+          textStyle: text.labelLarge,
+          shape: shape,
         ),
       ),
       chipTheme: ChipThemeData(
-        iconTheme: const IconThemeData(color: SayDeskColors.lilac, size: 18),
-        backgroundColor: SayDeskColors.navyRaised,
-        selectedColor: Colors.white,
-        labelStyle: const TextStyle(
-          color: SayDeskColors.textPrimary,
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-        ),
-        side: const BorderSide(color: SayDeskColors.border),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.pill),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        backgroundColor: c.raised,
+        side: BorderSide.none,
+        disabledColor: c.surface,
+        labelStyle: text.labelLarge!.copyWith(fontWeight: FontWeight.w500),
+        iconTheme: IconThemeData(color: c.dim, size: 20),
+        shape: shape,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: SegmentedButton.styleFrom(
-          backgroundColor: SayDeskColors.navySurface,
-          foregroundColor: SayDeskColors.textSecondary,
-          selectedBackgroundColor: SayDeskColors.actionSoft,
-          selectedForegroundColor: Colors.white,
-          side: const BorderSide(color: SayDeskColors.border),
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          ),
+          backgroundColor: c.bg,
+          foregroundColor: c.dim,
+          selectedBackgroundColor: c.accentSoft,
+          selectedForegroundColor: c.text,
+          minimumSize: const Size(0, 48),
+          side: BorderSide(color: c.line),
+          textStyle: text.labelLarge,
+          shape: shape,
         ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? Colors.white
-              : SayDeskColors.textSecondary,
+          (s) => s.contains(WidgetState.selected) ? Colors.white : c.dim,
         ),
         trackColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? SayDeskColors.action
-              : SayDeskColors.navyRaised,
+          (s) => s.contains(WidgetState.selected) ? c.accent : c.raised,
         ),
         trackOutlineColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? SayDeskColors.action
-              : SayDeskColors.border,
+          (s) => s.contains(WidgetState.selected) ? c.accent : c.line,
+        ),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? c.accentText : c.dim,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: SayDeskColors.navySurface,
+        backgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: SayDeskColors.actionSoft,
-        indicatorShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.pill),
-        ),
-        height: 68,
+        indicatorColor: c.accentSoft,
+        elevation: 0,
+        height: 64,
         labelTextStyle: WidgetStateProperty.resolveWith(
-          (states) => TextStyle(
-            fontSize: 13,
-            fontWeight: states.contains(WidgetState.selected)
-                ? FontWeight.w600
-                : FontWeight.w400,
-            color: states.contains(WidgetState.selected)
-                ? SayDeskColors.textPrimary
-                : SayDeskColors.textSecondary,
+          (s) => text.labelMedium!.copyWith(
+            color: s.contains(WidgetState.selected) ? c.text : c.dim,
           ),
         ),
         iconTheme: WidgetStateProperty.resolveWith(
-          (states) => IconThemeData(
+          (s) => IconThemeData(
             size: 24,
-            color: states.contains(WidgetState.selected)
-                ? SayDeskColors.lilac
-                : SayDeskColors.textSecondary,
+            color: s.contains(WidgetState.selected) ? c.text : c.dim,
           ),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: SayDeskColors.navyRaised,
-        contentTextStyle: const TextStyle(
-          color: SayDeskColors.textPrimary,
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(SayDeskRadius.control),
-          side: const BorderSide(color: SayDeskColors.border),
-        ),
-        elevation: 6,
+        backgroundColor: c.text,
+        contentTextStyle: text.bodyMedium!.copyWith(color: c.bg),
+        actionTextColor: c.bg,
+        shape: shape,
+        elevation: 2,
       ),
-      dividerTheme: const DividerThemeData(
-        color: SayDeskColors.border,
-        thickness: 1,
-        space: 1,
+      dividerTheme: DividerThemeData(color: c.line, thickness: 1, space: 1),
+      listTileTheme: ListTileThemeData(
+        contentPadding: EdgeInsets.zero,
+        iconColor: c.dim,
+        titleTextStyle: text.bodyMedium,
+        subtitleTextStyle: text.bodySmall,
       ),
-      listTileTheme: const ListTileThemeData(
-        iconColor: SayDeskColors.textSecondary,
-        textColor: SayDeskColors.textPrimary,
-        subtitleTextStyle: TextStyle(
-          color: SayDeskColors.textSecondary,
-          fontSize: 13,
-          height: 1.4,
-        ),
-      ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: SayDeskColors.teal,
-        linearTrackColor: SayDeskColors.navyRaised,
-        circularTrackColor: SayDeskColors.navyRaised,
-      ),
-      textSelectionTheme: TextSelectionThemeData(
-        cursorColor: SayDeskColors.textPrimary,
-        selectionColor: SayDeskColors.violet.withValues(alpha: 0.4),
-        selectionHandleColor: SayDeskColors.violet,
-      ),
-    );
-  }
-
-  /// Type scale: tight, heavy display sizes; calm body text.
-  /// System font only — no webfont download, nothing to fail offline.
-  static TextTheme _textTheme() {
-    const primary = SayDeskColors.textPrimary;
-    const secondary = SayDeskColors.textSecondary;
-    // Five sizes only: 13 / 14 / 16 / 20 / 28. Weights 400/500/600
-    // (w800 is reserved for the wordmark alone).
-    return const TextTheme(
-      displaySmall: TextStyle(
-        color: primary,
-        fontSize: 28,
-        fontWeight: FontWeight.w600,
-        height: 1.15,
-      ),
-      headlineMedium: TextStyle(
-        color: primary,
-        fontSize: 28,
-        fontWeight: FontWeight.w600,
-        height: 1.15,
-      ),
-      headlineSmall: TextStyle(
-        color: primary,
-        fontSize: 20,
-        fontWeight: FontWeight.w600,
-        height: 1.2,
-      ),
-      titleLarge: TextStyle(
-        color: primary,
-        fontSize: 20,
-        fontWeight: FontWeight.w600,
-        height: 1.25,
-      ),
-      titleMedium: TextStyle(
-        color: primary,
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-        height: 1.3,
-      ),
-      titleSmall: TextStyle(
-        color: primary,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-        height: 1.3,
-      ),
-      bodyLarge: TextStyle(color: primary, fontSize: 16, height: 1.45),
-      bodyMedium: TextStyle(color: primary, fontSize: 14, height: 1.45),
-      bodySmall: TextStyle(color: secondary, fontSize: 13, height: 1.4),
-      labelLarge: TextStyle(
-        color: primary,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-      ),
-      labelMedium: TextStyle(
-        color: secondary,
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: c.accentText,
+        linearTrackColor: c.raised,
       ),
     );
   }

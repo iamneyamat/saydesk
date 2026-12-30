@@ -9,7 +9,7 @@ network to a PC behind a shared IP. To set it up, see
 
 The PC and the phone each open a WebSocket to the Worker. The Durable
 Object puts them in one room and passes frames between them unchanged:
-commands, results, live screen pictures, and voice.
+commands, results, live screen video, and voice.
 
 The pairing code never reaches the server. Both sides work these out
 from it:

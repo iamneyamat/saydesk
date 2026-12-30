@@ -1,0 +1,236 @@
+// Everything the pages show and everything they can ask for. main.rs
+// fills it through the window, which has an alias for each line here.
+
+import { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem } from "controls.slint";
+
+export global Desk {
+    in-out property <int> page: 0;
+    // status
+    in-out property <bool> running: true;
+    in-out property <bool> phone-connected: false;
+    in-out property <string> phone-line: "No phone connected yet";
+    in-out property <string> current-task: "";
+    in-out property <string> brain-line: "";
+    in-out property <string> brain-note: "";
+    in-out property <bool> brain-ready: false;
+    in-out property <bool> loop-active: false;
+    in-out property <string> loop-goal: "";
+    in-out property <string> loop-step: "";
+    in-out property <string> clarify-question: "";
+    in-out property <string> hotkey-text: "Ctrl+Shift+Space";
+    in-out property <string> hotkey-status: "";
+    in-out property <bool> set-speak-replies: false;
+    in-out property <string> live-voice: "Kore";
+    in-out property <[VoiceItem]> voices: [
+        { name: "Kore", sound: "Firm" }, { name: "Aoede", sound: "Breezy" },
+        { name: "Leda", sound: "Youthful" }, { name: "Zephyr", sound: "Bright" },
+        { name: "Puck", sound: "Upbeat" }, { name: "Charon", sound: "Informative" },
+        { name: "Fenrir", sound: "Excitable" }, { name: "Orus", sound: "Firm" },
+    ];
+    in-out property <bool> set-live-sees-screen: false;
+    in-out property <string> notice: "";
+    // Gemini-key prompt: only on Live voice / Connect AI, only
+    // while no key is saved, and dismissible for the session.
+    // pairing
+    in-out property <image> qr-image;
+    in-out property <string> pairing-code: "";
+    in-out property <[PhoneItem]> phones;
+    callback remove-phone(string);
+    // A newer SayDesk is out (empty = no).
+    in-out property <string> new-version: "";
+    in-out property <bool> update-check: true;
+    callback open-update();
+    in-out property <string> pc-address: "";
+    in-out property <string> relay-url: "";
+    in-out property <bool> relay-on: false;
+    // Switched on while there is no relay address yet.
+    in-out property <bool> relay-wanted: false;
+    in-out property <string> relay-status: "";
+    in-out property <bool> relay-connected: false;
+    // Why the relay is down, in plain words (empty = no problem).
+    in-out property <string> relay-problem: "";
+    // providers
+    in-out property <string> chatgpt-status: "Not connected";
+    in-out property <bool> chatgpt-connected: false;
+    in-out property <string> claude-code-status: "Not checked yet";
+    in-out property <bool> claude-code-found: false;
+    in-out property <string> gemini-status: "No key saved";
+    in-out property <bool> gemini-connected: false;
+    in-out property <bool> gemini-saved: false;
+    in-out property <string> claude-key-status: "No key saved";
+    in-out property <bool> claude-key-connected: false;
+    in-out property <bool> claude-key-saved: false;
+    in-out property <string> openai-status: "No key saved";
+    in-out property <bool> openai-connected: false;
+    in-out property <bool> openai-saved: false;
+    in-out property <string> agy-status: "Not checked yet";
+    in-out property <bool> agy-found: false;
+    in-out property <string> ollama-status: "Not checked yet";
+    in-out property <bool> ollama-found: false;
+    in-out property <string> ollama-note: "";
+    // custom OpenAI-compatible provider
+    in-out property <string> custom-base-url: "";
+    in-out property <string> custom-model: "";
+    in-out property <string> custom-detected: "";
+    in-out property <string> custom-status: "Not connected";
+    in-out property <bool> custom-connected: false;
+    in-out property <bool> custom-saved: false;
+    in-out property <[string]> custom-models;
+    in-out property <string> secret-store-line: "";
+    // live voice
+    in-out property <string> live-state: "Stopped";
+    in-out property <bool> live-on: false;
+    in-out property <string> live-status: "Press Talk when you want to talk. Nothing is heard before that.";
+    in-out property <bool> live-muted: false;
+    in-out property <float> live-level: 0;
+    in-out property <string> live-time-left: "";
+    in-out property <[TranscriptItem]> transcript;
+    // confirmation (housekeeping and other ask-first commands)
+    in-out property <string> confirm-prompt: "";
+    // lists
+    in-out property <[ActivityItem]> activity;
+    in-out property <[ActivityItem]> history;
+    in-out property <[PermissionItem]> permissions;
+    in-out property <[ChecklistItem]> checklist;
+    // settings
+    in-out property <bool> set-start-windows: false;
+    in-out property <bool> set-hide-private: true;
+    in-out property <bool> set-close-tray: true;
+    in-out property <bool> set-private-mode: false;
+    in-out property <string> autonomy-level: "ask-risky-only";
+    in-out property <string> custom-instructions: "";
+    in-out property <string> exclude-capture-apps: "";
+    in-out property <string> work-speed: "normal";
+    in-out property <string> monitor-value: "all";
+    in-out property <[MonitorItem]> monitors;
+    in-out property <bool> set-voice-reply: false;
+    in-out property <bool> set-pause-input: true;
+    in-out property <bool> set-annotate-only: false;
+    in-out property <bool> set-dry-run: false;
+    in-out property <bool> set-cloud-consent: false;
+    in-out property <string> usage-line: "";
+    in-out property <[TimerItem]> timers;
+    // one-time cloud screen/voice consent banner
+    in-out property <bool> consent-needed: false;
+    in-out property <string> practice-status: "";
+
+    callback stop-task();
+    callback start-stop();
+    callback copy-code();
+    callback new-code();
+    callback save-relay(string);
+    in-out property <string> build-version: "2.5.0";
+    callback developer();
+
+    in-out property <bool> signing-in: false;
+    callback chatgpt-sign-in();
+    callback chatgpt-sign-out();
+    callback claude-code-check();
+    callback claude-code-open();
+    callback gemini-get-key();
+    callback gemini-save(string);
+    callback gemini-remove();
+    callback gemini-test();
+    callback chatgpt-test();
+    callback claude-key-test();
+    callback openai-test();
+    callback claude-key-save(string);
+    callback claude-key-remove();
+    callback claude-key-get();
+    callback openai-save(string);
+    callback openai-remove();
+    callback openai-get();
+    callback agy-check();
+    callback ollama-check();
+    callback ollama-open();
+    in-out property <[string]> chatgpt-models;
+    in-out property <string> chatgpt-model;
+    in-out property <string> claude-code-model;
+    // "chatgpt" or "claude_code": who works first when both are there.
+    in-out property <string> first-brain;
+    callback pick-model(string, string);
+    callback pick-first(string);
+    in-out property <bool> check-words: false;
+    callback set-check-words(bool);
+    callback select-language(string);
+    in-out property <string> voice-engine: "Gemini Live";
+    in-out property <string> local-status: "Download one multilingual model. No Gemini key is required for transcription.";
+    in-out property <string> voice-draft;
+    in-out property <string> speech-language: "auto";
+    in-out property <bool> installing-speech: false;
+    // The small model that hears the first words is on this PC.
+    in-out property <bool> hears-ahead: false;
+    in-out property <bool> reviewing-voice: false;
+    callback select-engine(string);
+    callback install-speech(string);
+    callback run-draft();
+    callback clear-draft();
+    callback live-start();
+    callback live-stop();
+    callback live-mute();
+    callback confirm-yes();
+    callback clarify-answer(string);
+    callback desk-command(string);
+    callback desk-mic();
+    callback hotkey-save(string);
+    callback confirm-no();
+    callback permission-toggled(string, bool);
+    callback checklist-open(string);
+    callback setting-toggled(string, bool);
+    callback setting-text(string, string);
+    callback custom-instructions-save(string);
+    callback pause-resume();
+    callback consent-allow();
+    callback consent-decline();
+    callback practice(string);
+    callback custom-list-models(string, string);
+    callback custom-save(string, string, string);
+    callback custom-vision(string, string, string);
+    callback custom-remove();
+    callback custom-detect(string, string);
+    callback ollama-download();
+    callback cancel-timers();
+    // onboarding wizard
+    in-out property <bool> wizard-open: false;
+    in-out property <int> wizard-step: 0;
+    in-out property <string> theme-name: "Dark";
+    // Which part of Settings is open.
+    in-out property <int> settings-tab: 0;
+    // "" = as Windows, or "en", "bn"
+    in-out property <string> ui-language: "";
+    in-out property <string> float-style: "Notch pill";
+    callback wizard-theme(string);
+    callback wizard-float-style(string);
+    // Navigation goes through Rust (wizard.rs). There is no
+    // "open a page instead" callback on purpose: connecting AI,
+    // testing the mic and showing the pair QR happen inside
+    // their steps, and only wizard-finish (last step) exits.
+    callback wizard-next();
+    callback wizard-back();
+    callback wizard-skip();
+    callback wizard-finish();
+
+    // files and copied text shared with the phone
+    in-out property <bool> set-clipboard-sync: false;
+
+    // "Hey SayDesk"
+    in-out property <bool> hey-on: false;
+    callback set-hey(bool);
+
+    // what the AI did, with pictures
+    in-out property <bool> set-keep-timeline: true;
+    in-out property <[JobItem]> jobs;
+    in-out property <JobItem> open-job;
+    in-out property <[StepItem]> job-steps;
+    in-out property <int> job-step: 0;
+    in-out property <image> step-picture;
+    in-out property <bool> has-step-picture: false;
+    callback jobs-wanted();
+    callback job-opened(string);
+    callback step-wanted(int);
+    callback jobs-forget();
+    callback undo-last();
+    // Name of the "yes" button: what it will really do.
+    in-out property <string> confirm-label: "";
+    callback language-picked(string);
+}

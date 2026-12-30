@@ -14,12 +14,16 @@ pub mod agent;
 pub mod app_launch;
 pub mod brain;
 pub mod catalog;
+pub mod clipboard;
 pub mod config;
 pub mod delivery;
 pub mod dispatcher;
 pub mod elements;
+pub mod files;
+pub mod marks;
 pub mod masking;
 pub mod parser;
+pub mod phones;
 pub mod phrases;
 pub mod platform;
 #[cfg(windows)]
@@ -31,16 +35,27 @@ pub mod routines;
 pub mod secure;
 pub mod server;
 pub mod stream;
+pub mod sketch;
+pub mod timeline;
+pub mod workshop;
+pub mod video;
 pub mod voice;
 pub mod wake;
 #[cfg(windows)]
 pub mod win_apps;
 #[cfg(windows)]
+mod win_duplicate;
+#[cfg(windows)]
 pub mod win_elements;
 #[cfg(windows)]
 pub mod win_screen;
 #[cfg(windows)]
+pub mod win_mic;
+#[cfg(windows)]
 pub mod win_sound;
+#[cfg(windows)]
+pub mod win_video;
+pub mod words;
 
 pub use agent::{AgentHandle, AgentStatus};
 pub use brain::{

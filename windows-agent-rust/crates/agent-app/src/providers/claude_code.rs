@@ -18,8 +18,6 @@ use super::planner::Screenshot;
 
 /// Sees the screen well and answers in two or three seconds.
 pub const DEFAULT_MODEL: &str = "sonnet";
-/// Names `claude --model` understands, newest of each kind.
-pub const MODELS: &[&str] = &["sonnet", "haiku", "opus"];
 /// How long a waiting program is kept after the last question.
 const KEEP_WAITING: Duration = Duration::from_secs(120);
 
@@ -52,6 +50,7 @@ fn arguments(model: &str, system_file: &Path) -> Vec<String> {
         "--no-session-persistence",
         "--input-format", "stream-json",
         "--output-format", "stream-json",
+        "--include-partial-messages",
         "--verbose",
         "--setting-sources", "",
         "--strict-mcp-config",
@@ -182,10 +181,19 @@ fn answer_in(line: &str) -> Option<Result<String, String>> {
     })
 }
 
+/// New words of the answer, while it is being written.
+fn piece_in(line: &str) -> Option<String> {
+    if !line.contains("text_delta") {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(v["event"]["delta"]["text"].as_str()?.to_string())
+}
+
 fn explain(said: &str) -> String {
     let low = said.to_ascii_lowercase();
     if low.contains("login") || low.contains("401") || low.contains("authenticat") {
-        return "Claude Code is signed out. Run claude auth login in a terminal, then press Connect Claude Code.".into();
+        return "Claude Code is signed out. Run claude auth login in a terminal, then press Connect.".into();
     }
     if low.contains("limit") {
         return format!(
@@ -201,7 +209,7 @@ fn explain(said: &str) -> String {
 
 pub fn ask(system: &str, user: &str, shot: Option<&Screenshot>) -> Result<String, String> {
     let program = super::find_binary("claude")
-        .ok_or("Claude Code was not found on this PC. Install it, then press Connect Claude Code.")?;
+        .ok_or("Claude Code was not found on this PC. Install it, then press Connect.")?;
     let model = model();
     let key = key_of(&model, system);
     let line = question(user, shot);
@@ -240,11 +248,16 @@ pub fn ask(system: &str, user: &str, shot: Option<&Screenshot>) -> Result<String
 /// The answer, or None when the program ended without one.
 fn wait_for(lines: &Receiver<String>, limit: Duration) -> Option<Result<String, String>> {
     let until = Instant::now() + limit;
+    let mut so_far = String::new();
     loop {
         match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(line) => {
                 if let Some(answer) = answer_in(&line) {
                     return Some(answer);
+                }
+                if let Some(piece) = piece_in(&line) {
+                    so_far.push_str(&piece);
+                    super::listen::heard(&so_far);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
@@ -263,6 +276,8 @@ mod tests {
     fn reads_the_result_line_only() {
         assert!(answer_in(r#"{"type":"assistant","message":{}}"#).is_none());
         assert!(answer_in("not json").is_none());
+        let piece = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}"#;
+        assert_eq!((piece_in(piece), answer_in(piece)), (Some("Hel".into()), None));
         let ok = answer_in(r#"{"type":"result","subtype":"success","is_error":false,"result":" OK "}"#);
         assert_eq!(ok, Some(Ok("OK".into())));
         let out = answer_in(r#"{"type":"result","subtype":"success","is_error":true,"result":"Please run /login"}"#);

@@ -1,0 +1,905 @@
+# The texts of the window in Bangla. Write them the way people talk,
+# with the English words everybody uses, and digits like 1 2 3.
+# What Rust sends to the window is in agent-core/src/words_bn.txt.
+msgid ""
+msgstr ""
+"Language: bn\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Home"
+msgstr "শুরু"
+
+msgid "Voice"
+msgstr "কথা"
+
+msgid "Phone"
+msgstr "Phone"
+
+msgid "AI"
+msgstr "AI"
+
+msgid "History"
+msgstr "আগের কাজ"
+
+msgid "Settings"
+msgstr "Settings"
+
+msgid "AI: {}"
+msgstr "AI: {}"
+
+msgid "No AI yet"
+msgstr "এখনো AI নেই"
+
+msgid "Close"
+msgstr "বন্ধ করুন"
+
+msgid "SayDesk {} is out."
+msgstr "SayDesk {} এসেছে।"
+
+msgid "See what is new"
+msgstr "নতুন কী দেখুন"
+
+msgid "Open SayDesk"
+msgstr "SayDesk খুলুন"
+
+msgid "Stop the job"
+msgstr "কাজ থামান"
+
+msgid "Quit"
+msgstr "একেবারে বন্ধ করুন"
+
+msgid "Cut"
+msgstr "Cut"
+
+msgid "Copy"
+msgstr "Copy"
+
+msgid "Paste"
+msgstr "Paste"
+
+msgid "Select all"
+msgstr "সব select"
+
+msgid "Save and check"
+msgstr "Save করে দেখুন"
+
+msgid "Remove key"
+msgstr "Key মুছে দিন"
+
+msgid "Connected"
+msgstr "Connect আছে"
+
+msgid "Remove"
+msgstr "বাদ দিন"
+
+msgid "Keep it"
+msgstr "থাক"
+
+msgid "Remove phone"
+msgstr "Phone বাদ দিন"
+
+msgid "The pairing code changes. Phones that are connected now stay. Any other phone has to scan the code again."
+msgstr "Code বদলে যাবে। যে phone এখন connect আছে সেগুলো থাকবে, বাকিগুলোকে আবার scan করতে হবে।"
+
+msgid "Stop listening"
+msgstr "শোনা বন্ধ"
+
+msgid "Talk"
+msgstr "কথা বলুন"
+
+msgid "Draw on the screen"
+msgstr "Screen-এ আঁকুন"
+
+msgid "Open the panel"
+msgstr "Panel খুলুন"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Close the panel"
+msgstr "Panel বন্ধ করুন"
+
+msgid "Hide"
+msgstr "লুকান"
+
+msgid "Yes, do it"
+msgstr "হ্যাঁ, করুন"
+
+msgid "No"
+msgstr "না"
+
+msgid "Type your answer"
+msgstr "উত্তরটা লিখুন"
+
+msgid "Type to change the job"
+msgstr "কাজ বদলাতে লিখুন"
+
+msgid "What should this PC do?"
+msgstr "কী করতে হবে লিখুন"
+
+msgid "Resume"
+msgstr "আবার চালান"
+
+msgid "Pause"
+msgstr "একটু থামান"
+
+msgid "Paused"
+msgstr "থেমে আছে"
+
+msgid "Working on it"
+msgstr "কাজ চলছে"
+
+msgid "You can also say \"allow\" or \"no\"."
+msgstr "মুখেও বলতে পারেন: হ্যাঁ বা না।"
+
+msgid "Answer"
+msgstr "উত্তর দিন"
+
+msgid "ChatGPT"
+msgstr "ChatGPT"
+
+msgid "With the ChatGPT plan you have. Sign in, and that is it."
+msgstr "আপনার ChatGPT plan দিয়েই চলবে। শুধু sign in করলেই হলো।"
+
+msgid "Waiting for the browser…"
+msgstr "Browser-এর অপেক্ষায়…"
+
+msgid "Sign in with ChatGPT"
+msgstr "ChatGPT দিয়ে ঢুকুন"
+
+msgid "Test"
+msgstr "চলে কিনা দেখুন"
+
+msgid "Sign out"
+msgstr "বের হন"
+
+msgid "Model"
+msgstr "Model"
+
+msgid "Claude"
+msgstr "Claude"
+
+msgid "With the Claude plan you have, through Claude Code on this PC."
+msgstr "আপনার Claude plan দিয়ে চলবে, এই PC-র Claude Code হয়ে।"
+
+msgid "Connect"
+msgstr "Connect করুন"
+
+msgid "How to install it"
+msgstr "Install কীভাবে করে"
+
+msgid "Haiku, fast"
+msgstr "Haiku, দ্রুত"
+
+msgid "Opus, strong"
+msgstr "Opus, সবচেয়ে ভালো"
+
+msgid "Gemini"
+msgstr "Gemini"
+
+msgid "With a key from Google AI Studio, free to start. This one can also talk with you."
+msgstr "Google AI Studio-র key দিয়ে চলে, শুরুতে free। এটা আপনার সাথে কথাও বলতে পারে।"
+
+msgid "A key is saved. Paste another to change it."
+msgstr "Key দেওয়া আছে। বদলাতে চাইলে নতুনটা paste করুন।"
+
+msgid "Paste your Gemini key"
+msgstr "Gemini key এখানে paste করুন"
+
+msgid "Get a key"
+msgstr "Key নিন"
+
+msgid "Another service"
+msgstr "অন্য service"
+
+msgid "OpenRouter, DeepSeek, Groq, or your own server."
+msgstr "OpenRouter, DeepSeek, Groq, বা নিজের server।"
+
+msgid "Service address, like https://openrouter.ai/api/v1"
+msgstr "Service-এর address, যেমন https://openrouter.ai/api/v1"
+
+msgid "Paste the key"
+msgstr "Key paste করুন"
+
+msgid "Model name"
+msgstr "Model-এর নাম"
+
+msgid "Show models"
+msgstr "Model দেখুন"
+
+msgid "Test and save"
+msgstr "দেখে save করুন"
+
+msgid "Can it see pictures?"
+msgstr "ছবি দেখতে পারে?"
+
+msgid "A model that cannot see pictures still runs commands. It only cannot look at the screen."
+msgstr "ছবি দেখতে না পারলেও command চলবে, শুধু screen দেখতে পারবে না।"
+
+msgid "None connected yet. Opening apps, volume and timers work without one."
+msgstr "এখনো কোনোটা connect নেই। App খোলা, volume, timer এগুলো AI ছাড়াই চলে।"
+
+msgid "{} does the thinking now."
+msgstr "এখন {} ভাবছে।"
+
+msgid "Who works first"
+msgstr "আগে কে কাজ করবে"
+
+msgid "The other one takes over when the first cannot."
+msgstr "প্রথমটা না পারলে অন্যটা ধরবে।"
+
+msgid "Best way in"
+msgstr "সবচেয়ে সহজ"
+
+msgid "A plan you already pay for. No key and no extra bill."
+msgstr "যে plan-এর টাকা দিচ্ছেন সেটাই। Key লাগে না, আলাদা খরচ নেই।"
+
+msgid "Free to start"
+msgstr "শুরুতে free"
+
+msgid "On this PC, with Ollama"
+msgstr "এই PC-তেই, Ollama দিয়ে"
+
+msgid "Free, and nothing leaves the PC. Slower and weaker than the others."
+msgstr "Free, PC-র বাইরে কিছু যায় না। তবে ধীর, আর অন্যগুলোর মতো ভালো না।"
+
+msgid "Download a model"
+msgstr "Model download করুন"
+
+msgid "Look again"
+msgstr "আবার দেখুন"
+
+msgid "Get Ollama"
+msgstr "Ollama নিন"
+
+msgid "Pay for what you use"
+msgstr "যত ব্যবহার, তত টাকা"
+
+msgid "Claude key"
+msgstr "Claude key"
+
+msgid "From the Claude Console. Separate from a Claude plan."
+msgstr "Claude Console থেকে নিতে হয়। Claude plan-এর সাথে সম্পর্ক নেই।"
+
+msgid "Paste your Claude key"
+msgstr "Claude key এখানে paste করুন"
+
+msgid "OpenAI key"
+msgstr "OpenAI key"
+
+msgid "From the OpenAI platform. Separate from a ChatGPT plan."
+msgstr "OpenAI platform থেকে নিতে হয়। ChatGPT plan-এর সাথে সম্পর্ক নেই।"
+
+msgid "Paste your OpenAI key"
+msgstr "OpenAI key এখানে paste করুন"
+
+msgid "Antigravity"
+msgstr "Antigravity"
+
+msgid "If the agy tool is already on this PC, it can help too."
+msgstr "এই PC-তে agy থাকলে সেটাও কাজে লাগবে।"
+
+msgid "Look for it"
+msgstr "খুঁজে দেখুন"
+
+msgid "Keys never go to your phone or through the relay."
+msgstr "Key কখনো phone-এ বা relay-তে যায় না।"
+
+msgid "Not finished"
+msgstr "শেষ হয়নি"
+
+msgid "All jobs"
+msgstr "সব কাজ"
+
+msgid "Do it again"
+msgstr "আবার করুন"
+
+msgid "Jobs"
+msgstr "কাজ"
+
+msgid "Every command"
+msgstr "সব command"
+
+msgid "Undo the last file change"
+msgstr "File-এর শেষ কাজ ফেরত নিন"
+
+msgid "No jobs yet"
+msgstr "এখনো কোনো কাজ নেই"
+
+msgid "Pictures of jobs are switched off"
+msgstr "কাজের ছবি রাখা বন্ধ আছে"
+
+msgid "When the AI does something, you can look here at each step it took."
+msgstr "AI কিছু করলে তার প্রতিটা ধাপ এখানে দেখতে পাবেন।"
+
+msgid "Switch them on in Settings, under Safety."
+msgstr "Settings-এর নিরাপত্তা অংশ থেকে চালু করুন।"
+
+msgid "Every kept job and its pictures will be gone for good."
+msgstr "রাখা সব কাজ আর ছবি একেবারে মুছে যাবে।"
+
+msgid "Kept only on this PC, for 14 days."
+msgstr "শুধু এই PC-তে থাকে, 14 দিন।"
+
+msgid "Delete all"
+msgstr "সব মুছুন"
+
+msgid "Keep them"
+msgstr "থাক"
+
+msgid "Nothing yet"
+msgstr "এখনো কিছু নেই"
+
+msgid "Try typing: open Chrome."
+msgstr "লিখে দেখুন: Chrome খোলো"
+
+msgid "Go to Home"
+msgstr "শুরুতে যান"
+
+msgid "Type here, or press Talk"
+msgstr "এখানে লিখুন, না হলে “কথা বলুন” চাপুন"
+
+msgid "Run"
+msgstr "চালান"
+
+msgid "Private mode is on. Nothing goes to a cloud AI."
+msgstr "Private mode চালু। বাইরের AI-তে কিছু যাচ্ছে না।"
+
+msgid "Dry run is on. Steps are shown, nothing is done."
+msgstr "Dry run চালু। ধাপগুলো দেখাবে, কিছু করবে না।"
+
+msgid "Show-me mode is on. Places are marked, not clicked."
+msgstr "শুধু দেখানো চালু। দাগ দেবে, click করবে না।"
+
+msgid "Type above to change the job. Press Esc twice to stop."
+msgstr "কাজ বদলাতে উপরে লিখুন। থামাতে দুইবার Esc চাপুন।"
+
+msgid "SayDesk is stopped"
+msgstr "SayDesk বন্ধ আছে"
+
+msgid "Your phone cannot reach this PC now."
+msgstr "Phone থেকে এখন এই PC পাওয়া যাবে না।"
+
+msgid "Start again"
+msgstr "আবার চালু করুন"
+
+msgid "Timers"
+msgstr "Timer"
+
+msgid "Timer"
+msgstr "Timer"
+
+msgid "Cancel all timers"
+msgstr "সব timer বাদ দিন"
+
+msgid "Lately"
+msgstr "এইমাত্র যা হলো"
+
+msgid "All history"
+msgstr "আগের সব"
+
+msgid "Try typing: open Chrome. Or connect your phone and say it from there."
+msgstr "লিখে দেখুন: Chrome খোলো। না হলে phone connect করে ওখান থেকে বলুন।"
+
+msgid "Connect a phone"
+msgstr "Phone connect করুন"
+
+msgid "Open SayDesk on your phone and scan this."
+msgstr "Phone-এ SayDesk খুলে এটা scan করুন।"
+
+msgid "Camera not working? Type this code:"
+msgstr "Camera কাজ করছে না? এই code-টা লিখুন:"
+
+msgid "Copy code"
+msgstr "Code copy করুন"
+
+msgid "New code"
+msgstr "নতুন code"
+
+msgid "After a new code, every phone has to scan again."
+msgstr "নতুন code নিলে সব phone-কে আবার scan করতে হবে।"
+
+msgid "After a new code, every phone has to scan again. This PC is at {}."
+msgstr "নতুন code নিলে সব phone-কে আবার scan করতে হবে। এই PC-র address {}।"
+
+msgid "Reach this PC from anywhere"
+msgstr "যেকোনো জায়গা থেকে এই PC"
+
+msgid "Over mobile data too. It goes through your own relay, locked so that the relay cannot read it."
+msgstr "Mobile data দিয়েও চলবে। যায় আপনার নিজের relay হয়ে, এমনভাবে lock করা যে relay-ও পড়তে পারে না।"
+
+msgid "Relay address, like https://your-relay.workers.dev"
+msgstr "Relay address, যেমন https://your-relay.workers.dev"
+
+msgid "Save"
+msgstr "Save করুন"
+
+msgid "Connected to the relay."
+msgstr "Relay-র সাথে connect আছে।"
+
+msgid "Paste your relay address and save it."
+msgstr "Relay address paste করে save করুন।"
+
+msgid "Connecting to the relay…"
+msgstr "Relay-র সাথে connect হচ্ছে…"
+
+msgid "Your phones"
+msgstr "আপনার phone"
+
+msgid "Between phone and PC"
+msgstr "Phone আর PC-র মধ্যে"
+
+msgid "Copy on one, paste on the other"
+msgstr "একটায় copy, অন্যটায় paste"
+
+msgid "Text you copy goes to the other one by itself. Copies from a password manager stay here."
+msgstr "যা copy করবেন নিজেই অন্যটায় চলে যাবে। Password manager থেকে copy করা কিছু যাবে না।"
+
+msgid "Files"
+msgstr "File"
+
+msgid "From the phone: press Share and choose SayDesk. From here: say \"send report.pdf to my phone\"."
+msgstr "Phone থেকে: Share চেপে SayDesk বেছে নিন। এখান থেকে: বলুন “report.pdf আমার phone-এ পাঠাও”।"
+
+msgid "Away from home"
+msgstr "বাইরে থাকলে"
+
+msgid "Open settings"
+msgstr "Settings খুলুন"
+
+msgid "Set"
+msgstr "ঠিক করা আছে"
+
+msgid "On the same Wi-Fi, the phone can wake a sleeping PC. From outside it cannot, so leave the PC on when you go out."
+msgstr "একই Wi-Fi-তে থাকলে phone ঘুমানো PC জাগাতে পারে। বাইরে থেকে পারে না, তাই বের হলে PC চালু রেখে যান।"
+
+msgid "Colours"
+msgstr "রং"
+
+msgid "Dark"
+msgstr "Dark"
+
+msgid "Light"
+msgstr "Light"
+
+msgid "Clay"
+msgstr "মাটি"
+
+msgid "Blue"
+msgstr "নীল"
+
+msgid "SayDesk over your other apps"
+msgstr "অন্য app-এর উপরে SayDesk"
+
+msgid "At the top edge"
+msgstr "একদম উপরে"
+
+msgid "A thin line until you point at it or talk. Drag it sideways to move it."
+msgstr "একটা সরু দাগ হয়ে থাকে, mouse নিলে বা কথা বললে খোলে। পাশে টেনে সরানো যায়।"
+
+msgid "Three small buttons"
+msgstr "ছোট তিনটা button"
+
+msgid "Talk, draw, open. Drag it anywhere."
+msgstr "কথা বলা, আঁকা, খোলা। যেখানে ইচ্ছা টেনে রাখুন।"
+
+msgid "A bar you can drag"
+msgstr "একটা bar"
+
+msgid "Always open, wherever you put it."
+msgstr "সবসময় খোলা, যেখানে রাখবেন সেখানেই।"
+
+msgid "Beside the mouse"
+msgstr "Mouse-এর পাশে"
+
+msgid "Moves along with it."
+msgstr "Mouse-এর সাথে সাথে চলে।"
+
+msgid "Nothing"
+msgstr "কিছু না"
+
+msgid "Only the icon near the clock."
+msgstr "শুধু ঘড়ির পাশের icon।"
+
+msgid "General"
+msgstr "সাধারণ"
+
+msgid "Safety"
+msgstr "নিরাপত্তা"
+
+msgid "How it works"
+msgstr "কীভাবে কাজ করবে"
+
+msgid "Look"
+msgstr "চেহারা"
+
+msgid "Language"
+msgstr "ভাষা"
+
+msgid "Same as Windows"
+msgstr "Windows-এর মতো"
+
+msgid "Start with Windows"
+msgstr "PC চালু হলেই চালু হবে"
+
+msgid "Keep running when I close the window"
+msgstr "Window বন্ধ করলেও চলবে"
+
+msgid "SayDesk stays near the clock. To quit, use its icon there."
+msgstr "SayDesk ঘড়ির পাশে থাকবে। একেবারে বন্ধ করতে ওখানকার icon-এ যান।"
+
+msgid "Tell me about new versions"
+msgstr "নতুন version এলে জানাবে"
+
+msgid "Looks at GitHub once a day. Nothing about you or this PC is sent."
+msgstr "দিনে একবার GitHub দেখে। আপনার বা PC-র কিছু পাঠায় না।"
+
+msgid "Your phone can reach this PC"
+msgstr "Phone থেকে এই PC পাওয়া যাচ্ছে"
+
+msgid "Your phone cannot reach this PC"
+msgstr "Phone থেকে এই PC পাওয়া যাচ্ছে না"
+
+msgid "Switch off"
+msgstr "বন্ধ করুন"
+
+msgid "Switch on"
+msgstr "চালু করুন"
+
+msgid "Have a look first"
+msgstr "আগে একটু দেখে নিন"
+
+msgid "A sample job, step by step. Nothing on this PC changes and no AI is needed."
+msgstr "একটা নমুনা কাজ, ধাপে ধাপে। PC-তে কিছু বদলাবে না, AI-ও লাগবে না।"
+
+msgid "Show the sample"
+msgstr "নমুনা দেখান"
+
+msgid "Run the setup again"
+msgstr "শুরুর setup আবার করুন"
+
+msgid "Made by Neyamat Ullah."
+msgstr "বানিয়েছেন Neyamat Ullah।"
+
+msgid "When it asks you first"
+msgstr "কখন আগে জিজ্ঞেস করবে"
+
+msgid "Before every action"
+msgstr "সব কাজেই"
+
+msgid "Only looking things up, like the battery, does not ask."
+msgstr "শুধু দেখার কাজে জিজ্ঞেস করবে না, যেমন battery কত।"
+
+msgid "Before anything risky"
+msgstr "শুধু ঝুঁকির কাজে"
+
+msgid "Sending, buying, deleting, lock, sleep, restart, shut down. The rest just runs."
+msgstr "কিছু পাঠানো, কেনা, মোছা, lock, sleep, restart, shut down। বাকি সব সোজা চলবে।"
+
+msgid "Only before what cannot be undone"
+msgstr "প্রায় কখনোই না"
+
+msgid "Deleting for good, lock, sleep, restart and shut down still ask."
+msgstr "একেবারে মোছা, lock, sleep, restart আর shut down-এ তবু জিজ্ঞেস করবে।"
+
+msgid "What may leave this PC"
+msgstr "PC-র বাইরে কী যেতে পারবে"
+
+msgid "Private mode"
+msgstr "Private mode"
+
+msgid "Nothing goes to a cloud AI. Built-in commands and a local model still work."
+msgstr "বাইরের AI-তে কিছু যাবে না। সাধারণ command আর PC-র ভেতরের AI চলবে।"
+
+msgid "The AI may look at my screen"
+msgstr "AI আমার screen দেখতে পারবে"
+
+msgid "Pictures of the screen go to the AI you connected, while it works."
+msgstr "কাজ করার সময় screen-এর ছবি আপনার connect করা AI-এর কাছে যায়।"
+
+msgid "Hide passwords and banking"
+msgstr "Password আর bank ঢেকে রাখবে"
+
+msgid "Such windows are blank for the phone and for the AI."
+msgstr "এমন window phone-ও দেখবে না, AI-ও না।"
+
+msgid "Keep pictures of each job"
+msgstr "প্রতিটা কাজের ছবি রাখবে"
+
+msgid "So you can look back in History. They stay on this PC for 14 days."
+msgstr "পরে “আগের কাজ”-এ গিয়ে দেখতে পারবেন। ছবি এই PC-তেই 14 দিন থাকে।"
+
+msgid "Always hide these apps"
+msgstr "এই app-গুলো সবসময় ঢেকে রাখবে"
+
+msgid "One on each line, by app or window name."
+msgstr "এক লাইনে একটা, app বা window-এর নাম।"
+
+msgid "What it may do"
+msgstr "কী কী করতে পারবে"
+
+msgid "Off is off everywhere: for the phone, for voice and for the AI."
+msgstr "এখানে বন্ধ মানে সব জায়গায় বন্ধ: phone, কথা, AI, সবখানে।"
+
+msgid "asks first"
+msgstr "আগে জিজ্ঞেস করে"
+
+msgid "Speed"
+msgstr "গতি"
+
+msgid "Shows each place first, so you can follow."
+msgstr "আগে জায়গাটা দেখায়, যাতে আপনি ধরতে পারেন।"
+
+msgid "Does not wait. Risky steps still ask you."
+msgstr "দাঁড়ায় না। ঝুঁকির কাজে তবু জিজ্ঞেস করে।"
+
+msgid "Goes on as soon as the screen is ready."
+msgstr "Screen ready হলেই এগোয়।"
+
+msgid "Careful"
+msgstr "ধীরে"
+
+msgid "Normal"
+msgstr "সাধারণ"
+
+msgid "Fast"
+msgstr "দ্রুত"
+
+msgid "Wait when I use the mouse or keyboard"
+msgstr "আমি mouse বা keyboard ধরলে থেমে যাবে"
+
+msgid "It goes on when your hands are off."
+msgstr "হাত সরালেই আবার শুরু করবে।"
+
+msgid "Show me, do not click"
+msgstr "শুধু দেখাবে, click করবে না"
+
+msgid "Marks where to press instead of pressing."
+msgstr "কোথায় চাপতে হবে দাগ দিয়ে দেখাবে, চাপবেন আপনি।"
+
+msgid "Dry run"
+msgstr "Dry run"
+
+msgid "Plans and shows the steps, but does nothing."
+msgstr "ধাপগুলো ভেবে দেখাবে, কিন্তু কিছু করবে না।"
+
+msgid "Which screen it looks at"
+msgstr "কোন screen দেখবে"
+
+msgid "Always do it like this"
+msgstr "সবসময় এভাবে করবে"
+
+msgid "For example: open email in the browser. Safety rules still come first."
+msgstr "যেমন: email সবসময় Chrome-এ খুলবে। তবে নিরাপত্তার নিয়ম সবার আগে।"
+
+msgid "Stop it any time: press Esc twice, in any app."
+msgstr "যেকোনো সময় থামাতে: দুইবার Esc, যে app-এই থাকুন।"
+
+msgid "Not listening"
+msgstr "শুনছে না"
+
+msgid "Live voice needs a Gemini key"
+msgstr "কথা বলতে Gemini key লাগবে"
+
+msgid "It is free to get. Or let this PC listen by itself, further down."
+msgstr "Free-তেই পাওয়া যায়। না হলে নিচে গিয়ে PC-কেই শুনতে দিন।"
+
+msgid "Add a key"
+msgstr "Key দিন"
+
+msgid "Did it hear you right?"
+msgstr "ঠিক শুনেছে?"
+
+msgid "Run it"
+msgstr "চালান"
+
+msgid "Throw away"
+msgstr "ফেলে দিন"
+
+msgid "What was said"
+msgstr "যা যা কথা হলো"
+
+msgid "Who listens"
+msgstr "কে শুনবে"
+
+msgid "Gemini, live"
+msgstr "Gemini"
+
+msgid "You talk with each other, and it starts at once. Your voice goes to Google."
+msgstr "দুজনে কথা বলতে পারবেন, কাজও সাথে সাথে শুরু হয়। আপনার কথা Google-এ যায়।"
+
+msgid "This PC"
+msgstr "এই PC"
+
+msgid "Your voice stays here. No key and no cost. It writes down what you say, then does it."
+msgstr "কথা এখানেই থাকে। Key বা টাকা লাগে না। যা বলবেন লিখে নিয়ে তারপর করবে।"
+
+msgid "Bangla"
+msgstr "বাংলা"
+
+msgid "Other, light"
+msgstr "অন্য ভাষা, হালকা"
+
+msgid "Other, better"
+msgstr "অন্য ভাষা, ভালো"
+
+msgid "Download, 424 MB"
+msgstr "Download, 424 MB"
+
+msgid "Download, 465 MB"
+msgstr "Download, 465 MB"
+
+msgid "Download, 141 MB"
+msgstr "Download, 141 MB"
+
+msgid "Show me the words first"
+msgstr "আগে লেখাটা দেখাবে"
+
+msgid "You can correct them before anything runs."
+msgstr "কাজ শুরুর আগে ভুল থাকলে ঠিক করে নিতে পারবেন।"
+
+msgid "How it answers"
+msgstr "কীভাবে উত্তর দেবে"
+
+msgid "Answers"
+msgstr "উত্তর"
+
+msgid "Out loud"
+msgstr "মুখে বলে"
+
+msgid "In writing"
+msgstr "লিখে"
+
+msgid "The new voice starts the next time you press Talk."
+msgstr "পরেরবার “কথা বলুন” চাপলে নতুন গলা শুনবেন।"
+
+msgid "Say when a job is done"
+msgstr "কাজ শেষে মুখে বলবে"
+
+msgid "Says the result out loud on this PC."
+msgstr "কী হলো এই PC-তে শব্দ করে বলে দেবে।"
+
+msgid "Let it see the screen while you talk"
+msgstr "কথার সময় screen দেখতে পারবে"
+
+msgid "So you can say \"this one\" and \"over here\". Pictures go to Google. Private screens are left out."
+msgstr "তাহলে “এটা”, “ওখানে” বললেও বুঝবে। ছবি Google-এ যায়, গোপন screen যায় না।"
+
+msgid "Talk from any app"
+msgstr "যেকোনো app থেকে কথা"
+
+msgid "Press these keys once to start and once to stop, or hold them while you speak."
+msgstr "একবার চাপলে শুরু, আরেকবার চাপলে শেষ। না হলে ধরে রেখে কথা বলুন।"
+
+msgid "May the AI see your screen and hear you?"
+msgstr "AI কি আপনার screen দেখতে আর কথা শুনতে পারবে?"
+
+msgid "Pictures of the screen go to the AI you connected while it works, and your voice while you talk. Private windows are left out. You are asked only once."
+msgstr "কাজ করার সময় screen-এর ছবি আর কথা বলার সময় আপনার গলা যাবে আপনার connect করা AI-এর কাছে। গোপন window যাবে না। একবারই জিজ্ঞেস করছি।"
+
+msgid "Not now"
+msgstr "এখন না"
+
+msgid "Allow"
+msgstr "ঠিক আছে"
+
+msgid "{} of 5"
+msgstr "ধাপ {} / 5"
+
+msgid "Who should do the thinking?"
+msgstr "কোন AI দিয়ে চলবে?"
+
+msgid "Say something"
+msgstr "কিছু একটা বলুন"
+
+msgid "How should it look?"
+msgstr "দেখতে কেমন হবে?"
+
+msgid "Connect your phone"
+msgstr "আপনার phone connect করুন"
+
+msgid "Try it"
+msgstr "করে দেখুন"
+
+msgid "Opening apps, volume, timers and the like work without any AI. For bigger jobs, connect one of these."
+msgstr "App খোলা, volume, timer এসব AI ছাড়াই চলে। বড় কাজের জন্য একটা connect করুন।"
+
+msgid "Press Talk and say \"open Notepad\". The bars should move while you speak."
+msgstr "“কথা বলুন” চেপে বলুন “Notepad খোলো”। কথা বলার সময় দাগগুলো নড়বে।"
+
+msgid "You can change this any time in Settings."
+msgstr "পরে Settings থেকে যখন ইচ্ছা বদলাতে পারবেন।"
+
+msgid "Then you can run this PC from the sofa, or from anywhere."
+msgstr "তাহলে সোফায় বসে, বা যেকোনো জায়গা থেকে PC চালাতে পারবেন।"
+
+msgid "These run for real, and are harmless."
+msgstr "এগুলো সত্যি সত্যি চলবে, ক্ষতির কিছু নেই।"
+
+msgid "There are more under AI, later."
+msgstr "AI page-এ পরে আরও পাবেন।"
+
+msgid "Live voice needs a Gemini key. Go back to add one, or skip this: under Voice you can also let this PC listen by itself."
+msgstr "কথা বলতে Gemini key লাগে। পেছনে গিয়ে দিন, না হলে এটা বাদ দিন। “কথা” page-এ গিয়ে PC-কেও শুনতে দিতে পারেন।"
+
+msgid "Your phone is connected."
+msgstr "আপনার phone connect হয়েছে।"
+
+msgid "How are the battery and the disk?"
+msgstr "Battery আর disk-এর কী অবস্থা?"
+
+msgid "Ask"
+msgstr "দেখুন"
+
+msgid "Remind me in one minute"
+msgstr "এক মিনিট পর মনে করিয়ে দিও"
+
+msgid "Start"
+msgstr "শুরু করুন"
+
+msgid "Take a picture of the screen"
+msgstr "Screen-এর ছবি তোলো"
+
+msgid "Take it"
+msgstr "তুলুন"
+
+msgid "To stop anything at any time, press Esc twice."
+msgstr "যেকোনো সময় থামাতে দুইবার Esc চাপুন।"
+
+msgid "Back"
+msgstr "পেছনে"
+
+msgid "Skip"
+msgstr "বাদ দিন"
+
+msgid "Next"
+msgstr "পরে যান"
+
+msgid "Done"
+msgstr "শেষ"
+
+msgid "{} wants to do this on your PC"
+msgstr "{} আপনার PC-তে এটা করতে চায়"
+
+msgid "No answer in {} s means no."
+msgstr "{} সেকেন্ডে উত্তর না দিলে “না” ধরা হবে।"
+
+msgid "SayDesk is waiting. Your PC is yours until you resume."
+msgstr "SayDesk বসে আছে। আবার চালানো পর্যন্ত PC আপনার।"
+
+msgid "Clear drawing"
+msgstr "দাগ মুছুন"
+
+msgid "Start while I am still talking"
+msgstr "কথা শেষ হওয়ার আগেই শুরু"
+
+msgid "A small model on this PC hears the first words and opens the app before you finish. Only for English so far."
+msgstr "এই PC-র ছোট একটা model প্রথম কথাগুলো শুনেই app খুলতে শুরু করে। আপাতত শুধু English বললে।"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Downloading…"
+msgstr "Download হচ্ছে…"
+
+msgid "Come when I say \"Hey SayDesk\""
+msgstr "“Hey SayDesk” বললেই শুনবে"
+
+msgid "The microphone stays on, but nothing leaves this PC until you say the name."
+msgstr "Mic চালু থাকবে। নামটা এই PC নিজেই শোনে, নাম না বলা পর্যন্ত কিছু বাইরে যায় না।"
+
+msgid "Press Talk, or say \"Hey SayDesk\"."
+msgstr "“কথা বলুন” চাপুন, না হলে “Hey SayDesk” বলুন।"
+
+msgid "Mute"
+msgstr "Mute"
+
+msgid "Unmute"
+msgstr "Unmute"
+
+msgid "Muted"
+msgstr "Mute করা আছে"
+
+msgid "SayDesk hears nothing until you press Unmute."
+msgstr "Unmute চাপার আগে SayDesk কিছু শুনবে না।"

@@ -41,6 +41,8 @@ class _RemotePcAgentAppState extends State<RemotePcAgentApp>
     _controller.appInFront = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       _controller.onAppResumed();
+    } else if (state == AppLifecycleState.paused) {
+      _controller.onAppHidden();
     }
   }
 
@@ -56,22 +58,18 @@ class _RemotePcAgentAppState extends State<RemotePcAgentApp>
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
-        // UI is English only. Voice commands can still be Bangla,
-        // Banglish or English.
         return MaterialApp(
           title: 'SayDesk',
           debugShowCheckedModeBanner: false,
-          locale: const Locale('en'),
-          supportedLocales: const [Locale('en')],
+          locale: Locale(_controller.language.code),
+          supportedLocales: const [Locale('en'), Locale('bn')],
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          // Dark navy is the brand surface (mascot purple/violet into
-          // cyan/teal), not a dark-mode variant — one theme.
-          theme: SayDeskTheme.dark,
-          themeMode: ThemeMode.dark,
+          theme: AppTheme.light,
+          darkTheme: AppTheme.dark,
           home: _controller.hasPairing
               ? HomeScreen(controller: _controller)
               : PairingScreen(controller: _controller),

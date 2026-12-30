@@ -96,6 +96,7 @@ library;
 
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show Color, Offset, Rect;
 
 import 'command_catalog.dart';
 
@@ -104,7 +105,7 @@ export 'command_catalog.dart' show CatalogEntry, fallbackCatalog, parseCatalog;
 /// PC agent-এর default port। PC side বদলালে এখানেও বদলাতে হবে।
 const int defaultPcPort = 8765;
 
-const String appVersion = '1.4.2';
+const String appVersion = '1.5.0';
 
 /// Phone কীভাবে PC পর্যন্ত পৌঁছাবে।
 enum ConnectionMode {
@@ -126,6 +127,7 @@ class PairingInfo {
     this.mode = ConnectionMode.direct,
     this.relayUrl,
     this.secure = false,
+    this.lanMac,
   });
 
   final String host;
@@ -142,6 +144,9 @@ class PairingInfo {
   /// This PC encrypts (from its QR code, or learned while connected).
   /// The app never goes back to plain messages after that.
   final bool secure;
+
+  /// The network card to wake when the PC sleeps (Wake-on-LAN).
+  final String? lanMac;
 
   bool get hasRelay => relayUrl != null && relayUrl!.isNotEmpty;
 
@@ -165,6 +170,7 @@ class PairingInfo {
     'mode': mode.name,
     if (relayUrl != null) 'relayUrl': relayUrl,
     if (secure) 'secure': 1,
+    if (lanMac != null) 'lanMac': lanMac,
   };
 
   static PairingInfo? fromJson(Map<String, dynamic> json) {
@@ -199,23 +205,27 @@ class PairingInfo {
       mode: isRelay ? ConnectionMode.relay : ConnectionMode.direct,
       relayUrl: (relayUrl == null || relayUrl.isEmpty) ? null : relayUrl,
       secure: json['secure'] == 1 || json['secure'] == true,
+      lanMac: json['lanMac'] is String ? json['lanMac'] as String : null,
     );
   }
 
   PairingInfo copyWith({
+    String? code,
     String? pcName,
     String? host,
     int? port,
     String? relayUrl,
     bool? secure,
+    String? lanMac,
   }) => PairingInfo(
     host: host ?? this.host,
     port: port ?? this.port,
-    code: code,
+    code: code ?? this.code,
     pcName: pcName ?? this.pcName,
     mode: mode,
     relayUrl: relayUrl ?? this.relayUrl,
     secure: secure ?? this.secure,
+    lanMac: lanMac ?? this.lanMac,
   );
 }
 
@@ -340,9 +350,12 @@ class HelloAck extends PcEvent {
     this.settings,
     this.acks = false,
     this.secure = false,
+    this.exchangesKeys = false,
     this.lanHost,
     this.lanPort,
     this.relayUrl,
+    this.lanMac,
+    this.words = false,
   });
 
   final String? pcName;
@@ -354,13 +367,27 @@ class HelloAck extends PcEvent {
   /// The PC confirms commands and never runs the same id twice.
   final bool acks;
 
+  /// The PC can answer in the language of the phone.
+  final bool words;
+
   /// The PC can encrypt (see connection/secure_link.dart).
   final bool secure;
+
+  /// The PC makes new keys for every connection.
+  final bool exchangesKeys;
 
   /// Where this PC can be reached now, to remember for next time.
   final String? lanHost;
   final int? lanPort;
   final String? relayUrl;
+  final String? lanMac;
+}
+
+/// The PC has a new pairing code and this phone may keep using it.
+class CodeChanged extends PcEvent {
+  const CodeChanged(this.code);
+
+  final String code;
 }
 
 /// The PC has this command: "received", "running" or "finished".
@@ -407,11 +434,16 @@ class FrameReceived extends PcEvent {
     required this.height,
     this.masked = false,
     this.maskReason,
+    this.live = false,
   });
 
+  /// Empty when the screen is hidden and there is no picture.
   final Uint8List bytes;
   final int width;
   final int height;
+
+  /// Part of the live view, not a single screenshot.
+  final bool live;
 
   /// গোপন screen (bank/password) ঢাকা থাকলে true; ছবিটাতেই লেখা থাকে।
   final bool masked;
@@ -495,10 +527,13 @@ class NoticeReceived extends PcEvent {
 /// PC কোনো কাজের আগে phone-এ permission চাইছে।
 /// জবাব যাবে {"type":"confirm_result","id":...,"approved":...} হয়ে।
 class ConfirmRequested extends PcEvent {
-  const ConfirmRequested({this.id, this.message});
+  const ConfirmRequested({this.id, this.message, this.yes});
 
   final String? id;
   final String? message;
+
+  /// What the button that allows it says ("Shut down").
+  final String? yes;
 }
 
 /// A question is over: answered here, answered at the PC, or out of
@@ -507,6 +542,140 @@ class QuestionClosed extends PcEvent {
   const QuestionClosed(this.id);
 
   final String id;
+}
+
+/// The AI on the PC began or ended a job.
+class BrainRunning extends PcEvent {
+  const BrainRunning(this.on);
+
+  final bool on;
+}
+
+/// One shape SayDesk drew on the PC's screen. Places are 0..1.
+class DrawMark {
+  const DrawMark({
+    required this.shape,
+    required this.box,
+    this.text = '',
+    this.from,
+    this.to,
+    this.lines = const [],
+  });
+
+  /// "circle", "box", "arrow", "underline", "text" or "sketch".
+  final String shape;
+  final Rect box;
+  final String text;
+  final Offset? from;
+  final Offset? to;
+
+  /// The pen lines of a "sketch".
+  final List<SketchLine> lines;
+
+  static List<SketchLine> _lines(Object? raw) => [
+    if (raw is List)
+      for (final one in raw.take(1200))
+        if (one is Map && one['points'] is List)
+          SketchLine(
+            color: _color(one['color']),
+            points: [
+              for (final point in (one['points'] as List).take(4000))
+                ?_place(point),
+            ],
+          ),
+  ];
+
+  static Color? _color(Object? raw) {
+    if (raw is! String || !raw.startsWith('#') || raw.length != 7) return null;
+    final rgb = int.tryParse(raw.substring(1), radix: 16);
+    return rgb == null ? null : Color(0xFF000000 | rgb);
+  }
+
+  static double? _part(Object? value) => value is num && value.isFinite
+      ? (value / 1000).clamp(0.0, 1.0).toDouble()
+      : null;
+
+  static Offset? _place(Object? value) {
+    if (value is! List || value.length != 2) return null;
+    final (x, y) = (_part(value[0]), _part(value[1]));
+    return x == null || y == null ? null : Offset(x, y);
+  }
+
+  static List<DrawMark> list(Object? raw) => [
+    if (raw is List)
+      for (final one in raw.take(24))
+        if (one is Map && _part(one['x']) != null && _part(one['y']) != null)
+          DrawMark(
+            shape: one['shape'] is String ? one['shape'] as String : 'box',
+            box: Rect.fromLTWH(
+              _part(one['x'])!,
+              _part(one['y'])!,
+              _part(one['w']) ?? 0,
+              _part(one['h']) ?? 0,
+            ),
+            text: one['text'] is String ? one['text'] as String : '',
+            from: _place(one['from']),
+            to: _place(one['to']),
+            lines: _lines(one['lines']),
+          ),
+  ];
+}
+
+/// One pen line of a picture. No colour = SayDesk's own.
+class SketchLine {
+  const SketchLine({required this.points, this.color});
+
+  final List<Offset> points;
+  final Color? color;
+}
+
+/// What is drawn on the PC's screen now. Empty = wiped.
+class DrawingReceived extends PcEvent {
+  const DrawingReceived(this.marks);
+
+  final List<DrawMark> marks;
+}
+
+/// A longer job is over, with the last picture of the screen.
+class TaskDone extends PcEvent {
+  const TaskDone({
+    required this.ok,
+    required this.message,
+    required this.goal,
+    this.picture,
+  });
+
+  final bool ok;
+  final String message;
+  final String goal;
+  final Uint8List? picture;
+}
+
+/// Something was copied on the PC.
+class ClipboardReceived extends PcEvent {
+  const ClipboardReceived(this.text);
+
+  final String text;
+}
+
+/// News about a file on its way (state/file_transfers.dart).
+class FileNews extends PcEvent {
+  const FileNews({
+    required this.kind,
+    required this.id,
+    this.offset = 0,
+    this.size = 0,
+    this.name = '',
+    this.message = '',
+  });
+
+  /// "file_next", "file_saved", "file_failed" or "file_offer".
+  final String kind;
+  final int id;
+  final int offset;
+  final int size;
+  final String name;
+  final String message;
 }
 
 /// PC একটা routine চালু করার প্রস্তাব দিচ্ছে।
@@ -672,6 +841,8 @@ class PcSettings {
     this.customInstructions,
     this.annotateOnly,
     this.pauseOnUserInput,
+    this.clipboardSync,
+    this.workSpeed,
   });
 
   final bool? privateMode;
@@ -681,13 +852,21 @@ class PcSettings {
   final bool? annotateOnly;
   final bool? pauseOnUserInput;
 
+  /// Text copied on one side can be pasted on the other.
+  final bool? clipboardSync;
+
+  /// "careful", "normal" or "fast".
+  final String? workSpeed;
+
   bool get isEmpty =>
       privateMode == null &&
       autonomy == null &&
       voiceReply == null &&
       customInstructions == null &&
       annotateOnly == null &&
-      pauseOnUserInput == null;
+      pauseOnUserInput == null &&
+      clipboardSync == null &&
+      workSpeed == null;
 
   PcSettings merge(PcSettings other) => PcSettings(
     privateMode: other.privateMode ?? privateMode,
@@ -696,6 +875,8 @@ class PcSettings {
     customInstructions: other.customInstructions ?? customInstructions,
     annotateOnly: other.annotateOnly ?? annotateOnly,
     pauseOnUserInput: other.pauseOnUserInput ?? pauseOnUserInput,
+    clipboardSync: other.clipboardSync ?? clipboardSync,
+    workSpeed: other.workSpeed ?? workSpeed,
   );
 
   static PcSettings? fromJson(Object? raw) {
@@ -714,6 +895,10 @@ class PcSettings {
       pauseOnUserInput: flag(
         raw['pauseOnUserInput'] ?? raw['pause_on_user_input'],
       ),
+      clipboardSync: flag(raw['clipboardSync']),
+      workSpeed: const {'careful', 'normal', 'fast'}.contains(raw['workSpeed'])
+          ? raw['workSpeed'] as String
+          : null,
     );
     return settings.isEmpty ? null : settings;
   }
@@ -726,6 +911,8 @@ class PcSettings {
     if (customInstructions != null) 'customInstructions': customInstructions,
     if (annotateOnly != null) 'annotateOnly': annotateOnly,
     if (pauseOnUserInput != null) 'pauseOnUserInput': pauseOnUserInput,
+    if (clipboardSync != null) 'clipboardSync': clipboardSync,
+    if (workSpeed != null) 'workSpeed': workSpeed,
   };
 }
 
@@ -792,6 +979,14 @@ class VoiceFlush extends PcEvent {
 
 /// PC থেকে binary audio frame এসেছে (reply, 24 kHz PCM)।
 /// Header সহ পুরো frame; [decodeVoiceFrame] দিয়ে ভাঙা হয়।
+/// The PC starts to send its screen as video ([VideoFrame]).
+class VideoStarted extends PcEvent {
+  const VideoStarted({required this.width, required this.height});
+
+  final int width;
+  final int height;
+}
+
 class VoiceAudioReceived extends PcEvent {
   const VoiceAudioReceived(this.frame);
   final Uint8List frame;
@@ -818,6 +1013,8 @@ PcEvent? decodePcMessage(String raw) {
         settings: PcSettings.fromJson(decoded['settings']),
         acks: decoded['acks'] == true,
         secure: decoded['secure'] == 1,
+        exchangesKeys: decoded['kx'] == 1,
+        words: decoded['words'] == 1,
         lanHost: decoded['lanHost'] is String
             ? decoded['lanHost'] as String
             : null,
@@ -825,7 +1022,13 @@ PcEvent? decodePcMessage(String raw) {
         relayUrl: decoded['relayUrl'] is String
             ? decoded['relayUrl'] as String
             : null,
+        lanMac: decoded['lanMac'] is String
+            ? decoded['lanMac'] as String
+            : null,
       );
+    case 'new_code':
+      final code = decoded['code'];
+      return code is String && code.length >= 16 ? CodeChanged(code) : null;
     case 'ack':
       final id = _idText(decoded['id']);
       if (id == null) return null;
@@ -847,15 +1050,26 @@ PcEvent? decodePcMessage(String raw) {
             : null,
         settings: PcSettings.fromJson(decoded['settings']),
       );
+    case 'video':
+      final width = decoded['width'];
+      final height = decoded['height'];
+      if (decoded['codec'] != 'h264' || width is! int || height is! int) {
+        return null;
+      }
+      return VideoStarted(width: width, height: height);
     case 'frame':
       final data = decoded['data'];
-      if (data is! String || data.isEmpty) return null;
+      // A hidden screen may come without any picture.
+      if (data is! String || (data.isEmpty && decoded['masked'] != true)) {
+        return null;
+      }
       try {
         return FrameReceived(
           bytes: base64Decode(data),
           width: decoded['width'] is int ? decoded['width'] as int : 0,
           height: decoded['height'] is int ? decoded['height'] as int : 0,
           masked: decoded['masked'] == true,
+          live: decoded['fps'] is int,
           maskReason: decoded['maskReason'] is String
               ? decoded['maskReason'] as String
               : null,
@@ -947,7 +1161,43 @@ PcEvent? decodePcMessage(String raw) {
         message: decoded['message'] is String
             ? decoded['message'] as String
             : null,
+        yes: decoded['yes'] is String ? decoded['yes'] as String : null,
       );
+    case 'brain_started':
+      return const BrainRunning(true);
+    case 'brain_finished':
+      return const BrainRunning(false);
+    case 'drawing':
+      return DrawingReceived(DrawMark.list(decoded['marks']));
+    case 'task_done':
+      return TaskDone(
+        ok: decoded['ok'] == true,
+        message: decoded['message'] is String
+            ? decoded['message'] as String
+            : '',
+        goal: decoded['goal'] is String ? decoded['goal'] as String : '',
+        picture: _bytesOrNull(decoded['image']),
+      );
+    case 'clipboard':
+      final text = decoded['text'];
+      return text is String && text.isNotEmpty ? ClipboardReceived(text) : null;
+    case 'file_next':
+    case 'file_saved':
+    case 'file_failed':
+    case 'file_offer':
+      final id = _intOrNull(decoded['id']);
+      return id == null
+          ? null
+          : FileNews(
+              kind: decoded['type'] as String,
+              id: id,
+              offset: _intOrNull(decoded['offset']) ?? 0,
+              size: _intOrNull(decoded['size']) ?? 0,
+              name: decoded['name'] is String ? decoded['name'] as String : '',
+              message: decoded['message'] is String
+                  ? decoded['message'] as String
+                  : '',
+            );
     case 'question_closed':
       final closedId = _idText(decoded['id']);
       return closedId == null ? null : QuestionClosed(closedId);
@@ -1014,6 +1264,15 @@ PcEvent? decodePcMessage(String raw) {
       return VoiceFlush(sessionId: _sessionId(decoded['sessionId']));
     default:
       return null;
+  }
+}
+
+Uint8List? _bytesOrNull(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  try {
+    return base64Decode(raw);
+  } on FormatException {
+    return null;
   }
 }
 
@@ -1107,6 +1366,11 @@ abstract final class PhoneMessages {
     'pairingCode': pairingCode,
   };
 
+  static Map<String, Object?> language(String code) => {
+    'type': 'language',
+    'lang': code,
+  };
+
   static Map<String, Object?> command(String id, String text) => {
     'type': 'command',
     'id': id,
@@ -1146,7 +1410,16 @@ abstract final class PhoneMessages {
   static Map<String, Object?> stream({
     required bool enabled,
     required int fps,
-  }) => {'type': 'stream', 'enabled': enabled, 'fps': fps};
+    int? width,
+    bool video = false,
+  }) => {
+    'type': 'stream',
+    'enabled': enabled,
+    'fps': fps,
+    'width': ?width,
+    // Older PCs do not know this and send pictures.
+    if (video) 'video': 'h264',
+  };
 
   static Map<String, Object?> ping(String id) => {'type': 'ping', 'id': id};
 
@@ -1159,6 +1432,28 @@ abstract final class PhoneMessages {
   };
 
   /// PC-র permission চাওয়ার (confirm) জবাব।
+  /// {"type":"file_put"|"file_get"|"file_got"|"file_cancel","id":7,...}
+  static Map<String, Object?> file(
+    String kind,
+    int id, {
+    int? offset,
+    String? key,
+    String? name,
+    int? size,
+  }) => {
+    'type': kind,
+    'id': id,
+    'offset': ?offset,
+    'key': ?key,
+    'name': ?name,
+    'size': ?size,
+  };
+
+  static Map<String, Object?> clipboard(String text) => {
+    'type': 'clipboard',
+    'text': text,
+  };
+
   static Map<String, Object?> confirmResult(String? id, bool approved) => {
     'type': 'confirm_result',
     'id': id,
@@ -1199,6 +1494,8 @@ abstract final class PhoneMessages {
     String? customInstructions,
     bool? annotateOnly,
     bool? pauseOnUserInput,
+    bool? clipboardSync,
+    String? workSpeed,
   }) => {
     'type': 'settings_update',
     'id': id,
@@ -1211,6 +1508,8 @@ abstract final class PhoneMessages {
       'customInstructions': ?customInstructions,
       'annotateOnly': ?annotateOnly,
       'pauseOnUserInput': ?pauseOnUserInput,
+      'clipboardSync': ?clipboardSync,
+      'workSpeed': ?workSpeed,
     },
   };
 
@@ -1325,6 +1624,81 @@ class VoiceFrame {
     out.setRange(headerLength, out.length, pcm);
     return out;
   }
+}
+
+/// A piece of a file, both ways: "SDF1", the file's number, where the
+/// piece starts, then the bytes. Little-endian.
+class FilePiece {
+  const FilePiece({required this.id, required this.offset, required this.data});
+
+  static const int headerLength = 16;
+  static const int largest = 256 * 1024;
+
+  final int id;
+  final int offset;
+  final Uint8List data;
+
+  Uint8List encode() {
+    final out = Uint8List(headerLength + data.length);
+    ByteData.sublistView(out)
+      ..setUint32(0, 0x53444631)
+      ..setUint32(4, id, Endian.little)
+      ..setUint64(8, offset, Endian.little);
+    out.setAll(headerLength, data);
+    return out;
+  }
+
+  static FilePiece? decode(Uint8List raw) {
+    if (raw.length < headerLength) return null;
+    final view = ByteData.sublistView(raw);
+    if (view.getUint32(0) != 0x53444631) return null;
+    return FilePiece(
+      id: view.getUint32(4, Endian.little),
+      offset: view.getUint64(8, Endian.little),
+      data: Uint8List.sublistView(raw, headerLength),
+    );
+  }
+}
+
+/// One frame of the PC's screen video (PC to phone). 16-byte
+/// little-endian header: "SDV1", flags (bit 0 = needs no earlier
+/// frame), 0, header length, sequence number, time in milliseconds;
+/// then H.264 with start codes. No data = the screen has not changed.
+class VideoFrame {
+  const VideoFrame({
+    required this.key,
+    required this.sequence,
+    required this.atMs,
+    required this.data,
+  });
+
+  static const int headerLength = 16;
+
+  final bool key;
+  final int sequence;
+  final int atMs;
+  final Uint8List data;
+}
+
+VideoFrame? decodeVideoFrame(Uint8List raw) {
+  if (raw.length < VideoFrame.headerLength ||
+      raw[0] != 0x53 ||
+      raw[1] != 0x44 ||
+      raw[2] != 0x56 ||
+      raw[3] != 0x31) {
+    return null;
+  }
+  final view = ByteData.sublistView(raw);
+  final headerLength = view.getUint16(6, Endian.little);
+  if (headerLength < VideoFrame.headerLength || headerLength > raw.length) {
+    return null;
+  }
+  return VideoFrame(
+    key: raw[4] & 1 != 0,
+    sequence: view.getUint32(8, Endian.little),
+    atMs: view.getUint32(12, Endian.little),
+    data: Uint8List.sublistView(raw, headerLength),
+  );
 }
 
 /// Binary frame ভাঙা। Magic/header না মিললে null (অচেনা binary বাদ)।

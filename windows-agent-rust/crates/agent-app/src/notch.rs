@@ -1,4 +1,4 @@
-//! Drives the notch (ui/notch.slint): what the mascot shows, where its
+//! Drives the notch (ui/notch.slint): what the notch shows, where its
 //! window is, and which part of that window is really there.
 //!
 //! Slint globals are separate for each window. The notch used to read
@@ -7,6 +7,7 @@
 //! goes straight to it from here.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,14 +22,19 @@ const READY: &str = "Talk or type a command.";
 const MESSAGE_FOR: Duration = Duration::from_secs(60);
 
 static BAR: OnceLock<Weak<FloatingBar>> = OnceLock::new();
+/// SayDesk is switched off: nothing opens the notch by itself.
+static OFF: AtomicBool = AtomicBool::new(false);
+
+pub fn set_off(off: bool) {
+    OFF.store(off, Ordering::SeqCst);
+}
 
 #[derive(Default)]
 struct Notch {
     live: Option<LiveState>,
     message: Option<(String, Instant)>,
     error: bool,
-    ticks: u64,
-    scale: f32,
+    updated: Option<Instant>,
     /// "Off" was chosen, but a question needs an answer.
     shown_for_question: bool,
     #[cfg(windows)]
@@ -40,7 +46,7 @@ thread_local! {
     static NOTCH: RefCell<Notch> = RefCell::new(Notch::default());
 }
 
-/// What the mascot shows.
+/// What the notch shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Face {
     pub mood: &'static str,
@@ -125,32 +131,28 @@ pub fn attach(bar: &FloatingBar, state: Arc<AppState>) {
 }
 
 fn tick(bar: &FloatingBar, state: &Arc<AppState>) {
-    let ticks = NOTCH.with(|n| {
+    let due = NOTCH.with(|n| {
         let mut n = n.borrow_mut();
-        n.ticks += 1;
-        n.ticks
+        let due = n.updated.is_none_or(|at| at.elapsed() >= Duration::from_millis(190));
+        if due {
+            n.updated = Some(Instant::now());
+        }
+        due
     });
-    if ticks % 5 == 1 {
+    if due {
         update(bar, state);
     }
+    // Asleep it only has to notice the mouse; awake it moves.
+    let pace = if bar.get_open() || bar.get_running() || bar.get_live() { 40 } else { 90 };
+    NOTCH.with(|n| {
+        let timer = &n.borrow().timer;
+        if timer.interval() != Duration::from_millis(pace) {
+            timer.set_interval(Duration::from_millis(pace));
+        }
+    });
     if !bar.window().is_visible() {
         return;
     }
-    let scale = bar.window().scale_factor();
-    NOTCH.with(|n| {
-        let mut n = n.borrow_mut();
-        if n.scale != scale {
-            n.scale = scale;
-            if let Some(image) = crate::mascot::for_scale(
-                &bar.get_mascot_art(),
-                bar.get_mascot_width(),
-                bar.get_mascot_height(),
-                scale,
-            ) {
-                bar.set_mascot(image);
-            }
-        }
-    });
     #[cfg(windows)]
     {
         NOTCH.with(|n| win::place(bar, &mut n.borrow_mut().win));
@@ -184,6 +186,13 @@ fn update(bar: &FloatingBar, state: &Arc<AppState>) {
         face.mood = "error";
         face.title = "Needs attention";
     }
+    let muted = live.is_some_and(|s| s != LiveState::Stopped) && crate::live::audio::muted();
+    if muted && face.title == "Listening" {
+        face = Face { mood: "paused", title: "Muted", detail: "SayDesk hears nothing until you press Unmute.".into() };
+    }
+    bar.set_muted(muted);
+    #[cfg(windows)]
+    let face_is_idle = face.mood == "idle" && message.is_none();
     bar.set_mood(face.mood.into());
     bar.set_state_title(face.title.into());
     bar.set_state_detail(face.detail.into());
@@ -191,13 +200,19 @@ fn update(bar: &FloatingBar, state: &Arc<AppState>) {
     bar.set_paused(facts.paused);
     bar.set_live(live.is_some_and(|s| s != LiveState::Stopped));
     let asks = facts.confirm.is_some() || facts.question.is_some();
-    bar.set_prompt(facts.confirm.unwrap_or_default().into());
+    let prompt = facts.confirm.unwrap_or_default();
+    bar.set_yes_label(yes_label(&prompt).into());
+    bar.set_prompt(prompt.into());
     bar.set_question(facts.question.unwrap_or_default().into());
     #[cfg(windows)]
     {
         bar.set_still(win::animations_off());
+        // A film or a game has the whole screen: nothing on top of it
+        // while there is nothing to say.
+        let quiet = face_is_idle && !asks;
+        NOTCH.with(|n| n.borrow_mut().win.tucked = quiet && win::full_screen_app());
         // While the AI looks at the screen it must see what is behind
-        // the mascot, not the mascot.
+        // the notch, not the notch.
         win::hide_from_pictures(bar, facts.running || bar.get_live());
     }
     // A question is useless where nobody can see it.
@@ -213,6 +228,26 @@ fn update(bar: &FloatingBar, state: &Arc<AppState>) {
         NOTCH.with(|n| n.borrow_mut().shown_for_question = false);
         crate::apply_float_style(bar, crate::float_style(), false);
     }
+}
+
+/// What the button that allows an action says.
+pub fn yes_label(question: &str) -> &'static str {
+    #[cfg(feature = "core")]
+    return agent_core::dispatcher::yes_for_question(question);
+    #[cfg(not(feature = "core"))]
+    return if question.is_empty() { "" } else { "Yes, do it" };
+}
+
+/// Dragged along the top edge, in the window's own units.
+pub fn nudge(bar: &FloatingBar, dx: f32) {
+    #[cfg(windows)]
+    NOTCH.with(|n| {
+        if let Ok(mut n) = n.try_borrow_mut() {
+            win::nudge(bar, &mut n.win, dx);
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = (bar, dx);
 }
 
 /// Say something in the panel and show it for a few seconds.
@@ -233,7 +268,7 @@ fn show_message(text: String, error: bool) {
             n.error = error;
         });
         with_bar(|bar| {
-            if crate::float_style() != "Off" {
+            if crate::float_style() != "Off" && !OFF.load(Ordering::SeqCst) {
                 if !bar.window().is_visible() {
                     crate::show_floating(bar);
                 }
@@ -288,7 +323,7 @@ fn ear_reach(ear: i32, row: i32) -> i32 {
 
 #[cfg(windows)]
 #[allow(unused_imports)]
-pub use win::{handle_of, remove_frame};
+pub use win::{animations_off, bring_to_front, full_screen_app, handle_of, remove_frame};
 
 #[cfg(windows)]
 mod win {
@@ -396,6 +431,8 @@ mod win {
         window: isize,
         shape: Option<(i32, i32, i32, i32)>,
         excluded: bool,
+        /// Nothing of it is there: another app has the whole screen.
+        pub tucked: bool,
         /// The app the user was in before the notch appeared.
         before: isize,
     }
@@ -409,6 +446,16 @@ mod win {
         match handle.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
             _ => None,
+        }
+    }
+
+    /// The person asked for this window: put it in front.
+    pub fn bring_to_front(window: &slint::Window) {
+        if let Some(window) = handle_of(window) {
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = SetForegroundWindow(window);
+            }
         }
     }
 
@@ -437,7 +484,7 @@ mod win {
         let Some(window) = handle(bar) else { return };
         if placed.window != window.0 as isize {
             let before = HWND(placed.before as *mut _);
-            *placed = Placed { window: window.0 as isize, ..Placed::default() };
+            *placed = Placed { window: window.0 as isize, tucked: placed.tucked, ..Placed::default() };
             // SAFETY: a live window of this thread; all calls only
             // change how it is shown.
             unsafe {
@@ -473,7 +520,7 @@ mod win {
             if let Some(r) = rect(window) {
                 // SAFETY: plain values; the window belongs to us.
                 unsafe {
-                    let left = (GetSystemMetrics(SM_CXSCREEN) - (r.right - r.left)) / 2;
+                    let left = (GetSystemMetrics(SM_CXSCREEN) - (r.right - r.left)) / 2 + away(bar);
                     if r.left != left || r.top != 0 {
                         let _ = SetWindowPos(
                             window,
@@ -491,6 +538,77 @@ mod win {
         cut(bar, placed);
     }
 
+    /// Where the user dragged the notch, as real pixels from the middle.
+    /// The open panel always fits on the screen.
+    fn away(bar: &FloatingBar) -> i32 {
+        let scale = bar.window().scale_factor();
+        let saved = crate::prefs::load("notch_x").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        // SAFETY: a plain value.
+        let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
+        let most = (screen / 2.0 - 262.0 * scale).max(0.0);
+        (saved * scale).clamp(-most, most) as i32
+    }
+
+    pub fn nudge(bar: &FloatingBar, placed: &mut Placed, dx: f32) {
+        let scale = bar.window().scale_factor();
+        let mut to = away(bar) as f32 / scale + dx;
+        // Near the middle it falls into place.
+        if to.abs() < 6.0 && dx.abs() < 6.0 {
+            to = 0.0;
+        }
+        crate::prefs::save("notch_x", &format!("{to:.0}"));
+        place(bar, placed);
+    }
+
+    /// A film, a game or a presentation has the whole screen.
+    ///
+    /// Windows' own "busy" answer (QUNS_BUSY) is not used: an unseen
+    /// overlay of some other program is enough for it, and the notch
+    /// then stayed away for good. So the window below the notch is
+    /// looked at.
+    pub fn full_screen_app() -> bool {
+        use windows::Win32::Graphics::Gdi::PtInRect;
+        use windows::Win32::UI::Shell::{
+            SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT, SM_CYSCREEN,
+        };
+        // SAFETY: plain values; the window may be gone at any time, the
+        // calls then just fail.
+        unsafe {
+            if SHQueryUserNotificationState().is_ok_and(|state| {
+                [QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN].contains(&state)
+            }) {
+                return true;
+            }
+            let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let below = GetAncestor(WindowFromPoint(POINT { x: width / 2, y: 60 }), GA_ROOT);
+            let Some(r) = rect(below) else { return false };
+            let mut class = [0u16; 32];
+            let length = GetClassNameW(below, &mut class) as usize;
+            let class = String::from_utf16_lossy(&class[..length]);
+            let whole = PtInRect(&r, POINT { x: 0, y: 0 }).as_bool()
+                && PtInRect(&r, POINT { x: width - 1, y: height - 1 }).as_bool();
+            // The desktop is as big as the screen too.
+            whole
+                && is_full_screen(GetWindowLongPtrW(below, GWL_STYLE) as u32)
+                && !["Progman", "WorkerW"].contains(&class.as_str())
+        }
+    }
+
+    /// With a taskbar that hides itself, a normal window can be as big
+    /// as the screen. It keeps its title bar style.
+    fn is_full_screen(style: u32) -> bool {
+        style & WS_CAPTION.0 != WS_CAPTION.0
+    }
+
+    #[test]
+    fn a_big_window_is_not_a_film() {
+        assert!(!is_full_screen(0x15c7_0000), "a maximized app");
+        assert!(is_full_screen(0x9600_0000), "a video in the whole screen");
+    }
+
     /// Cut the window to the black shape. Outside it there is no
     /// window at all, so clicks go to the app below.
     pub fn cut(bar: &FloatingBar, placed: &mut Placed) {
@@ -499,6 +617,14 @@ mod win {
             if placed.shape.take().is_some() {
                 // SAFETY: removes the region.
                 unsafe { SetWindowRgn(window, None, true) };
+            }
+            return;
+        }
+        if placed.tucked && bar.get_notch() {
+            if placed.shape != Some((0, 0, 0, 0)) {
+                // SAFETY: the window owns the empty region.
+                unsafe { SetWindowRgn(window, Some(CreateRectRgn(0, 0, 0, 0)), true) };
+                placed.shape = Some((0, 0, 0, 0));
             }
             return;
         }
@@ -516,7 +642,7 @@ mod win {
         }
         // A little less round than the drawing, whose soft edge would
         // be cut off otherwise.
-        let round = real(20.0);
+        let round = real((bar.get_round() - 4.0).max(1.0));
         // SAFETY: the regions are made here; the window owns `body`
         // after SetWindowRgn, each `line` is deleted.
         unsafe {

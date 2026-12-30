@@ -1,4 +1,4 @@
-/// Phone parity with the PC: 73-command catalog, annotation
+/// Phone parity with the PC: 79-command catalog, annotation
 /// marks, brain pause/resume/redirect, PC settings, usage, and
 /// timer notices. Old PCs that do not send the new messages must
 /// keep working, and an old PC answering "unknown_type" must turn
@@ -9,7 +9,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart' hide OverlayState;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:remote_pc_agent/l10n/strings.dart';
 import 'package:remote_pc_agent/protocol.dart';
 import 'package:remote_pc_agent/screens/home_screen.dart';
 import 'package:remote_pc_agent/screens/live_tab.dart';
@@ -23,10 +22,10 @@ final _png = base64Decode(
 
 void main() {
   group('catalog', () {
-    test('built-in fallback mirrors the PC 73 commands', () {
-      expect(fallbackCatalog.length, 73);
+    test('built-in fallback mirrors the PC 79 commands', () {
+      expect(fallbackCatalog.length, 79);
       final names = fallbackCatalog.map((e) => e.name).toSet();
-      expect(names.length, 73);
+      expect(names.length, 79);
       for (final name in [
         'timer_set',
         'timer_list',
@@ -76,7 +75,7 @@ void main() {
       final controller = AppController();
       addTearDown(controller.dispose);
       expect(controller.catalogFromPc, isFalse);
-      expect(controller.catalog.length, 73);
+      expect(controller.catalog.length, 79);
 
       controller.debugHandleEvent(
         const ResultReceived(
@@ -329,57 +328,6 @@ void main() {
     });
   });
 
-  group('strings', () {
-    test('new parity strings exist in Bangla and English', () {
-      for (final s in [AppStrings.bangla, AppStrings.english]) {
-        final all = [
-          s.moreCommandsTitle,
-          s.chipTimer10,
-          s.chipUndo,
-          s.chipNextTab,
-          s.chipZoomIn,
-          s.chipUsage,
-          s.chipShowMeWhere,
-          s.cmdTimer10,
-          s.cmdUndo,
-          s.cmdNextTab,
-          s.cmdZoomIn,
-          s.cmdUsage,
-          s.showMeWhere('Save'),
-          s.helpTitle,
-          s.catalogFromPc(73),
-          s.catalogBuiltIn(73),
-          s.pausedTitle,
-          s.resumeButton,
-          s.pauseButton,
-          s.redirectButton,
-          s.redirected('Notepad'),
-          s.stepsTitle,
-          s.timerNoticeTitle,
-          s.marked('Save'),
-          s.viewLiveButton,
-          s.pcSettingsTitle,
-          s.privateModeTitle,
-          s.privateModeDesc,
-          s.voiceReplyTitle,
-          s.annotateOnlyTitle,
-          s.pauseOnInputTitle,
-          s.autonomyRisky,
-          s.autonomyEvery,
-          s.autonomyNever,
-          s.customInstructionsTitle,
-          s.settingsSavedPhoneOnly,
-          s.usageToday(3, 1),
-          s.pauseNotSupported,
-        ];
-        for (final text in all) {
-          expect(text.trim(), isNotEmpty);
-          expect(text.toLowerCase().contains('coming soon'), isFalse);
-        }
-      }
-    });
-  });
-
   group('bubble state', () {
     test('OverlayState parses brain state and notch option', () {
       final state = OverlayState.fromMap({
@@ -423,14 +371,17 @@ void main() {
         const BrainProgress(message: 'Looking at the screen'),
       );
       await tester.pump();
-      expect(find.text('Steps so far'), findsOneWidget);
       expect(find.text('Pause'), findsOneWidget);
-      expect(find.text('Change task'), findsOneWidget);
+      expect(find.text('Change'), findsOneWidget);
 
       controller.debugHandleEvent(const BrainPaused(reason: 'Paused by you.'));
       await tester.pump();
       expect(find.text('Paused by you.'), findsOneWidget);
       expect(find.text('Resume'), findsOneWidget);
+      await tester.tap(find.text('Paused by you.'));
+      await tester.pump();
+      expect(find.text('Steps so far'), findsOneWidget);
+      expect(find.text('Opening Chrome'), findsOneWidget);
 
       await tester.tap(find.text('Resume'));
       await tester.pump();
@@ -443,76 +394,70 @@ void main() {
         const NoticeReceived(message: 'Reminder: drink water'),
       );
       await tester.pump();
-      expect(find.text('Timer finished'), findsOneWidget);
+      expect(find.text('Time is up'), findsOneWidget);
       expect(find.text('Reminder: drink water'), findsWidgets);
 
       await tester.tap(find.byIcon(Icons.close).first);
       await tester.pump();
       expect(controller.notice, isNull);
-      expect(find.text('Timer finished'), findsNothing);
+      expect(find.text('Time is up'), findsNothing);
     });
 
-    testWidgets('new command chips and help list are on the command tab', (
+    testWidgets('all commands: search, and a tap brings the example', (
       tester,
     ) async {
-      await pumpHome(tester);
-      for (final label in [
-        'Timer 10 min',
-        'Undo',
-        'Next tab',
-        'Zoom in',
-        'Usage today',
-        'Show me where',
-      ]) {
-        expect(find.text(label, skipOffstage: false), findsWidgets);
-      }
-      expect(
-        find.text('All commands (73)', skipOffstage: false),
-        findsOneWidget,
-      );
+      final controller = await pumpHome(tester);
+      await tester.tap(find.text('All commands'));
+      await tester.pumpAndSettle();
+      final all = controller.catalog.length;
+      expect(find.textContaining('$all commands.'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('All commands (73)'));
+      await tester.enterText(find.byType(TextField).last, 'no such thing');
+      await tester.pump();
+      expect(find.textContaining('Nothing here by that name'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).last, 'timer');
+      await tester.pump();
+      const what = 'Set a timer or reminder that notifies when it finishes';
+      final example = controller.catalog
+          .firstWhere((e) => e.description == what)
+          .firstExample!;
+      await tester.tap(find.text(what));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('All commands (73)'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text(
-          'Set a timer or reminder that notifies when it finishes',
-          skipOffstage: false,
-        ),
-        findsOneWidget,
-      );
+      final box = tester.widget<TextField>(find.byType(TextField));
+      expect(box.controller!.text, example);
+      // There is something to send now, so the microphone became Send.
+      expect(find.byTooltip('Send'), findsOneWidget);
+      expect(find.byIcon(Icons.mic), findsNothing);
     });
 
-    testWidgets('settings tab has PC settings and usage', (tester) async {
+    testWidgets('settings: grey without a PC, and changes go through', (
+      tester,
+    ) async {
       final controller = await pumpHome(tester);
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationBar),
-          matching: find.byIcon(Icons.settings_outlined),
-        ),
-      );
+      await tester.tap(find.byIcon(Icons.settings_outlined));
       await tester.pumpAndSettle();
-
-      await tester.ensureVisible(find.text('Private mode'));
-      await tester.pumpAndSettle();
-      expect(find.text('Private mode'), findsOneWidget);
-      expect(find.text('Voice reply', skipOffstage: false), findsOneWidget);
-      expect(
-        find.text('Ask only when risky', skipOffstage: false),
-        findsOneWidget,
-      );
-      expect(find.text('Usage today', skipOffstage: false), findsWidgets);
-
-      final privateSwitch = find.ancestor(
+      Finder private() => find.ancestor(
         of: find.text('Private mode'),
         matching: find.byType(SwitchListTile),
       );
+      await tester.ensureVisible(find.text('Private mode'));
+      expect(tester.widget<SwitchListTile>(private()).onChanged, isNull);
+      expect(find.text('Connect to the PC to change these.'), findsOneWidget);
+
+      controller.debugMarkConnected();
+      await tester.pump();
       await tester.tap(
-        find.descendant(of: privateSwitch, matching: find.byType(Switch)),
+        find.descendant(of: private(), matching: find.byType(Switch)),
       );
       await tester.pump();
       expect(controller.pcSettings.privateMode, isTrue);
+
+      await tester.ensureVisible(find.text('Fast'));
+      await tester.tap(find.text('Fast'));
+      await tester.pump();
+      expect(controller.pcSettings.workSpeed, 'fast');
+      expect(find.textContaining('several steps in one go'), findsOneWidget);
     });
 
     testWidgets('annotation marker renders on the live picture', (
@@ -523,6 +468,7 @@ void main() {
       addTearDown(tester.view.reset);
       final controller = AppController();
       addTearDown(controller.dispose);
+      controller.debugMarkConnected();
       controller.debugSetFrame(_png, 1920, 1080);
       controller.debugHandleEvent(
         const AnnotationReceived(x: 0.5, y: 0.5, label: 'Save button'),
@@ -533,9 +479,8 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Save button'), findsOneWidget);
-      expect(find.text('Marked: Save button'), findsOneWidget);
-      expect(find.byTooltip('Show me where'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Save button')), findsOneWidget);
+      expect(find.text('Show me'), findsOneWidget);
       controller.dismissAnnotation();
     });
   });

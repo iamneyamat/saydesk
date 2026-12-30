@@ -160,7 +160,11 @@ void main() {
       // The headline moved on; the earlier step stays in the
       // steps list with its duration.
       expect(find.text('Clicking the search box'), findsWidgets);
+      expect(find.text('Steps so far'), findsNothing);
+      await tester.tap(find.text('Clicking the search box'));
+      await tester.pump();
       expect(find.text('Steps so far'), findsOneWidget);
+      expect(find.text('Opening Chrome'), findsOneWidget);
     });
 
     testWidgets('question dialog: type an answer and send it', (tester) async {
@@ -176,13 +180,13 @@ void main() {
       expect(find.text('Which file did you mean?'), findsOneWidget);
       // Send stays disabled until something is typed.
       final send = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, 'Send answer'),
+        find.widgetWithText(FilledButton, 'Answer'),
       );
       expect(send.onPressed, isNull);
 
       await tester.enterText(find.byType(TextField).last, 'report.pdf');
       await tester.pump();
-      await tester.tap(find.text('Send answer'));
+      await tester.tap(find.text('Answer'));
       await tester.pumpAndSettle();
 
       expect(find.text('One question'), findsNothing);

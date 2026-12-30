@@ -1,0 +1,304 @@
+// AI: who does the thinking. A plan the user already has comes first;
+// keys and local models are further down and folded.
+
+import { ScrollView } from "std-widgets.slint";
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Section, Field, PrimaryButton, GhostButton, TextButton, Segments, ProviderRow, KeyRow, SettingRow, Hint, Line } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+export component ChatGptRow inherits ProviderRow {
+    title: @tr("ChatGPT");
+    desc: @tr("With the ChatGPT plan you have. Sign in, and that is it.");
+    status: Desk.chatgpt-status;
+    connected: Desk.chatgpt-connected;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        if !Desk.chatgpt-connected || Desk.signing-in: PrimaryButton {
+            text: Desk.signing-in ? @tr("Waiting for the browser…") : @tr("Sign in with ChatGPT");
+            enabled: !Desk.signing-in;
+            clicked => { Desk.chatgpt-sign-in(); }
+        }
+        if Desk.chatgpt-connected && !Desk.signing-in: GhostButton {
+            text: @tr("Test");
+            clicked => { Desk.chatgpt-test(); }
+        }
+        if Desk.chatgpt-connected && !Desk.signing-in: GhostButton {
+            text: @tr("Sign out");
+            clicked => { Desk.chatgpt-sign-out(); }
+        }
+    }
+    if Desk.chatgpt-connected && Desk.chatgpt-models.length > 1: VerticalLayout {
+        spacing: 4px;
+        Hint { text: @tr("Model"); }
+        HorizontalLayout {
+            alignment: start;
+            Segments {
+                label: @tr("Model");
+                items: Desk.chatgpt-models;
+                current: root.at(Desk.chatgpt-model);
+                picked(i) => { Desk.pick-model("chatgpt", Desk.chatgpt-models[i]); }
+            }
+        }
+    }
+    pure function at(model: string) -> int {
+        return Desk.chatgpt-models[0] == model ? 0 : Desk.chatgpt-models[1] == model ? 1
+            : Desk.chatgpt-models[2] == model ? 2 : Desk.chatgpt-models[3] == model ? 3
+            : Desk.chatgpt-models[4] == model ? 4 : 5;
+    }
+}
+
+export component ClaudeCodeRow inherits ProviderRow {
+    title: @tr("Claude");
+    desc: @tr("With the Claude plan you have, through Claude Code on this PC.");
+    status: Desk.claude-code-status;
+    connected: Desk.claude-code-found;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        if !Desk.claude-code-found: PrimaryButton {
+            text: @tr("Connect");
+            clicked => { Desk.claude-code-check(); }
+        }
+        if Desk.claude-code-found: GhostButton {
+            text: @tr("Test");
+            clicked => { Desk.claude-code-check(); }
+        }
+        if !Desk.claude-code-found: GhostButton {
+            text: @tr("How to install it");
+            link: true;
+            clicked => { Desk.claude-code-open(); }
+        }
+    }
+    if Desk.claude-code-found: VerticalLayout {
+        spacing: 4px;
+        Hint { text: @tr("Model"); }
+        HorizontalLayout {
+            alignment: start;
+            Segments {
+                label: @tr("Model");
+                items: [@tr("Haiku, fast"), "Sonnet", @tr("Opus, strong")];
+                current: Desk.claude-code-model == "haiku" ? 0 : Desk.claude-code-model == "opus" ? 2 : 1;
+                picked(i) => { Desk.pick-model("claude_code", i == 0 ? "haiku" : i == 1 ? "sonnet" : "opus"); }
+            }
+        }
+    }
+}
+
+export component GeminiRow inherits ProviderRow {
+    title: @tr("Gemini");
+    desc: @tr("With a key from Google AI Studio, free to start. This one can also talk with you.");
+    status: Desk.gemini-status;
+    connected: Desk.gemini-connected;
+    KeyRow {
+        placeholder: Desk.gemini-saved ? @tr("A key is saved. Paste another to change it.") : @tr("Paste your Gemini key");
+        saved: Desk.gemini-saved;
+        save(k) => { Desk.gemini-save(k); }
+        remove => { Desk.gemini-remove(); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        GhostButton {
+            text: @tr("Get a key");
+            link: true;
+            clicked => { Desk.gemini-get-key(); }
+        }
+        if Desk.gemini-saved: GhostButton {
+            text: @tr("Test");
+            clicked => { Desk.gemini-test(); }
+        }
+    }
+}
+
+component CustomRow inherits ProviderRow {
+    title: @tr("Another service");
+    desc: @tr("OpenRouter, DeepSeek, Groq, or your own server.");
+    status: Desk.custom-status;
+    connected: Desk.custom-connected;
+    Field {
+        placeholder-text: @tr("Service address, like https://openrouter.ai/api/v1");
+        text <=> Desk.custom-base-url;
+        edited(t) => { Desk.custom-detect(t, key.text); }
+    }
+    key := Field {
+        placeholder-text: Desk.custom-saved ? @tr("A key is saved. Paste another to change it.") : @tr("Paste the key");
+        input-type: password;
+        edited(t) => { Desk.custom-detect(Desk.custom-base-url, t); }
+    }
+    if Desk.custom-detected != "": Hint { text: Words.say(Desk.custom-detected); }
+    HorizontalLayout {
+        spacing: 8px;
+        Field {
+            placeholder-text: @tr("Model name");
+            text <=> Desk.custom-model;
+            horizontal-stretch: 1;
+        }
+        GhostButton {
+            text: @tr("Show models");
+            clicked => { Desk.custom-list-models(Desk.custom-base-url, key.text); }
+        }
+    }
+    if Desk.custom-models.length > 0: ScrollView {
+        height: min(152px, Desk.custom-models.length * 38px);
+        VerticalLayout {
+            spacing: 2px;
+            for model in Desk.custom-models: HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    text: model;
+                    clicked => { Desk.custom-model = model; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PrimaryButton {
+            text: @tr("Test and save");
+            clicked => {
+                Desk.custom-save(Desk.custom-base-url, key.text, Desk.custom-model);
+                key.text = "";
+            }
+        }
+        GhostButton {
+            text: @tr("Can it see pictures?");
+            clicked => { Desk.custom-vision(Desk.custom-base-url, key.text, Desk.custom-model); }
+        }
+        if Desk.custom-saved: GhostButton {
+            text: @tr("Remove");
+            clicked => { Desk.custom-remove(); }
+        }
+    }
+    Hint { text: @tr("A model that cannot see pictures still runs commands. It only cannot look at the screen."); }
+}
+
+export component AiPage inherits Page {
+    property <bool> both: Desk.chatgpt-connected && Desk.claude-code-found;
+    title: @tr("AI");
+    desc: !Desk.brain-ready ? @tr("None connected yet. Opening apps, volume and timers work without one.")
+        : @tr("{} does the thinking now.", Desk.brain-line) + (Desk.brain-note != "" ? " " + Desk.brain-note : "");
+    if root.both: SettingRow {
+        title: @tr("Who works first");
+        desc: @tr("The other one takes over when the first cannot.");
+        Segments {
+            label: @tr("Who works first");
+            items: ["ChatGPT", "Claude"];
+            current: Desk.first-brain == "claude_code" ? 1 : 0;
+            picked(i) => { Desk.pick-first(i == 1 ? "claude_code" : "chatgpt"); }
+        }
+    }
+    VerticalLayout {
+        VerticalLayout {
+            padding-bottom: 8px;
+            Text {
+                text: @tr("Best way in");
+                color: Theme.text;
+                font-size: Brand.t-heading;
+                font-weight: 600;
+            }
+            Hint { text: @tr("A plan you already pay for. No key and no extra bill."); }
+        }
+        ChatGptRow { open: !Desk.chatgpt-connected && !Desk.claude-code-found && !Desk.gemini-connected; }
+        ClaudeCodeRow { }
+    }
+    VerticalLayout {
+        VerticalLayout {
+            padding-bottom: 8px;
+            Text {
+                text: @tr("Free to start");
+                color: Theme.text;
+                font-size: Brand.t-heading;
+                font-weight: 600;
+            }
+        }
+        GeminiRow { }
+        ProviderRow {
+            title: @tr("On this PC, with Ollama");
+            desc: @tr("Free, and nothing leaves the PC. Slower and weaker than the others.");
+            status: Desk.ollama-status;
+            connected: Desk.ollama-found;
+            if Desk.ollama-note != "": Hint { text: Words.say(Desk.ollama-note); }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                PrimaryButton {
+                    text: @tr("Download a model");
+                    clicked => { Desk.ollama-download(); }
+                }
+                GhostButton {
+                    text: @tr("Look again");
+                    clicked => { Desk.ollama-check(); }
+                }
+                GhostButton {
+                    text: @tr("Get Ollama");
+                    link: true;
+                    clicked => { Desk.ollama-open(); }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        VerticalLayout {
+            padding-bottom: 8px;
+            Text {
+                text: @tr("Pay for what you use");
+                color: Theme.text;
+                font-size: Brand.t-heading;
+                font-weight: 600;
+            }
+        }
+        ProviderRow {
+            title: @tr("Claude key");
+            desc: @tr("From the Claude Console. Separate from a Claude plan.");
+            status: Desk.claude-key-status;
+            connected: Desk.claude-key-connected;
+            KeyRow {
+                placeholder: @tr("Paste your Claude key");
+                saved: Desk.claude-key-saved;
+                save(k) => { Desk.claude-key-save(k); }
+                remove => { Desk.claude-key-remove(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                GhostButton { text: @tr("Get a key"); link: true; clicked => { Desk.claude-key-get(); } }
+                if Desk.claude-key-saved: GhostButton { text: @tr("Test"); clicked => { Desk.claude-key-test(); } }
+            }
+        }
+        ProviderRow {
+            title: @tr("OpenAI key");
+            desc: @tr("From the OpenAI platform. Separate from a ChatGPT plan.");
+            status: Desk.openai-status;
+            connected: Desk.openai-connected;
+            KeyRow {
+                placeholder: @tr("Paste your OpenAI key");
+                saved: Desk.openai-saved;
+                save(k) => { Desk.openai-save(k); }
+                remove => { Desk.openai-remove(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                GhostButton { text: @tr("Get a key"); link: true; clicked => { Desk.openai-get(); } }
+                if Desk.openai-saved: GhostButton { text: @tr("Test"); clicked => { Desk.openai-test(); } }
+            }
+        }
+        CustomRow { }
+        ProviderRow {
+            title: @tr("Antigravity");
+            desc: @tr("If the agy tool is already on this PC, it can help too.");
+            status: Desk.agy-status;
+            connected: Desk.agy-found;
+            HorizontalLayout {
+                alignment: start;
+                GhostButton { text: @tr("Look for it"); clicked => { Desk.agy-check(); } }
+            }
+        }
+    }
+    Hint {
+        text: (Desk.secret-store-line != "" ? Desk.secret-store-line + " " : "") + @tr("Keys never go to your phone or through the relay.");
+        color: Theme.faint;
+    }
+}

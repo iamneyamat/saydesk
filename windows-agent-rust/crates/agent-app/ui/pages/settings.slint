@@ -1,0 +1,292 @@
+// Settings, in four short parts.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, TextBox, Section, PrimaryButton, GhostButton, TextButton, Segments, ToggleRow, SettingRow, OptionRow, Hint, Line, Press } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+// A theme, shown as a small window in its own colours.
+export component ThemeTile inherits Rectangle {
+    in property <string> label;
+    in property <string> name;
+    in property <color> ground;
+    in property <color> mark;
+    in property <color> ink;
+    property <bool> chosen: Desk.theme-name == root.name;
+    width: 112px;
+    height: 72px;
+    border-radius: Brand.r-sm;
+    background: root.ground;
+    border-width: root.chosen ? 2px : 1px;
+    border-color: root.chosen ? Theme.accent : Theme.border;
+    Rectangle { x: 12px; y: 14px; width: 36px; height: 12px; border-radius: 4px; background: root.mark; }
+    Rectangle { x: 54px; y: 18px; width: 34px; height: 4px; border-radius: 2px; background: root.ink.with-alpha(0.35); }
+    Text {
+        x: 12px;
+        y: 42px;
+        text: root.label;
+        color: root.ink;
+        font-size: Brand.t-small;
+    }
+    Press {
+        label: root.label;
+        round: Brand.r-sm;
+        clicked => { Desk.wizard-theme(root.name); }
+    }
+}
+
+export component LookParts inherits VerticalLayout {
+    spacing: 28px;
+    alignment: start;
+    Section {
+        title: @tr("Colours");
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            ThemeTile { name: "Dark"; label: @tr("Dark"); ground: #141517; mark: #0e7c7a; ink: #f4f5f5; }
+            ThemeTile { name: "Light"; label: @tr("Light"); ground: #fafafa; mark: #0e7c7a; ink: #17191b; }
+            ThemeTile { name: "Clay"; label: @tr("Clay"); ground: #141517; mark: #a34e2b; ink: #f4f5f5; }
+            ThemeTile { name: "Blue"; label: @tr("Blue"); ground: #141517; mark: #2f66b5; ink: #f4f5f5; }
+        }
+    }
+    Section {
+        title: @tr("SayDesk over your other apps");
+        for style in [
+            { name: "Notch pill", title: @tr("At the top edge"), desc: @tr("A thin line until you point at it or talk. Drag it sideways to move it.") },
+            { name: "Minimal", title: @tr("Three small buttons"), desc: @tr("Talk, draw, open. Drag it anywhere.") },
+            { name: "Floating bar", title: @tr("A bar you can drag"), desc: @tr("Always open, wherever you put it.") },
+            { name: "Follow cursor", title: @tr("Beside the mouse"), desc: @tr("Moves along with it.") },
+            { name: "Off", title: @tr("Nothing"), desc: @tr("Only the icon near the clock.") },
+        ]: OptionRow {
+            title: style.title;
+            desc: style.desc;
+            selected: Desk.float-style == style.name || (style.name == "Floating bar" && Desk.float-style == "Top bar");
+            clicked => { Desk.wizard-float-style(style.name); }
+        }
+    }
+}
+
+export component SettingsPage inherits Page {
+    in-out property <int> tab <=> Desk.settings-tab;
+    title: @tr("Settings");
+    HorizontalLayout {
+        alignment: start;
+        Segments {
+            label: @tr("Settings");
+            items: [@tr("General"), @tr("Safety"), @tr("How it works"), @tr("Look")];
+            current: root.tab;
+            picked(i) => { root.tab = i; }
+        }
+    }
+
+    // ---- general ----
+    if root.tab == 0: VerticalLayout {
+        spacing: 28px;
+        alignment: start;
+        Section {
+            SettingRow {
+                title: @tr("Language");
+                Segments {
+                    label: @tr("Language");
+                    items: [@tr("Same as Windows"), "English", "বাংলা"];
+                    current: Desk.ui-language == "en" ? 1 : Desk.ui-language == "bn" ? 2 : 0;
+                    picked(i) => { Desk.language-picked(i == 1 ? "en" : i == 2 ? "bn" : ""); }
+                }
+            }
+            ToggleRow {
+                title: @tr("Start with Windows");
+                checked <=> Desk.set-start-windows;
+                toggled(v) => { Desk.setting-toggled("start_with_windows", v); }
+            }
+            ToggleRow {
+                title: @tr("Keep running when I close the window");
+                desc: @tr("SayDesk stays near the clock. To quit, use its icon there.");
+                checked <=> Desk.set-close-tray;
+                toggled(v) => { Desk.setting-toggled("close_to_tray", v); }
+            }
+            ToggleRow {
+                title: @tr("Tell me about new versions");
+                desc: @tr("Looks at GitHub once a day. Nothing about you or this PC is sent.");
+                checked <=> Desk.update-check;
+                toggled(v) => { Desk.setting-toggled("update_check", v); }
+            }
+            SettingRow {
+                title: Desk.running ? @tr("Your phone can reach this PC") : @tr("Your phone cannot reach this PC");
+                GhostButton {
+                    text: Desk.running ? @tr("Switch off") : @tr("Switch on");
+                    clicked => { Desk.start-stop(); }
+                }
+            }
+        }
+        Section {
+            title: @tr("Have a look first");
+            desc: @tr("A sample job, step by step. Nothing on this PC changes and no AI is needed.");
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                GhostButton { text: @tr("Show the sample"); clicked => { Desk.practice("demo"); } }
+                GhostButton { text: @tr("Run the setup again"); clicked => { Desk.wizard-step = 0; Desk.wizard-open = true; } }
+            }
+            if Desk.practice-status != "": Hint { text: Words.say(Desk.practice-status); }
+        }
+        Line { }
+        VerticalLayout {
+            spacing: 4px;
+            Hint { text: "SayDesk " + Desk.build-version + ". " + Words.say(Desk.usage-line); }
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                Hint { text: @tr("Made by Neyamat Ullah."); vertical-alignment: center; }
+                TextButton { text: "GitHub"; clicked => { Desk.developer(); } }
+            }
+        }
+    }
+
+    // ---- safety ----
+    if root.tab == 1: VerticalLayout {
+        spacing: 28px;
+        alignment: start;
+        Section {
+            title: @tr("When it asks you first");
+            // From the strictest to the loosest.
+            OptionRow {
+                title: @tr("Before every action");
+                desc: @tr("Only looking things up, like the battery, does not ask.");
+                selected: Desk.autonomy-level == "ask-every-action";
+                clicked => { Desk.autonomy-level = "ask-every-action"; Desk.setting-text("autonomy_level", "ask-every-action"); }
+            }
+            OptionRow {
+                title: @tr("Before anything risky");
+                desc: @tr("Sending, buying, deleting, lock, sleep, restart, shut down. The rest just runs.");
+                selected: Desk.autonomy-level == "ask-risky-only";
+                clicked => { Desk.autonomy-level = "ask-risky-only"; Desk.setting-text("autonomy_level", "ask-risky-only"); }
+            }
+            OptionRow {
+                title: @tr("Only before what cannot be undone");
+                desc: @tr("Deleting for good, lock, sleep, restart and shut down still ask.");
+                selected: Desk.autonomy-level == "ask-never-except-destructive";
+                clicked => { Desk.autonomy-level = "ask-never-except-destructive"; Desk.setting-text("autonomy_level", "ask-never-except-destructive"); }
+            }
+        }
+        Section {
+            title: @tr("What may leave this PC");
+            ToggleRow {
+                title: @tr("Private mode");
+                desc: @tr("Nothing goes to a cloud AI. Built-in commands and a local model still work.");
+                checked <=> Desk.set-private-mode;
+                toggled(v) => { Desk.setting-toggled("private_mode", v); }
+            }
+            ToggleRow {
+                title: @tr("The AI may look at my screen");
+                desc: @tr("Pictures of the screen go to the AI you connected, while it works.");
+                checked <=> Desk.set-cloud-consent;
+                toggled(v) => { Desk.setting-toggled("cloud_screen_consent", v); }
+            }
+            ToggleRow {
+                title: @tr("Hide passwords and banking");
+                desc: @tr("Such windows are blank for the phone and for the AI.");
+                checked <=> Desk.set-hide-private;
+                toggled(v) => { Desk.setting-toggled("hide_private_screen", v); }
+            }
+            ToggleRow {
+                title: @tr("Keep pictures of each job");
+                desc: @tr("So you can look back in History. They stay on this PC for 14 days.");
+                checked <=> Desk.set-keep-timeline;
+                toggled(v) => { Desk.setting-toggled("keep_timeline", v); }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                SettingRow {
+                    title: @tr("Always hide these apps");
+                    desc: @tr("One on each line, by app or window name.");
+                    GhostButton {
+                        text: @tr("Save");
+                        clicked => { Desk.setting-text("exclude_capture_apps", Desk.exclude-capture-apps); }
+                    }
+                }
+                TextBox {
+                    label: @tr("Always hide these apps");
+                    text <=> Desk.exclude-capture-apps;
+                    height: 72px;
+                }
+            }
+        }
+        Section {
+            title: @tr("What it may do");
+            desc: @tr("Off is off everywhere: for the phone, for voice and for the AI.");
+            for p in Desk.permissions: ToggleRow {
+                title: Words.say(p.title) + (p.asks-first ? "  ·  " + @tr("asks first") : "");
+                desc: p.detail;
+                checked: p.enabled;
+                toggled(v) => { Desk.permission-toggled(p.id, v); }
+            }
+        }
+    }
+
+    // ---- how it works ----
+    if root.tab == 2: VerticalLayout {
+        spacing: 28px;
+        alignment: start;
+        Section {
+            SettingRow {
+                title: @tr("Speed");
+                desc: Desk.work-speed == "careful" ? @tr("Shows each place first, so you can follow.")
+                    : Desk.work-speed == "fast" ? @tr("Does not wait. Risky steps still ask you.")
+                    : @tr("Goes on as soon as the screen is ready.");
+                Segments {
+                    label: @tr("Speed");
+                    items: [@tr("Careful"), @tr("Normal"), @tr("Fast")];
+                    current: Desk.work-speed == "careful" ? 0 : Desk.work-speed == "fast" ? 2 : 1;
+                    picked(i) => {
+                        Desk.work-speed = i == 0 ? "careful" : i == 2 ? "fast" : "normal";
+                        Desk.setting-text("work_speed", Desk.work-speed);
+                    }
+                }
+            }
+            ToggleRow {
+                title: @tr("Wait when I use the mouse or keyboard");
+                desc: @tr("It goes on when your hands are off.");
+                checked <=> Desk.set-pause-input;
+                toggled(v) => { Desk.setting-toggled("pause_on_user_input", v); }
+            }
+            ToggleRow {
+                title: @tr("Show me, do not click");
+                desc: @tr("Marks where to press instead of pressing.");
+                checked <=> Desk.set-annotate-only;
+                toggled(v) => { Desk.setting-toggled("annotate_only", v); }
+            }
+            ToggleRow {
+                title: @tr("Dry run");
+                desc: @tr("Plans and shows the steps, but does nothing.");
+                checked <=> Desk.set-dry-run;
+                toggled(v) => { Desk.setting-toggled("dry_run", v); }
+            }
+        }
+        if Desk.monitors.length > 3: Section {
+            title: @tr("Which screen it looks at");
+            for m in Desk.monitors: OptionRow {
+                title: Words.say(m.label);
+                selected: Desk.monitor-value == m.value;
+                clicked => { Desk.monitor-value = m.value; Desk.setting-text("monitor", m.value); }
+            }
+        }
+        Section {
+            title: @tr("Always do it like this");
+            desc: @tr("For example: open email in the browser. Safety rules still come first.");
+            TextBox {
+                label: @tr("Always do it like this");
+                text <=> Desk.custom-instructions;
+                height: 104px;
+            }
+            HorizontalLayout {
+                alignment: start;
+                PrimaryButton {
+                    text: @tr("Save");
+                    clicked => { Desk.custom-instructions-save(Desk.custom-instructions); }
+                }
+            }
+        }
+        Hint { text: @tr("Stop it any time: press Esc twice, in any app."); }
+    }
+
+    if root.tab == 3: LookParts { }
+}

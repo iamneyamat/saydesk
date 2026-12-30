@@ -30,7 +30,7 @@ Open an issue and include:
 - Permission gates stay on every path: desk, phone, brain, routines, and live voice.
 - Sensitive-screen masking stays fail-closed.
 - Secrets never go in code, logs, issues, or chat. Keys belong in Windows Credential Manager or your own relay secrets.
-- The PC and phone apps use the same wording for the same thing. UI text is simple English; commands may be Bangla, English, or Banglish.
+- The PC and phone apps use the same wording for the same thing. Every text is in simple English and in the Bangla people speak; commands may be Bangla, English, or Banglish.
 - Do not add a Claude.ai subscription login. Anthropic does not allow third-party apps to offer it. Claude Code and API keys are the supported routes.
 
 ## Help wanted
@@ -49,10 +49,13 @@ Bigger jobs. Please open an issue first so we can agree on the approach:
   (`agent-app/src/speech.rs`), but it was tested with recordings, not
   with many people. Bangla accuracy and speed on an ordinary PC are the
   hard part.
-- **Wake word.** There is none on the PC or the phone. The model must be
-  free to ship under MIT.
-- **Waking a sleeping PC.** `agent-core/src/wake.rs` decides when to check
-  the relay, but nothing in the app runs it yet.
+- **Wake word.** "Hey SayDesk" works on the PC with the small Whisper
+  model (`agent-app/src/live/called.rs`), and what follows the name has to
+  be English. A better model must be free to ship under MIT. The phone has
+  no wake word.
+- **Waking a sleeping PC from outside.** The phone can wake it on the same
+  Wi-Fi. `agent-core/src/wake.rs` decides when a PC would check the relay,
+  but nothing in the app runs it yet.
 - **macOS and Linux.** `agent-core` has a `Platform` trait; only the
   Windows side is real. On other systems most commands return an error.
 - **Signed installer and automatic updates.** The installer script is

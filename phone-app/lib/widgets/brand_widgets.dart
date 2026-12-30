@@ -1,372 +1,180 @@
-/// Shared SayDesk brand components: mascot, flat cards, flat
-/// buttons, plain navy backdrop.
-///
-/// Design rule (same as desktop): the mascot artwork is the one
-/// gradient on any screen. Violet is the thing to press and what is
-/// chosen; teal = listening, green = connected, red = stop, amber =
-/// attention.
+/// The few parts every screen is made of.
 library;
 
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
-/// The SayDesk mascot: transparent cutout, shown as-is.
-/// No tile, no halo, wings fully inside the frame.
-class Mascot extends StatelessWidget {
-  const Mascot({super.key, this.size = 64, this.glow = false});
+/// The SayDesk sign: a speech bubble with a cursor cut out of it.
+/// Drawn, so it is sharp at every size (same shape as mark.svg on the PC).
+class Mark extends StatelessWidget {
+  const Mark({super.key, this.size = 24, this.color, this.flush = false});
 
   final double size;
-
-  /// Kept for call-site compatibility; halos are gone by design.
-  final bool glow;
-
-  @override
-  Widget build(BuildContext context) {
-    return Image.asset(
-      'assets/logo.png',
-      width: size * 1.16,
-      height: size,
-      fit: BoxFit.contain,
-      semanticLabel: 'SayDesk mascot',
-      errorBuilder: (context, error, stackTrace) => _MascotFallback(size: size),
-    );
-  }
-}
-
-class _MascotFallback extends StatelessWidget {
-  const _MascotFallback({required this.size});
-
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        color: SayDeskColors.violet,
-      ),
-      child: Icon(
-        Icons.chat_bubble_outline,
-        size: size * 0.52,
-        color: Colors.white,
-      ),
-    );
-  }
-}
-
-/// "SayDesk" wordmark: solid white, one size in the app bar.
-class SayDeskWordmark extends StatelessWidget {
-  const SayDeskWordmark({super.key, this.fontSize = 20});
-
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      'SayDesk',
-      style: TextStyle(
-        color: SayDeskColors.textPrimary,
-        fontSize: fontSize,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.3,
-        height: 1.1,
-      ),
-    );
-  }
-}
-
-/// Flat navy backdrop. No ambient glows.
-class AmbientBackground extends StatelessWidget {
-  const AmbientBackground({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(color: SayDeskColors.navy, child: child);
-  }
-}
-
-/// Flat card: solid surface, hairline border, no blur, no shadow.
-/// (Name kept from the glass era so call sites stay put.)
-class GlassCard extends StatelessWidget {
-  const GlassCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(SayDeskSpacing.md),
-    this.radius = SayDeskRadius.card,
-    this.accentBorder = false,
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final double radius;
-
-  /// Kept for call-site compatibility; borders are hairlines now.
-  final bool accentBorder;
-
-  @override
-  Widget build(BuildContext context) {
-    // Material (not a decorated box) so ListTile ink splashes
-    // inside the card stay visible.
-    return Material(
-      color: SayDeskColors.navySurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
-        side: const BorderSide(color: SayDeskColors.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: padding,
-        child: DefaultTextStyle.merge(
-          style: const TextStyle(color: SayDeskColors.textPrimary),
-          child: IconTheme.merge(
-            data: const IconThemeData(color: SayDeskColors.textPrimary),
-            child: child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Primary action: flat violet with a white label. Passing
-/// [SayDeskGradients.danger] makes it the flat red Stop; [quiet]
-/// renders the idle Stop as a red outline instead of solid red.
-/// (Name kept from the gradient era so call sites stay put.)
-class GradientButton extends StatelessWidget {
-  const GradientButton({
-    super.key,
-    required this.onPressed,
-    required this.label,
-    this.icon,
-    this.gradient = SayDeskGradients.primary,
-    this.glowColor = SayDeskColors.violet,
-    this.busy = false,
-    this.expand = true,
-    this.quiet = false,
-  });
-
-  final VoidCallback? onPressed;
-  final String label;
-  final IconData? icon;
-  final Gradient gradient;
-
-  /// Kept for call-site compatibility; glow shadows are gone.
-  final Color glowColor;
-  final bool busy;
-  final bool expand;
-
-  /// Idle Stop: red outline, not solid red.
-  final bool quiet;
-
-  bool get _danger => gradient == SayDeskGradients.danger;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onPressed != null && !busy;
-    final radius = BorderRadius.circular(SayDeskRadius.control);
-    final Color background;
-    final Color foreground;
-    Border? border;
-    if (!enabled) {
-      background = SayDeskColors.navyRaised;
-      foreground = SayDeskColors.textSecondary;
-    } else if (_danger && quiet) {
-      background = Colors.transparent;
-      foreground = const Color(0xFFFCA5A5);
-      border = Border.all(color: SayDeskColors.danger.withValues(alpha: 0.55));
-    } else if (_danger) {
-      background = SayDeskColors.dangerDeep;
-      foreground = Colors.white;
-    } else {
-      background = SayDeskColors.action;
-      foreground = Colors.white;
-    }
-    final button = Material(
-      color: Colors.transparent,
-      child: Ink(
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: radius,
-          border: border,
-        ),
-        child: InkWell(
-          onTap: enabled ? onPressed : null,
-          borderRadius: radius,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
-            constraints: const BoxConstraints(minHeight: 52),
-            padding: const EdgeInsets.symmetric(
-              horizontal: SayDeskSpacing.lg,
-              vertical: SayDeskSpacing.md,
-            ),
-            alignment: Alignment.center,
-            child: Row(
-              mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (busy) ...[
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.4,
-                      color: foreground,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                ] else if (icon != null) ...[
-                  Icon(icon, size: 20, color: foreground),
-                  const SizedBox(width: 8),
-                ],
-                Flexible(
-                  child: Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: foreground,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: label,
-      child: expand ? SizedBox(width: double.infinity, child: button) : button,
-    );
-  }
-}
-
-/// Plain icon in a flat ghost tile. No gradient, no glow, and the
-/// colour carries no meaning — quick actions all look the same.
-class IconChip extends StatelessWidget {
-  const IconChip({
-    super.key,
-    required this.icon,
-    this.gradient = SayDeskGradients.primary,
-    this.size = 44,
-    this.iconSize = 22,
-    this.color,
-  });
-
-  final IconData icon;
   final Color? color;
 
-  /// Kept for call-site compatibility; tiles are flat now.
-  final Gradient gradient;
-  final double size;
-  final double iconSize;
+  /// Without the air on its left side.
+  final bool flush;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: SayDeskColors.navyRaised,
-        borderRadius: BorderRadius.circular(SayDeskRadius.control),
-      ),
-      child: Icon(
-        icon,
-        size: iconSize,
-        color: color ?? SayDeskColors.textPrimary,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Transform.translate(
+    offset: Offset(flush ? -size / 12 : 0, 0),
+    child: CustomPaint(
+      size: Size.square(size),
+      painter: _MarkPainter(color ?? context.look.accentText),
+    ),
+  );
 }
 
-/// Section heading: type does the work, no decorative tick.
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter(this.color);
+
+  final Color color;
+
+  static final Path _shape = _draw();
+
+  static Path _draw() {
+    final bubble = Path()
+      ..addRRect(RRect.fromLTRBR(2, 2.5, 22, 17.5, const Radius.circular(4)));
+    final tail = Path()
+      ..moveTo(7.1, 17)
+      ..lineTo(7.1, 20.6)
+      ..quadraticBezierTo(7.2, 21.9, 8.6, 21.3)
+      ..lineTo(13.4, 17)
+      ..close();
+    final cursor = Path()
+      ..moveTo(9.1, 5.95)
+      ..lineTo(16.0, 8.7)
+      ..quadraticBezierTo(16.8, 9.3, 16.0, 9.85)
+      ..lineTo(13.45, 10.7)
+      ..lineTo(12.6, 13.2)
+      ..quadraticBezierTo(12.0, 14.2, 11.4, 13.3)
+      ..lineTo(8.35, 6.7)
+      ..quadraticBezierTo(8.3, 5.9, 9.1, 5.95)
+      ..close();
+    return Path.combine(
+      PathOperation.difference,
+      Path.combine(PathOperation.union, bubble, tail),
+      cursor,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas
+      ..scale(size.width / 24)
+      ..drawPath(_shape, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_MarkPainter old) => old.color != color;
+}
+
+/// Heading over a group of rows.
 class SectionTitle extends StatelessWidget {
-  const SectionTitle(this.text, {super.key, this.trailing});
+  const SectionTitle(this.text, {super.key, this.note, this.trailing});
 
   final String text;
+  final String? note;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(
-              color: SayDeskColors.textPrimary,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
+    final type = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: Gap.xxl, bottom: Gap.s),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(text, style: type.titleMedium),
+                ),
+                if (note != null) Text(note!, style: type.bodySmall),
+              ],
             ),
           ),
-        ),
-        ?trailing,
-      ],
+          ?trailing,
+        ],
+      ),
     );
   }
 }
 
-/// Empty state: small mascot, one specific line, one action.
-class EmptyState extends StatelessWidget {
-  const EmptyState({
+/// A dot in a state's colour. The words beside it say the state.
+class StatusDot extends StatelessWidget {
+  const StatusDot({super.key, required this.color, this.size = 8});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+  );
+}
+
+/// Something that needs a look now: a plain strip with words and
+/// buttons. [colour] marks its edge.
+class Strip extends StatelessWidget {
+  const Strip({
     super.key,
-    required this.title,
-    this.body,
-    this.action,
-    this.mascotSize = 48,
+    required this.child,
+    this.actions = const [],
+    this.colour,
+    this.onClose,
+    this.closeTooltip,
   });
 
-  final String title;
-  final String? body;
-  final Widget? action;
-  final double mascotSize;
+  final Widget child;
+  final List<Widget> actions;
+  final Color? colour;
+  final VoidCallback? onClose;
+  final String? closeTooltip;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: SayDeskSpacing.md,
-        vertical: SayDeskSpacing.md,
+    final c = context.look;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(
+          bottom: BorderSide(
+            color: colour ?? c.line,
+            width: colour == null ? 1 : 2,
+          ),
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        Gap.edge,
+        Gap.m,
+        onClose == null ? Gap.edge : Gap.xs,
+        Gap.m,
       ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Mascot(size: mascotSize),
-          const SizedBox(height: SayDeskSpacing.md),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: SayDeskColors.textPrimary,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              height: 1.35,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: child),
+              if (onClose != null)
+                IconButton(
+                  icon: const Icon(Icons.close, size: 20),
+                  tooltip: closeTooltip,
+                  onPressed: onClose,
+                ),
+            ],
           ),
-          if (body != null) ...[
-            const SizedBox(height: SayDeskSpacing.sm),
-            Text(
-              body!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: SayDeskColors.textSecondary,
-                fontSize: 14,
-                height: 1.45,
-              ),
-            ),
-          ],
-          if (action != null) ...[
-            const SizedBox(height: SayDeskSpacing.md),
-            action!,
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: Gap.s),
+            Wrap(spacing: Gap.s, runSpacing: Gap.s, children: actions),
           ],
         ],
       ),
@@ -374,19 +182,157 @@ class EmptyState extends StatelessWidget {
   }
 }
 
-/// Status dot, plain. The word next to it carries the meaning.
-class StatusDot extends StatelessWidget {
-  const StatusDot({super.key, required this.color, this.size = 10});
+/// One fixed time for the pictures of the screens, or they would differ
+/// every minute.
+@visibleForTesting
+DateTime? debugClock;
 
-  final Color color;
-  final double size;
+/// "6:08 PM", or 18:08 when the phone is set that way. Always with the
+/// digits the rest of the app has, in Bangla too.
+String clockText(BuildContext context, DateTime time) =>
+    const DefaultMaterialLocalizations().formatTimeOfDay(
+      TimeOfDay.fromDateTime(debugClock ?? time),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+
+/// A button that ends or destroys something. Solid only for Stop.
+class DangerButton extends StatelessWidget {
+  const DangerButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.solid = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool solid;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+    final c = context.look;
+    final style = OutlinedButton.styleFrom(
+      foregroundColor: solid ? Colors.white : c.dangerText,
+      backgroundColor: solid ? c.danger : Colors.transparent,
+      side: solid ? BorderSide.none : BorderSide(color: c.dangerText),
     );
+    return icon == null
+        ? OutlinedButton(style: style, onPressed: onPressed, child: Text(label))
+        : OutlinedButton.icon(
+            style: style,
+            onPressed: onPressed,
+            icon: Icon(icon, size: 20),
+            label: Text(label),
+          );
   }
+}
+
+/// Ask before something that cannot be taken back. True only when the
+/// person pressed the button that names the action.
+Future<bool> askFirst(
+  BuildContext context, {
+  required String title,
+  String? body,
+  required String yes,
+  required String no,
+  bool risky = true,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: body == null ? null : Text(body),
+        actions: [
+          if (risky)
+            DangerButton(
+              label: yes,
+              onPressed: () => Navigator.of(context).pop(true),
+            )
+          else
+            OutlinedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(yes),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(no),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+/// Ask for a line or two of text. Null = closed without an answer.
+class TextDialog extends StatefulWidget {
+  const TextDialog({
+    super.key,
+    required this.title,
+    this.body,
+    required this.hint,
+    required this.send,
+    required this.cancel,
+    this.initial = '',
+  });
+
+  final String title;
+  final String? body;
+  final String hint;
+  final String send;
+  final String cancel;
+  final String initial;
+
+  @override
+  State<TextDialog> createState() => _TextDialogState();
+}
+
+class _TextDialogState extends State<TextDialog> {
+  late final _text = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final text = _text.text.trim();
+    if (text.isNotEmpty) Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.body != null) ...[
+          Text(widget.body!),
+          const SizedBox(height: Gap.l),
+        ],
+        TextField(
+          controller: _text,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 3,
+          textInputAction: TextInputAction.send,
+          onSubmitted: (_) => _send(),
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(hintText: widget.hint),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(widget.cancel),
+      ),
+      FilledButton(
+        onPressed: _text.text.trim().isEmpty ? null : _send,
+        child: Text(widget.send),
+      ),
+    ],
+  );
 }

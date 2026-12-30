@@ -3,7 +3,9 @@
 /// The PC side and the full description of the frames are in
 /// windows-agent-rust/crates/agent-core/src/secure.rs. The pairing
 /// code never leaves the phone; both sides only send a fresh random
-/// number and derive the keys from it and the code.
+/// number and a public key made for this one connection. The keys come
+/// from those and the code, so learning the code later does not open
+/// anything said before.
 library;
 
 import 'dart:convert';
@@ -19,51 +21,125 @@ const List<int> _magic = [0x53, 0x44, 0x58, 0x31]; // "SDX1"
 const int _header = 12;
 const int _tag = 16;
 const DartChacha20 _cipher = DartChacha20.poly1305Aead();
+const DartX25519 _x25519 = DartX25519();
+final Uint8List _basePoint = Uint8List(32)..[0] = 9;
 
 final Random _random = Random.secure();
 
 Uint8List _randomBytes(int count) =>
     Uint8List.fromList(List.generate(count, (_) => _random.nextInt(256)));
 
-/// A fresh random number for one handshake (32 hex characters).
-String newLinkNonce() => bytesToHex(_randomBytes(16));
+/// What the phone says first, new for every connection.
+class LinkOffer {
+  LinkOffer() : this.fixed(bytesToHex(_randomBytes(16)), _randomBytes(32));
 
-SecretKeyData _derive(String code, String label) {
-  final master = sha256(utf8.encode('saydesk-secure-v1:${code.trim()}'));
-  return SecretKeyData(hmacSha256(master, utf8.encode(label)));
+  /// The same bytes every time, for tests.
+  @visibleForTesting
+  LinkOffer.fixed(this.nonce, this._secret)
+    : publicKey = bytesToHex(_multiply(_secret, _basePoint));
+
+  /// 32 hex characters.
+  final String nonce;
+
+  /// X25519, 64 hex characters.
+  final String publicKey;
+  final Uint8List _secret;
+
+  /// The part of the message both sides mix into the keys; null when
+  /// [theirs] is not a usable public key.
+  Uint8List? _shared(String theirs) {
+    if (!_hex64.hasMatch(theirs)) return null;
+    final shared = _multiply(_secret, hexToBytes(theirs));
+    return shared.every((b) => b == 0) ? null : shared;
+  }
+
+  static Uint8List _multiply(Uint8List secret, Uint8List point) {
+    SimplePublicKey key(Uint8List bytes) =>
+        SimplePublicKey(bytes, type: KeyPairType.x25519);
+    final shared = _x25519.sharedSecretSync(
+      keyPairData: SimpleKeyPairData(
+        secret,
+        publicKey: key(_basePoint),
+        type: KeyPairType.x25519,
+      ),
+      remotePublicKey: key(point),
+    );
+    return Uint8List.fromList((shared as SecretKeyData).bytes);
+  }
 }
 
+final RegExp _hex64 = RegExp(r'^[0-9a-fA-F]{64}$');
+
+Uint8List _master(String code) =>
+    sha256(utf8.encode('saydesk-secure-v1:${code.trim()}'));
+
+/// The master key of one connection only.
+Uint8List _mix(Uint8List master, Uint8List shared, String phone, String pc) =>
+    hmacSha256(master, [
+      ...utf8.encode('saydesk-x25519-v1'),
+      ...shared,
+      ...hexToBytes(phone),
+      ...hexToBytes(pc),
+    ]);
+
+SecretKeyData _derive(Uint8List master, String label) =>
+    SecretKeyData(hmacSha256(master, utf8.encode(label)));
+
 class SecureLink {
-  SecureLink._(this._sendKey, this._receiveKey);
+  SecureLink._(this._sendKey, this._receiveKey, {this.lasting = false});
 
   final SecretKeyData _sendKey;
   final SecretKeyData _receiveKey;
   int _sent = 0;
   int _received = 0;
 
+  /// The keys come from the pairing code alone, as with a PC app from
+  /// before the key exchange.
+  final bool lasting;
+
   /// Keys from the PC's `secure_ready`; null when it is malformed.
   static SecureLink? fromReady(
     String code,
-    String phoneNonce,
+    LinkOffer offer,
     Map<String, dynamic> ready,
   ) {
     final pc = ready['n'];
     if (pc is! String || !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(pc)) {
       return null;
     }
+    var master = _master(code);
+    final theirs = ready['k'];
+    if (theirs != null) {
+      final shared = theirs is String ? offer._shared(theirs) : null;
+      if (shared == null) return null;
+      master = _mix(master, shared, offer.publicKey, theirs as String);
+    }
     return SecureLink._(
-      _derive(code, 'phone:$phoneNonce:$pc'),
-      _derive(code, 'pc:$phoneNonce:$pc'),
+      _derive(master, 'phone:${offer.nonce}:$pc'),
+      _derive(master, 'pc:${offer.nonce}:$pc'),
+      lasting: theirs == null,
     );
   }
 
-  /// The PC's end of the same link.
+  /// The PC's end of the same link. [phoneKey] is the `k` of the
+  /// phone's hello; without it this is a PC from before the exchange.
   @visibleForTesting
-  static SecureLink pcSide(String code, String phoneNonce, String pcNonce) =>
-      SecureLink._(
-        _derive(code, 'pc:$phoneNonce:$pcNonce'),
-        _derive(code, 'phone:$phoneNonce:$pcNonce'),
-      );
+  static SecureLink pcSide(
+    String code,
+    String phoneNonce,
+    LinkOffer pc, {
+    String? phoneKey,
+  }) {
+    var master = _master(code);
+    if (phoneKey != null) {
+      master = _mix(master, pc._shared(phoneKey)!, phoneKey, pc.publicKey);
+    }
+    return SecureLink._(
+      _derive(master, 'pc:$phoneNonce:${pc.nonce}'),
+      _derive(master, 'phone:$phoneNonce:${pc.nonce}'),
+      lasting: phoneKey == null,
+    );
+  }
 
   Uint8List sealText(String text) => _seal(0, utf8.encode(text));
 
@@ -163,7 +239,7 @@ Map<String, Object?> sealSavedCommand({
   });
   final box = _cipher.encryptSync(
     utf8.encode(body),
-    secretKey: _derive(code, 'saved-command'),
+    secretKey: _derive(_master(code), 'saved-command'),
     nonce: n,
   );
   return {

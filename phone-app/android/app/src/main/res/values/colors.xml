@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same colours as lib/theme/app_theme.dart. -->
+<resources>
+    <color name="ic_launcher_background">#0F7C79</color>
+    <color name="launch_ground">#FAFAFA</color>
+    <color name="launch_mark">#0B6967</color>
+    <color name="widget_ground">#FFFFFF</color>
+    <color name="widget_button">#EAEBEC</color>
+    <color name="widget_text">#17191B</color>
+    <color name="widget_accent">#0F7C79</color>
+</resources>

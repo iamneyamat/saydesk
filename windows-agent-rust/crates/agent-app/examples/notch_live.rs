@@ -19,19 +19,34 @@ slint::include_modules!();
 #[allow(dead_code)]
 #[path = "../src/adapter.rs"]
 mod adapter;
-#[path = "../src/mascot.rs"]
-mod mascot;
 #[allow(dead_code)]
 #[path = "../src/notch.rs"]
 mod notch;
 #[allow(dead_code)]
 #[path = "../src/pointer.rs"]
 mod pointer;
+#[allow(dead_code)]
+#[path = "../src/marks.rs"]
+mod marks;
+mod language {
+    pub fn teach(_: &crate::Words<'_>) {}
+}
 mod live {
+    pub mod audio {
+        pub fn muted() -> bool {
+            std::env::args().any(|a| a == "--muted")
+        }
+    }
     #[allow(dead_code)]
     #[path = "../../src/live/state.rs"]
     mod state;
     pub use state::LiveState;
+}
+
+// Nothing is read from or written to the settings of the real app.
+mod prefs {
+    pub fn load(_: &str) -> Option<String> { None }
+    pub fn save(_: &str, _: &str) {}
 }
 
 mod providers {
@@ -127,6 +142,7 @@ fn main() {
     pointer::attach(&overlay);
     let captions = AnnotationOverlay::new().unwrap();
     pointer::attach_caption(&captions);
+    marks::attach();
     let bar = FloatingBar::new().unwrap();
     show_floating(&bar);
     notch::attach(&bar, state.clone());
@@ -251,7 +267,9 @@ fn main() {
         println!("window {first:?}");
         let own = window.0 as isize;
         own_picture(format!("{out}/own-rest.ppm"), own);
-        check("the mascot takes clicks", ours(mid, px(30.0)));
+        println!("a full-screen app is there: {}", notch::full_screen_app());
+        // At rest it is a line of 7 on the top edge.
+        check("the notch takes clicks", ours(mid, px(3.0)));
         check("flush with the top, centred", first.1 == 0 && (first.0 + first.2 - mid * 2).abs() <= 1);
         check("beside it, clicks go to the app below", !ours(mid - px(90.0), px(30.0)) && !ours(mid + px(90.0), px(30.0)));
         check("below it, clicks go to the app below", !ours(mid, px(80.0)) && !ours(mid, px(200.0)));
@@ -278,8 +296,18 @@ fn main() {
         own_picture(format!("{out}/own-confirm.ppm"), own);
         set(Default::default());
         wait(900);
-        check("closed again", !ours(mid - px(200.0), px(40.0)) && ours(mid, px(30.0)));
+        check("closed again", !ours(mid - px(200.0), px(40.0)) && ours(mid, px(3.0)));
         picture(format!("{out}/live-closed.ppm"), left, px(600.0), px(240.0));
+
+        // These windows keep themselves out of pictures. For this check
+        // they may be in them, from before they are shown: changing it
+        // later needs a repaint, and that would hide a missing one.
+        for title in [windows::core::w!("SayDesk marker"), windows::core::w!("SayDesk drawing"), windows::core::w!("SayDesk drawing tools"), windows::core::w!("SayDesk captions")] {
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE};
+            unsafe {
+                if let Ok(w) = FindWindowW(None, title) { let _ = SetWindowDisplayAffinity(w, WDA_NONE); }
+            }
+        }
 
         // The click marker: far away at rest, over the place when asked,
         // never in the way.
@@ -308,13 +336,90 @@ fn main() {
             check("the marker is around the place", r.0 < at.0 && at.0 < r.2 && r.1 < at.1 && at.1 < r.3);
             check("clicks go through the marker", !ours(at.0, at.1) && !ours(at.0 + px(40.0), at.1 + px(20.0)));
             check("the keyboard stays where it was", front() == before);
-            own_picture(format!("{out}/own-marker-{acting}.ppm"), marker.0 as isize);
-            wait(if acting { 1300 } else { 100 });
-            if acting { check("the marker goes away by itself", place().0 < -20_000); }
+            let shown = agent_core::win_screen::grab((at.0 as i64 - 60, at.1 as i64 - 60, 120, 120)).unwrap();
+            let petrol = shown.pixels().filter(|p| p[1] > p[0].saturating_add(60) && p[2] > p[0].saturating_add(60)).count();
+            check("the marker can be seen", petrol > 30);
+            wait(if acting { 1200 } else { 100 });
+            if acting { check("the marker stays between two steps", place() == r); }
         }
         wait(6200);
         check("the marker is away again", place().0 < -20_000);
         check("the marker still has no taskbar button", quiet());
+        // What the AI draws to explain something, over the real screen.
+        {
+            use agent_core::marks::{Placed, Shape};
+            let find = |title| unsafe { FindWindowW(None, title) }.unwrap_or_default();
+            let sheet = find(windows::core::w!("SayDesk drawing"));
+            let chip = find(windows::core::w!("SayDesk drawing tools"));
+            let size = |w| {
+                let mut r = RECT::default();
+                let _ = unsafe { GetWindowRect(w, &mut r) };
+                r
+            };
+            check("the drawing waits outside the screen", size(sheet).left < -20_000 && size(chip).left < -20_000);
+            let screen = agent_core::win_screen::monitors()[0].rect;
+            let before = front();
+            let asked = Instant::now();
+            let _ = slint::invoke_from_event_loop(move || {
+                let mark = |shape, rect, arrow, text: &str| Placed { shape, rect, arrow, text: text.into(), ..Default::default() };
+                marks::show(&[
+                    mark(Shape::Box, (300, 300, 360, 90), None, "১. প্রথমে এখানে লেখো"),
+                    mark(Shape::Circle, (1200, 260, 120, 120), None, "2. Then press this"),
+                    mark(Shape::Arrow, (0, 0, 0, 0), Some(((900, 760), (1240, 420))), "এরপর এদিকে যাও"),
+                ], screen);
+            });
+            while size(sheet).left < -20_000 && asked.elapsed() < Duration::from_secs(2) { wait(2); }
+            println!("drawing there after {:?}", asked.elapsed());
+            wait(500);
+            check("clicks go through the drawing", !ours(480, 345) && !ours(1260, 320));
+            let c = size(chip);
+            check("the button that clears it takes clicks", ours((c.left + c.right) / 2, (c.top + c.bottom) / 2));
+            check("the keyboard stays where it was", front() == before);
+            // Is it really painted? The edge of the box is petrol and white.
+            let painted = || {
+                let p = agent_core::win_screen::grab((296, 296, 40, 40)).unwrap();
+                p.pixels().filter(|p| p[1] > p[0].saturating_add(60) && p[2] > p[0].saturating_add(60)).count()
+            };
+            let mut seen = None;
+            while seen.is_none() && asked.elapsed() < Duration::from_secs(3) {
+                if painted() > 20 { seen = Some(asked.elapsed()); }
+                wait(30);
+            }
+            println!("drawing painted after {seen:?}, window still there {}", size(sheet).left > -20_000);
+            check("the drawing can be seen", seen.is_some());
+            let b = size(chip);
+            let button = agent_core::win_screen::grab((b.left as i64, b.top as i64, (b.right - b.left) as i64, (b.bottom - b.top) as i64)).unwrap();
+            // White letters on its dark ground.
+            check("the button can be seen", button.pixels().filter(|p| p[0] > 220 && p[1] > 220 && p[2] > 220).count() > 60
+                && button.pixels().filter(|p| (p[0], p[1], p[2]) == (0x0b, 0x0d, 0x12)).count() > 1500);
+            let (a, b) = (size(sheet), size(chip));
+            println!("drawing window {a:?}, its button {b:?}");
+            // Only the button: the rest of the screen is the owner's.
+            agent_core::win_screen::grab((b.left as i64, b.top as i64, (b.right - b.left) as i64, (b.bottom - b.top) as i64)).unwrap().save(format!("{out}/live-chip.png")).unwrap();
+            agent_core::win_screen::grab((280, 280, 400, 170)).unwrap().save(format!("{out}/live-box.png")).unwrap();
+            let _ = slint::invoke_from_event_loop(marks::clear);
+            wait(300);
+            check("the drawing is away again", size(sheet).left < -20_000 && size(chip).left < -20_000);
+        }
+        // The words of an answer, and the "Paused" banner.
+        for (what, title) in [("the caption", windows::core::w!("SayDesk captions")), ("the pause banner", windows::core::w!("SayDesk marker"))] {
+            let _ = slint::invoke_from_event_loop(move || {
+                if what == "the caption" {
+                    pointer::caption("নিচের Save বাটনে click করুন। Your changes are ready.");
+                } else {
+                    pointer::paused("You moved the mouse.");
+                }
+            });
+            wait(500);
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(FindWindowW(None, title).unwrap_or_default(), &mut r) };
+            let shown = agent_core::win_screen::grab((r.left as i64, r.top as i64, (r.right - r.left) as i64, (r.bottom - r.top) as i64)).unwrap();
+            shown.save(format!("{out}/live-{}.png", what.rsplit(' ').next().unwrap())).unwrap();
+            println!("{what} at {r:?}");
+            check(&format!("{what} is on the screen"), r.left >= 0);
+            let _ = slint::invoke_from_event_loop(|| { pointer::clear(); pointer::resumed(); });
+            wait(300);
+        }
         // What it costs to just be there.
         let used = || {
             use windows::Win32::Foundation::FILETIME;

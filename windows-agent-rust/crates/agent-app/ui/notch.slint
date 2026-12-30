@@ -1,8 +1,9 @@
-// The notch: SayDesk's face on the PC.
+// The notch: SayDesk over the other apps.
 //
-// At rest it is a small black shape flush with the top edge of the
-// screen, with the mascot inside it. Hover, click, Talk or a question
-// opens it into the panel; leaving it or Esc closes it again.
+// At rest it is a thin line on the top edge of the screen. While there
+// is something to know it is a small pill with one word and Stop.
+// Pointing at it, a click, Talk or a question opens the panel; leaving
+// it or Esc closes that again.
 //
 // The window itself never changes size in the notch style. Only the
 // black shape inside it grows and shrinks, so nothing jumps. notch.rs
@@ -13,187 +14,186 @@
 // Every value comes from notch.rs. Slint globals are separate for each
 // window, so nothing set on the main window can reach this one.
 
-// Always black, in the light theme too: it is a notch.
+import { Brand, Theme, Words } from "theme.slint";
+
+// Always black, in the light theme too: it is part of the screen edge.
 global Ink {
     out property <color> black: #000000;
-    out property <color> field: #17191f;
-    out property <color> field-hover: #20232b;
-    out property <color> line: #2c303a;
+    out property <color> field: #1a1c1f;
+    out property <color> field-hover: #26292d;
+    out property <color> line: #34393e;
     out property <color> text: #ffffff;
-    out property <color> dim: #adb4c2;
-    out property <color> stop: #dc2626;
-    out property <color> stop-text: #fca5a5;
-    // One colour per state, used for nothing else.
-    out property <color> listening: #2dd4bf;
-    out property <color> thinking: #a78bfa;
-    out property <color> working: #38bdf8;
-    out property <color> attention: #fbbf24;
+    out property <color> dim: #adb3b8;
+    out property <color> faint: #8d9499;
+    out property <color> stop-text: #f5a3a0;
+    out property <color> listening: #86d3cf;
+    out property <color> attention: #f0c674;
+    out property <color> ring: #ffffff;
+}
+
+// Mouse, keyboard and screen reader for the two kinds of button.
+component Hit inherits Rectangle {
+    in property <string> label;
+    in property <length> round: 8px;
+    out property <bool> has-hover: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (!event.repeat) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if keys.has-focus: Rectangle {
+        border-radius: root.round;
+        border-width: 2px;
+        border-color: Ink.ring;
+    }
 }
 
 component NotchButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <bool> has-icon: false;
-    // "main" = violet, "quiet" = grey, "stop" = red outline
+    // "main" = the theme's colour, "quiet" = grey, "stop" = red outline
     in property <string> kind: "quiet";
     callback clicked();
-    height: 40px;
-    min-width: 72px;
-    border-radius: 12px;
-    property <color> base: root.kind == "main" ? #6d4df2
-        : root.kind == "stop" ? #dc262626 : Ink.field;
-    background: touch.pressed ? (root.kind == "main" ? #5b3ed6 : root.kind == "stop" ? #dc262666 : Ink.line)
-        : touch.has-hover ? (root.kind == "main" ? #7d60f5 : root.kind == "stop" ? #dc262640 : Ink.field-hover)
-        : root.base;
-    border-width: keys.has-focus ? 2px : root.kind == "main" ? 0px : 1px;
-    border-color: keys.has-focus ? #c6beff : root.kind == "stop" ? #dc2626b0 : Ink.line;
+    height: 36px;
+    min-width: 64px;
+    border-radius: 8px;
+    background: root.kind == "main" ? (hit.has-hover ? Theme.primary-hover : Theme.primary)
+        : root.kind == "stop" ? Brand.danger.with-alpha(hit.has-hover ? 0.32 : 0.18)
+        : hit.has-hover ? Ink.line : Ink.field-hover;
     animate background { duration: 120ms; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                if (!event.repeat) { root.clicked(); }
-                return accept;
-            }
-            return reject;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
     HorizontalLayout {
         padding-left: 14px;
-        padding-right: 16px;
+        padding-right: 14px;
         spacing: 8px;
         alignment: center;
-        if root.has-icon: VerticalLayout {
-            alignment: center;
-            Image {
-                source: root.icon;
-                width: 18px;
-                height: 18px;
-                colorize: Ink.text;
-            }
+        if root.has-icon: Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
+            y: 9px;
+            colorize: Ink.text;
         }
         Text {
             text: root.text;
             color: root.kind == "stop" ? Ink.stop-text : Ink.text;
-            font-size: 14px;
+            font-size: Brand.t-body;
             font-weight: 600;
             vertical-alignment: center;
         }
+    }
+    hit := Hit {
+        label: root.text;
+        clicked => { root.clicked(); }
     }
 }
 
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <color> tint: Ink.dim;
+    in property <length> size: 32px;
     callback clicked();
-    width: 32px;
-    height: 32px;
+    width: root.size;
+    height: root.size;
     border-radius: 8px;
-    background: touch.has-hover ? Ink.field-hover : transparent;
-    animate background { duration: 120ms; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    border-width: keys.has-focus ? 2px : 0px;
-    border-color: #c6beff;
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                if (!event.repeat) { root.clicked(); }
-                return accept;
-            }
-            return reject;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    background: hit.has-hover ? Ink.field-hover : transparent;
     Image {
         source: root.icon;
         width: 18px;
         height: 18px;
-        x: 7px;
-        y: 7px;
-        colorize: Ink.dim;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.tint;
+    }
+    hit := Hit {
+        label: root.label;
+        clicked => { root.clicked(); }
     }
 }
 
 // The real microphone level, drawn only while listening.
 component Wave inherits Rectangle {
     in property <float> level: 0;
-    width: 60px;
-    height: 28px;
-    for f[i] in [0.45, 0.75, 1.0, 0.6, 0.9, 0.55, 0.8, 0.5, 0.65]: Rectangle {
-        width: 4px;
-        x: i * 7px;
-        height: 4px + 24px * min(1.0, root.level) * f;
+    in property <int> bars: 7;
+    width: root.bars * 6px - 3px;
+    height: 24px;
+    for i in root.bars: Rectangle {
+        property <float> part: i == 0 ? 0.45 : i == 1 ? 0.75 : i == 2 ? 1.0 : i == 3 ? 0.6 : i == 4 ? 0.9 : i == 5 ? 0.55 : 0.8;
+        width: 3px;
+        x: i * 6px;
+        height: 3px + 20px * min(1.0, root.level) * self.part;
         y: (parent.height - self.height) / 2;
-        border-radius: 2px;
+        border-radius: 1.5px;
         background: Ink.listening;
         animate height { duration: 110ms; easing: ease-out; }
     }
 }
 
-// A small mark on the resting mascot, so a state is never told by
-// colour alone.
-component Mark inherits Rectangle {
+// What is going on, as a small sign. Never told by colour alone.
+component Sign inherits Rectangle {
     in property <string> mood;
     in property <color> tint;
+    in property <float> level: 0;
     in property <float> beat: 1;
-    width: 22px;
-    height: 22px;
-    border-radius: 11px;
-    background: Ink.black;
-    border-width: 2px;
-    border-color: root.tint;
-    if root.mood == "paused": Rectangle {
-        Rectangle { x: 7px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
-        Rectangle { x: 12px; y: 7px; width: 3px; height: 8px; border-radius: 1px; background: root.tint; }
+    width: 18px;
+    height: 18px;
+    if root.mood == "idle": Image {
+        source: @image-url("icons/mark.svg");
+        width: 18px;
+        height: 18px;
+        colorize: Theme.accent;
     }
-    if root.mood == "confirm" || root.mood == "error": Text {
-        text: root.mood == "error" ? "!" : "?";
-        color: root.tint;
-        font-size: 14px;
-        font-weight: 700;
-        width: 100%;
-        height: 100%;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    if root.mood == "listening": Rectangle {
-        Rectangle { x: 6px; y: 8px; width: 2px; height: 6px; border-radius: 1px; background: root.tint; }
-        Rectangle { x: 10px; y: 6px; width: 2px; height: 10px; border-radius: 1px; background: root.tint; }
-        Rectangle { x: 14px; y: 8px; width: 2px; height: 6px; border-radius: 1px; background: root.tint; }
-    }
-    if root.mood == "thinking": Rectangle {
+    if root.mood == "listening": Wave { x: 1px; y: -3px; bars: 3; level: max(0.25, root.level); }
+    if root.mood == "thinking" || root.mood == "working": Rectangle {
         for i in 3: Rectangle {
-            x: 5px + i * 4.5px;
-            y: 9.5px;
-            width: 3px;
-            height: 3px;
-            border-radius: 1.5px;
+            x: 1px + i * 6px;
+            y: 7px;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
             background: root.tint;
+            // One dot after the other, not a glow.
+            opacity: root.beat >= 1 || mod(floor(root.beat * 3), 3) == i ? 1.0 : 0.35;
         }
     }
-    if root.mood == "working": Rectangle {
-        x: 7px;
-        y: 7px;
-        width: 8px;
-        height: 8px;
-        border-radius: 4px;
-        background: root.tint;
-        opacity: root.beat;
+    if root.mood == "paused": Rectangle {
+        Rectangle { x: 4px; y: 3px; width: 3px; height: 12px; border-radius: 1px; background: root.tint; }
+        Rectangle { x: 11px; y: 3px; width: 3px; height: 12px; border-radius: 1px; background: root.tint; }
+    }
+    if root.mood == "confirm" || root.mood == "error": Rectangle {
+        border-radius: 9px;
+        border-width: 1.5px;
+        border-color: root.tint;
+        Text {
+            text: root.mood == "error" ? "!" : "?";
+            color: root.tint;
+            font-size: 12px;
+            font-weight: 700;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
 export component FloatingBar inherits Window {
+    default-font-family: Words.font;
     title: "SayDesk";
     icon: @image-url("../../../assets/logo.png");
     no-frame: true;
@@ -203,46 +203,50 @@ export component FloatingBar inherits Window {
 
     // ---- set by notch.rs ----
     in property <string> style-name: "Notch pill";
-    // "idle" "listening" "thinking" "working" "paused" "confirm"
+    // "idle" "listening" "thinking" "working" "paused" "confirm" "error"
     in property <string> mood: "idle";
     in property <string> state-title: "Ready";
     in property <string> state-detail: "Say or type a command.";
     in property <bool> live: false;
+    // The user's voice is switched off for now; the talk goes on.
+    in property <bool> muted: false;
     in property <float> level: 0;
     in property <bool> running: false;
     in property <bool> paused: false;
     // A yes/no question about a risky action, or an open question.
     in property <string> prompt: "";
+    in property <string> yes-label: "";
     in property <string> question: "";
     // The mouse is over the black shape (notch.rs watches it).
     in property <bool> pointer-inside: false;
     // Windows is set to show no animations.
     in property <bool> still: false;
-    // The mascot, already scaled to the screen's real pixels.
-    in property <image> mascot;
-    out property <image> mascot-art: @image-url("../../../assets/logo.png");
 
     // ---- read by notch.rs ----
     out property <bool> mini: root.style-name == "Minimal";
     out property <bool> notch: root.style-name == "Notch pill";
     out property <length> shape-width: shape.width;
     out property <length> shape-height: shape.height;
-    out property <length> target-width: root.open ? root.panel-width : root.mini ? 156px : 124px;
-    out property <length> target-height: root.open ? min(content.preferred-height, 344px) : root.mini ? 44px : 66px;
+    // At rest: a line when there is nothing to know, else the pill.
+    property <bool> line: root.notch && root.mood == "idle";
+    out property <length> target-width: root.open ? root.panel-width : root.mini ? 156px
+        : root.line ? 84px : pill.preferred-width;
+    out property <length> target-height: root.open ? min(content.preferred-height, 344px) : root.mini ? 44px
+        : root.line ? 7px : 30px;
+    out property <length> round: root.open ? 20px : root.line ? 4px : 15px;
     // While live voice listens the user looks at their own work: only
     // the state and the last words are shown, on as little room as
     // possible. The mouse on it brings the rest.
     property <bool> brief: root.notch && root.live && !root.hover-open && !root.pinned
         && !root.pointer-inside && field.text == "" && root.prompt == "" && root.question == "";
-    property <length> panel-width: root.brief ? 420px : 520px;
-    property <length> words-width: root.panel-width - 36px - 92px
-        - (root.live ? 72px : 0px) - (root.brief ? 0px : 112px);
-    out property <length> ear: root.notch ? 12px : 0px;
-    out property <length> mascot-width: 78px;
-    out property <length> mascot-height: 52px;
+    property <length> panel-width: root.brief ? 420px : 500px;
+    property <length> words-width: root.panel-width - 32px - 30px
+        - (root.live ? 51px : 0px) - (root.brief ? 71px : 105px);
+    out property <length> ear: root.notch && !(root.line && !root.open) ? 12px : 0px;
 
     callback command(string);
     callback mic();
+    callback mute();
     callback stop-task();
     callback pause-resume();
     callback hide-bar();
@@ -254,6 +258,11 @@ export component FloatingBar inherits Window {
     callback esc-pressed();
     // The shape is about to grow: make room for it first.
     callback shape-changed();
+
+    // Stop whatever is going on: the job first, then the microphone.
+    function stop() {
+        if (root.running) { root.stop-task(); } else { root.mic(); }
+    }
 
     // ---- open and close ----
     in-out property <bool> pinned: false;
@@ -282,7 +291,7 @@ export component FloatingBar inherits Window {
     // Long enough that a mouse on its way to a browser tab does not
     // open the panel.
     open-timer := Timer {
-        interval: 160ms;
+        interval: 180ms;
         running: false;
         triggered => {
             self.running = false;
@@ -329,20 +338,18 @@ export component FloatingBar inherits Window {
         field.clear-focus();
     }
 
-    // ---- state colour ----
-    property <bool> busy: root.mood == "thinking" || root.mood == "working" || root.mood == "confirm";
+    // ---- state ----
+    property <bool> busy: root.mood == "thinking" || root.mood == "working";
     property <color> tint: root.mood == "listening" ? Ink.listening
-        : root.mood == "thinking" ? Ink.thinking
-        : root.mood == "working" ? Ink.working
         : root.mood == "error" ? Ink.stop-text
         : root.mood == "paused" || root.mood == "confirm" ? Ink.attention
-        : #ffffff;
-    // Breathes only while something is going on, so an idle mascot
-    // costs nothing.
+        : Ink.text;
+    // Moves only while something is going on, so a resting notch costs
+    // nothing.
     property <float> beat: root.busy && !root.still
-        ? 0.7 + 0.3 * sin(animation-tick() / 1600ms * 360deg) : 1.0;
+        ? mod(animation-tick() / 1ms, 1200) / 1200 : 1.0;
 
-    width: root.notch ? 560px : 520px;
+    width: root.notch ? 560px : 500px;
     height: root.notch || root.mini ? 360px : root.target-height;
 
     FocusScope {
@@ -355,14 +362,14 @@ export component FloatingBar inherits Window {
         }
 
         // The curves that join the notch to the edge of the screen.
-        if root.notch: Image {
+        if root.ear > 0px: Image {
             source: @image-url("icons/notch-ear-left.svg");
             x: shape.x - 12px;
             y: 0px;
             width: 12px;
             height: 12px;
         }
-        if root.notch: Image {
+        if root.ear > 0px: Image {
             source: @image-url("icons/notch-ear-right.svg");
             x: shape.x + shape.width;
             y: 0px;
@@ -376,15 +383,14 @@ export component FloatingBar inherits Window {
             width: root.target-width;
             height: root.target-height;
             animate width, height {
-                duration: root.notch && !root.still ? 260ms : 0ms;
+                duration: root.notch && !root.still ? 220ms : 0ms;
                 easing: cubic-bezier(0.22, 1, 0.36, 1);
             }
             background: Ink.black;
-            property <length> round: root.open ? 28px : 24px;
-            border-top-left-radius: root.notch ? 0px : 20px;
-            border-top-right-radius: root.notch ? 0px : 20px;
-            border-bottom-left-radius: root.notch ? self.round : 20px;
-            border-bottom-right-radius: root.notch ? self.round : 20px;
+            border-top-left-radius: root.notch ? 0px : 16px;
+            border-top-right-radius: root.notch ? 0px : 16px;
+            border-bottom-left-radius: root.notch ? root.round : 16px;
+            border-bottom-right-radius: root.notch ? root.round : 16px;
             clip: true;
 
             surface := TouchArea {
@@ -400,9 +406,9 @@ export component FloatingBar inherits Window {
                     }
                 }
                 moved => {
-                    if (!root.notch && self.pressed && (self.dragged || abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 3px)) {
+                    if (self.pressed && (self.dragged || abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 3px)) {
                         self.dragged = true;
-                        root.drag-by(self.mouse-x - self.from-x, self.mouse-y - self.from-y);
+                        root.drag-by(self.mouse-x - self.from-x, root.notch ? 0px : self.mouse-y - self.from-y);
                     }
                 }
                 clicked => {
@@ -413,61 +419,75 @@ export component FloatingBar inherits Window {
                 }
             }
 
-            // The state glow, behind the mascot.
-            if root.mood != "idle" && (!root.mini || root.open): Rectangle {
-                property <length> size: 120px + (root.mood == "listening" ? 30px * min(1.0, root.level) : 0px);
-                x: face.x + face.width / 2 - self.size / 2;
-                y: face.y + face.height / 2 - self.size / 2;
-                width: self.size;
-                height: self.size;
-                opacity: root.beat;
-                background: @radial-gradient(circle, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0.14) 45%, root.tint.with-alpha(0) 70%);
-            }
-
-            // The mascot is one picture that travels: from the middle of
-            // the notch to the corner of the panel. Its size stays the
-            // same, so it stays sharp all the way.
-            face := Image {
-                visible: !root.mini || root.open;
-                source: root.mascot;
-                width: root.mascot-width;
-                height: root.mascot-height;
-                x: root.open ? 18px : (124px - self.width) / 2;
-                y: root.open ? 16px : 6px;
-                animate x, y {
-                    duration: root.notch && !root.still ? 260ms : 0ms;
-                    easing: cubic-bezier(0.22, 1, 0.36, 1);
-                }
-                accessible-role: image;
-                accessible-label: "SayDesk: " + root.state-title;
-            }
+            // ---- three buttons ----
             if root.mini && !root.open: Rectangle {
                 x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
-                background: #121420; border-width: 1px; border-color: root.live ? root.tint : #414453;
-                border-radius: 21px;
-                for n in 3: Rectangle {
-                    x: 14px + n * 4px; y: 14px; width: 2px; height: 14px;
-                    border-radius: 1px; background: #a9adc0;
+                border-width: 1px; border-color: root.live ? Ink.listening : Ink.line;
+                border-radius: 15px;
+                for n in 2: Rectangle {
+                    x: 14px + n * 5px; y: 14px; width: 2px; height: 14px;
+                    border-radius: 1px; background: Ink.faint;
                 }
                 Rectangle {
-                    x: 36px; y: 4px; width: 34px; height: 34px; border-radius: 17px;
-                    background: root.live ? #ba3658 : #6848df;
-                    IconButton { x: 1px; y: 1px; icon: @image-url("icons/mic.svg");
-                        label: root.live ? "Stop listening" : "Talk"; clicked => { root.mic(); } }
+                    x: 36px; y: 5px; width: 32px; height: 32px; border-radius: 8px;
+                    background: root.live ? Brand.danger : Theme.primary;
+                    IconButton {
+                        icon: root.live ? @image-url("icons/stop.svg") : @image-url("icons/mic.svg");
+                        tint: Ink.text;
+                        label: root.live ? @tr("Stop listening") : @tr("Talk");
+                        clicked => { root.mic(); }
+                    }
                 }
-                IconButton { x: 75px; y: 5px; icon: @image-url("icons/pen.svg"); label: "Draw on screen"; clicked => { root.draw(); } }
-                IconButton { x: 112px; y: 5px; icon: @image-url("icons/chevron-up.svg"); label: "Expand SayDesk"; clicked => { root.pinned = true; } }
-                if root.mood != "idle": Rectangle {
-                    width: 7px; height: 7px; x: 28px; y: 6px; border-radius: 4px;
-                    background: root.tint; accessible-role: text; accessible-label: root.state-title;
+                if !root.live: IconButton { x: 75px; y: 5px; icon: @image-url("icons/pen.svg"); label: @tr("Draw on the screen"); clicked => { root.draw(); } }
+                if root.live: IconButton {
+                    x: 75px; y: 5px;
+                    icon: root.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
+                    tint: root.muted ? Ink.attention : Ink.dim;
+                    label: root.muted ? @tr("Unmute") : @tr("Mute");
+                    clicked => { root.mute(); }
                 }
+                IconButton { x: 112px; y: 5px; icon: @image-url("icons/chevron-down.svg"); label: @tr("Open the panel"); clicked => { root.pinned = true; } }
             }
-            if !root.mini && !root.open && root.mood != "idle": Mark {
-                x: 124px - 36px;
-                y: 38px;
-                mood: root.mood;
-                tint: root.tint;
-                beat: root.beat;
+
+            // ---- the pill ----
+            pill := HorizontalLayout {
+                visible: root.notch && !root.open && !root.line;
+                x: 0px;
+                y: 0px;
+                width: self.preferred-width;
+                height: 30px;
+                padding-left: 14px;
+                padding-right: root.running ? 6px : 14px;
+                spacing: 8px;
+                Sign {
+                    y: 6px;
+                    mood: root.mood;
+                    tint: root.tint;
+                    level: root.level;
+                    beat: root.beat;
+                }
+                Text {
+                    text: Words.say(root.state-title);
+                    color: root.tint;
+                    font-size: Brand.t-small;
+                    vertical-alignment: center;
+                }
+                if root.running && root.live: IconButton {
+                    size: 26px;
+                    y: 2px;
+                    icon: root.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
+                    tint: root.muted ? Ink.attention : Ink.dim;
+                    label: root.muted ? @tr("Unmute") : @tr("Mute");
+                    clicked => { root.mute(); }
+                }
+                if root.running: IconButton {
+                    size: 26px;
+                    y: 2px;
+                    icon: @image-url("icons/stop.svg");
+                    tint: Ink.stop-text;
+                    label: @tr("Stop");
+                    clicked => { root.stop(); }
+                }
             }
 
             // ---- the panel ----
@@ -478,34 +498,41 @@ export component FloatingBar inherits Window {
                 height: self.preferred-height;
                 visible: root.open;
                 opacity: root.open ? 1 : 0;
-                animate opacity { duration: root.still || !root.open ? 0ms : 160ms; easing: ease-out; }
-                padding-left: 18px;
-                padding-right: 18px;
-                padding-top: 16px;
+                animate opacity { duration: root.still || !root.open ? 0ms : 140ms; easing: ease-out; }
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
                 // A closed command row still takes its spacing.
-                padding-bottom: root.prompt != "" || root.brief ? 2px : 18px;
-                spacing: 14px;
+                padding-bottom: root.prompt != "" || root.brief ? 2px : 16px;
+                spacing: 12px;
 
                 HorizontalLayout {
-                    // Room for the mascot, which is drawn above.
-                    padding-left: 92px;
                     spacing: 12px;
                     VerticalLayout {
-                        alignment: center;
+                        padding-top: 2px;
+                        alignment: start;
+                        Sign {
+                            mood: root.mood;
+                            tint: root.tint;
+                            level: root.level;
+                            beat: root.beat;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: start;
                         horizontal-stretch: 1;
-                        min-height: 52px;
                         spacing: 2px;
                         Text {
-                            text: root.state-title;
-                            color: root.mood == "idle" ? Ink.text : root.tint;
-                            font-size: 16px;
+                            text: Words.say(root.state-title);
+                            color: root.tint;
+                            font-size: Brand.t-body;
                             font-weight: 600;
                             overflow: elide;
                         }
                         // Long answers are read in full: the wheel moves
                         // them, and new words at the end stay in sight.
                         words-area := Flickable {
-                            property <length> room: root.brief ? 76px : 210px;
+                            property <length> room: root.brief ? 76px : 200px;
                             property <bool> used: root.prompt == "" && root.question == "";
                             visible: self.used;
                             width: root.words-width;
@@ -515,64 +542,117 @@ export component FloatingBar inherits Window {
                             interactive: words.preferred-height > self.room;
                             words := Text {
                                 width: root.words-width;
-                                text: root.state-detail;
+                                text: Words.say(root.state-detail);
                                 color: root.live ? Ink.text : Ink.dim;
-                                font-size: 14px;
+                                font-size: Brand.t-body;
                                 wrap: word-wrap;
                                 changed text => {
                                     words-area.content-y = root.live
                                         ? min(0px, words-area.height - self.preferred-height) : 0px;
                                 }
                             }
+                            // There is more in this direction.
+                            if words-area.content-y < -1px: Rectangle {
+                                y: 0px;
+                                height: 24px;
+                                background: @linear-gradient(180deg, Ink.black 0%, Ink.black.with-alpha(0) 100%);
+                            }
+                            if words-area.content-y > words-area.height - words.preferred-height + 1px: Rectangle {
+                                y: parent.height - self.height;
+                                height: 24px;
+                                background: @linear-gradient(0deg, Ink.black 0%, Ink.black.with-alpha(0) 100%);
+                            }
                         }
                     }
+                    // On the line of the title, not of the words below.
                     if root.live: VerticalLayout {
-                        alignment: center;
-                        Wave { level: root.level; }
+                        alignment: start;
+                        Rectangle {
+                            width: 39px;
+                            height: 20px;
+                            Wave { x: 0px; y: -2px; level: root.muted ? 0 : root.level; }
+                        }
+                    }
+                    // The signs end where the row below ends: an icon has
+                    // 7px of air around it inside its button.
+                    if root.brief: VerticalLayout {
+                        alignment: start;
+                        Rectangle {
+                        width: 59px;
+                        height: 20px;
+                        HorizontalLayout {
+                            x: 0px;
+                            y: -6px;
+                            width: 66px;
+                            height: 32px;
+                            spacing: 2px;
+                            IconButton {
+                                icon: root.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
+                                tint: root.muted ? Ink.attention : Ink.dim;
+                                label: root.muted ? @tr("Unmute") : @tr("Mute");
+                                clicked => { root.mute(); }
+                            }
+                            IconButton {
+                                icon: @image-url("icons/stop.svg");
+                                tint: Ink.stop-text;
+                                label: @tr("Stop");
+                                clicked => { root.stop(); }
+                            }
+                        }
+                        }
                     }
                     if !root.brief: VerticalLayout {
-                        alignment: center;
+                        alignment: start;
+                        Rectangle {
+                        width: 93px;
+                        height: 20px;
                         HorizontalLayout {
+                            x: 0px;
+                            y: -6px;
+                            width: 100px;
+                            height: 32px;
                             spacing: 2px;
                             IconButton {
                                 icon: @image-url("icons/pen.svg");
-                                label: "Draw on screen";
+                                label: @tr("Draw on the screen");
                                 clicked => { root.draw(); }
                             }
                             IconButton {
                                 icon: @image-url("icons/window.svg");
-                                label: "Open SayDesk";
+                                label: @tr("Open SayDesk");
                                 clicked => { root.open-app(); }
                             }
                             IconButton {
                                 icon: root.notch || root.mini ? @image-url("icons/chevron-up.svg") : @image-url("icons/x.svg");
-                                label: root.notch || root.mini ? "Close the panel" : "Hide";
+                                label: root.notch || root.mini ? @tr("Close the panel") : @tr("Hide");
                                 clicked => {
                                     if (root.notch || root.mini) { root.collapse(); } else { root.hide-bar(); }
                                 }
                             }
                         }
+                        }
                     }
                 }
 
                 if root.prompt != "" || root.question != "": Text {
-                    text: root.prompt != "" ? root.prompt : root.question;
+                    text: Words.say(root.prompt != "" ? root.prompt : root.question);
                     color: Ink.text;
-                    font-size: 16px;
+                    font-size: Brand.t-heading;
                     wrap: word-wrap;
                 }
 
                 if root.prompt != "": HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
-                    // The safe answer is the easy one to hit.
+                    // The safe answer is the easy one to hit, and the
+                    // other one says what it will really do.
                     NotchButton {
-                        text: "Yes, do it";
+                        text: root.yes-label != "" ? Words.say(root.yes-label) : @tr("Yes, do it");
                         kind: "stop";
                         clicked => { root.confirm-yes(); }
                     }
                     NotchButton {
-                        text: "No";
+                        text: @tr("No");
                         kind: "main";
                         clicked => { root.confirm-no(); }
                     }
@@ -582,50 +662,43 @@ export component FloatingBar inherits Window {
                 // being written is not lost.
                 HorizontalLayout {
                     visible: root.prompt == "" && !root.brief;
-                    height: root.prompt == "" && !root.brief ? 40px : 0px;
+                    height: root.prompt == "" && !root.brief ? 36px : 0px;
                     spacing: 8px;
-                    NotchButton {
-                        text: root.live ? "Stop listening" : "Talk";
-                        kind: root.live ? "quiet" : "main";
-                        has-icon: true;
-                        icon: @image-url("icons/mic.svg");
-                        clicked => { root.mic(); }
-                    }
                     Rectangle {
                         horizontal-stretch: 1;
-                        border-radius: 12px;
+                        border-radius: 8px;
                         background: Ink.field;
                         border-width: 1px;
-                        border-color: field.has-focus ? #8a93a6 : Ink.line;
+                        border-color: field.has-focus ? Theme.accent : Ink.line;
                         clip: true;
                         TouchArea {
                             mouse-cursor: text;
                             clicked => { field.focus(); }
                         }
                         Text {
-                            x: 14px;
-                            width: parent.width - 28px;
+                            x: 12px;
+                            width: parent.width - 24px;
                             height: 100%;
                             visible: field.text == "";
-                            text: root.question != "" ? "Type your answer"
-                                : root.running ? "Type to change the job" : "Type a command";
-                            color: #8d95a5;
-                            font-size: 14px;
+                            text: root.question != "" ? @tr("Type your answer")
+                                : root.running ? @tr("Type to change the job") : @tr("What should this PC do?");
+                            color: Ink.faint;
+                            font-size: Brand.t-body;
                             vertical-alignment: center;
                             overflow: elide;
                         }
                         field := TextInput {
-                            x: 14px;
-                            width: parent.width - 28px;
+                            x: 12px;
+                            width: parent.width - 24px;
                             height: 100%;
                             single-line: true;
                             color: Ink.text;
-                            font-size: 14px;
+                            font-size: Brand.t-body;
                             vertical-alignment: center;
-                            selection-background-color: #3b5bdb;
+                            selection-background-color: Theme.primary;
                             selection-foreground-color: #ffffff;
                             accessible-role: text-input;
-                            accessible-label: "Command";
+                            accessible-label: @tr("What should this PC do?");
                             accepted => {
                                 if (self.text != "") {
                                     root.command(self.text);
@@ -635,28 +708,41 @@ export component FloatingBar inherits Window {
                             }
                         }
                     }
+                    if root.live: NotchButton {
+                        text: root.muted ? @tr("Unmute") : @tr("Mute");
+                        kind: root.muted ? "main" : "quiet";
+                        clicked => { root.mute(); }
+                    }
                     if root.running: NotchButton {
-                        text: root.paused ? "Resume" : "Pause";
+                        text: root.paused ? @tr("Resume") : @tr("Pause");
                         clicked => { root.pause-resume(); }
                     }
                     if root.running: NotchButton {
-                        text: "Stop";
+                        text: @tr("Stop");
                         kind: "stop";
                         clicked => { root.stop-task(); }
+                    }
+                    if !root.running: NotchButton {
+                        text: root.live ? @tr("Stop") : @tr("Talk");
+                        kind: root.live ? "stop" : "main";
+                        has-icon: !root.live;
+                        icon: @image-url("icons/mic.svg");
+                        clicked => { root.mic(); }
                     }
                 }
             }
 
-            // The edge: a hairline at rest, the state colour otherwise.
+            // The edge: a hairline, so the shape can be seen on black.
             // Its top side lies above the screen.
-            Rectangle {
+            if !root.mini || root.open: Rectangle {
                 x: 0px;
                 y: root.notch ? -30px : 0px;
                 width: parent.width;
                 height: root.notch ? parent.height + 30px : parent.height;
-                border-width: root.mood == "idle" ? 1px : 2px;
-                border-color: root.mood == "idle" ? #ffffff2e : root.tint.with-alpha(0.85 * root.beat);
-                border-radius: root.notch ? shape.round : 20px;
+                border-width: 1px;
+                border-color: root.mood == "confirm" || root.mood == "error" ? root.tint
+                    : root.line && !root.open ? #ffffff59 : #ffffff2e;
+                border-radius: root.notch ? root.round : 16px;
             }
         }
     }

@@ -1,0 +1,72 @@
+// The look of SayDesk: every colour, corner and text size lives here.
+// Nothing else in the UI writes a colour of its own.
+
+// What Rust sends (a result, a question, a status) is English inside
+// the program. Words.say puts it into the language of the window at the
+// moment it is shown, so a change of language shows at once.
+export global Words {
+    in property <string> lang: "en";
+    // One font with both alphabets. With the default one the "।" after
+    // an English word has no letter to draw and stays empty.
+    out property <string> font: root.lang == "bn" ? "Nirmala UI" : "";
+    pure callback translate(string, string) -> string;
+    translate(text, lang) => { return text; }
+    public pure function say(text: string) -> string {
+        return root.lang == "en" ? text : root.translate(text, root.lang);
+    }
+}
+
+export global Brand {
+    out property <color> danger: #c93a34;
+    out property <color> danger-hover: #b02f2a;
+    // Radius by role: buttons and fields 8, boxes 12.
+    out property <length> r-sm: 8px;
+    out property <length> r-md: 12px;
+    // Type scale, nothing else.
+    out property <length> t-title: 24px;
+    out property <length> t-heading: 16px;
+    out property <length> t-body: 14px;
+    out property <length> t-small: 13px;
+}
+
+// Brain task state for the main window. The notch gets its own copy
+// from notch.rs: globals are separate for each window.
+export global BrainUi {
+    in-out property <bool> running: false;
+    in-out property <bool> paused: false;
+    in-out property <string> paused-reason: "";
+}
+
+// Neutral graphite and one petrol accent. look.rs writes the other
+// themes over these values.
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <color> bg: #141517;
+    in-out property <color> rail: #191b1d;
+    in-out property <color> card: #1d1f22;
+    in-out property <color> border: #303438;
+    in-out property <color> text: #f4f5f5;
+    in-out property <color> text-2: #dfe2e3;
+    in-out property <color> dim: #a5abaf;
+    in-out property <color> faint: #8d9499;
+    in-out property <color> accent: #1f9e9b;
+    in-out property <color> accent-hover: #37b5b1;
+    // Readable tint of the accent: links, the keyboard ring.
+    in-out property <color> accent-soft: #86d3cf;
+    // Quiet buttons, and the same under the mouse.
+    in-out property <color> ghost: #25282b;
+    in-out property <color> ghost-hover: #2e3236;
+    // Where text is typed.
+    in-out property <color> field: #191b1d;
+    // The chosen one of a few choices.
+    in-out property <color> raised: #3b4045;
+    // Primary action: the theme's own colour, deep enough for white
+    // text on it (5:1 or better).
+    in-out property <color> primary: #0e7c7a;
+    in-out property <color> primary-hover: #0b6b69;
+    in-out property <color> on-primary: #ffffff;
+    // State colours only (connected / waiting / danger text).
+    in-out property <color> success: #8fd6a4;
+    in-out property <color> warning: #f0c674;
+    in-out property <color> danger-text: #f5a3a0;
+}

@@ -261,11 +261,14 @@ impl SecretStore for WindowsKeyringStore {
     }
 }
 
+/// Keys for one test run.
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemoryStore {
     map: Mutex<HashMap<String, String>>,
 }
 
+#[cfg(test)]
 impl SecretStore for MemoryStore {
     fn get(&self, name: &str) -> Option<String> {
         self.map.lock().unwrap().get(name).cloned()

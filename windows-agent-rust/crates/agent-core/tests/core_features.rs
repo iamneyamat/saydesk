@@ -254,6 +254,166 @@ impl Platform for FakePlatform {
     }
 }
 
+/// A drawing app with menus inside menus. Each click opens the next
+/// one, and only what is open can be found, as on a real PC.
+#[derive(Default)]
+struct MenuPc {
+    open: Mutex<Vec<&'static str>>,
+    front: Mutex<String>,
+    strokes: Mutex<usize>,
+    tools: Mutex<Vec<String>>,
+}
+
+impl MenuPc {
+    const MENUS: &'static [(&'static str, &'static str, i64)] = &[
+        ("", "File", 10), ("", "Pencil", 20), ("", "Black", 30), ("", "Red", 40),
+        ("File", "Save as", 110), ("File", "Delete file", 120),
+        ("Save as", "PNG picture", 210), ("Save as", "JPEG picture", 220),
+    ];
+    fn seen(&self) -> Vec<(&'static str, i64)> {
+        let open = self.open.lock().unwrap();
+        let now = open.last().copied().unwrap_or("");
+        Self::MENUS.iter().filter(|(of, ..)| *of == now || of.is_empty()).map(|(_, name, x)| (*name, *x)).collect()
+    }
+}
+
+impl Platform for MenuPc {
+    fn execute<'a>(&'a self, command: &'a str, params: &'a Map<String, Value>, _: CancelToken) -> BoxFuture<'a, CmdResult> {
+        Box::pin(async move {
+            if command == "open_app" {
+                *self.front.lock().unwrap() = "mspaint.exe".into();
+            }
+            if command == "mouse_click" {
+                let hit = self.seen().into_iter().find(|(_, x)| json!(x) == params["x"]);
+                if let Some((name, _)) = hit {
+                    self.open.lock().unwrap().push(name);
+                    self.tools.lock().unwrap().push(name.into());
+                }
+            }
+            Ok(HandlerOutput::msg("done"))
+        })
+    }
+    fn pc_state(&self) -> PcState {
+        PcState::Awake
+    }
+    fn capture<'a>(
+        &'a self, _: &'a str, _: &'a str, _: u8, _: u32, _: &agent_core::masking::CapturePrivacy,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(async { Err(CmdError::new("no_capture", "fake")) })
+    }
+    fn front_window(&self) -> Option<(i64, String)> {
+        Some((1, self.front.lock().unwrap().clone()))
+    }
+    fn find_element<'a>(
+        &'a self, target: &'a str, _: Option<(i64, i64)>,
+    ) -> BoxFuture<'a, Option<agent_core::elements::Found>> {
+        Box::pin(async move {
+            let (name, x) = self.seen().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(target))?;
+            Some(agent_core::elements::Found { x, y: 5, name: name.into(), button: true })
+        })
+    }
+    fn canvas<'a>(&'a self) -> BoxFuture<'a, Option<((i64, i64, i64, i64), bool)>> {
+        let paint = self.front.lock().unwrap().contains("mspaint");
+        Box::pin(async move { Some(((100, 100, 800, 600), paint)) })
+    }
+    fn draw_strokes<'a>(&'a self, strokes: &'a [Vec<(i64, i64)>], _: CancelToken) -> BoxFuture<'a, Result<(), CmdError>> {
+        for (x, y) in strokes.iter().flatten() {
+            assert!((100..=900).contains(x) && (100..=700).contains(y), "outside the canvas: {x},{y}");
+        }
+        *self.strokes.lock().unwrap() += strokes.len();
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn options_inside_options_are_reached_by_their_names() {
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("File > Save as > PNG picture"), "gui").await;
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(*pc.tools.lock().unwrap(), ["File", "Save as", "PNG picture"]);
+
+    // Something that is not there: nothing else is pressed instead, and
+    // the answer says how far it came.
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("File > Export"), "gui").await;
+    assert!(!result.ok);
+    assert!(result.message.contains("Export") && result.message.contains("File"), "{}", result.message);
+    assert_eq!(*pc.tools.lock().unwrap(), ["File"]);
+
+    // The last one deletes: it is found, but not pressed without a yes.
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("File > Delete file"), "gui").await;
+    assert_eq!(result.data.as_ref().unwrap()["needsConfirmation"], true, "{}", result.message);
+    assert_eq!(*pc.tools.lock().unwrap(), ["File"]);
+
+    // And not on the way to something harmless either.
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("File > Delete file > Yes"), "gui").await;
+    assert_eq!(result.data.as_ref().unwrap()["needsConfirmation"], true, "{}", result.message);
+    assert_eq!(*pc.tools.lock().unwrap(), ["File"]);
+}
+
+/// "Show me, do not click" holds for the way through menus and for
+/// drawing too.
+#[tokio::test]
+async fn show_only_presses_nothing_in_menus_and_paint() {
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    dispatcher.apply_settings_update(json!({"annotateOnly": true}).as_object().unwrap());
+    let result = dispatcher.execute(CommandRequest::new_text("File > Save as > PNG picture"), "gui").await;
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(result.data.unwrap()["shown"], true);
+    let result = dispatcher.execute(CommandRequest::new_text("paint খুলে একটা বিড়াল আঁকো"), "gui").await;
+    assert!(result.ok, "{}", result.message);
+    assert!(pc.tools.lock().unwrap().is_empty(), "nothing was pressed");
+    assert_eq!(*pc.strokes.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_cat_is_drawn_in_paint_and_on_the_screen() {
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("paint খুলে একটা বিড়াল আঁকো"), "gui").await;
+    assert!(result.ok, "{}", result.message);
+    assert!(*pc.strokes.lock().unwrap() > 5, "a cat has more than a few lines");
+    assert_eq!(pc.tools.lock().unwrap()[0], "Pencil");
+
+    // Over the screen the mouse is not used at all.
+    let pc = Arc::new(MenuPc::default());
+    let dispatcher = test_dispatcher(pc.clone(), None);
+    let result = dispatcher.execute(CommandRequest::new_text("স্ক্রিনে একটা বিড়াল আঁকো"), "gui").await;
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(result.data.unwrap()["where"], "screen");
+    assert_eq!(*pc.strokes.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn switched_off_nothing_runs_until_it_is_switched_on() {
+    let platform = Arc::new(FakePlatform::default());
+    let dispatcher = test_dispatcher(platform.clone(), None);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    dispatcher.set_power_sink(Some(Arc::new(move |on| {
+        heard.lock().unwrap().push(on);
+        (!on).then(|| "Call me by the clock.".to_string())
+    })));
+    let off = dispatcher.execute(CommandRequest::new_text("SayDesk বন্ধ হও"), "phone").await;
+    assert!(off.ok && off.message == "Call me by the clock.", "{}", off.message);
+    for text in ["next tab", "volume up"] {
+        let result = dispatcher.execute(CommandRequest::new_text(text), "phone").await;
+        assert_eq!(result.error.as_deref(), Some("asleep"), "{text}: {}", result.message);
+    }
+    assert!(platform.calls.lock().unwrap().is_empty());
+    let on = dispatcher.execute(CommandRequest::new_text("SayDesk চালু হও"), "phone").await;
+    assert!(on.ok, "{}", on.message);
+    assert!(dispatcher.execute(CommandRequest::new_text("next tab"), "phone").await.ok);
+    assert_eq!(*told.lock().unwrap(), [false, true]);
+}
+
 fn test_dispatcher(
     platform: Arc<dyn Platform>,
     hub: Option<Arc<ConfirmHub>>,
@@ -778,4 +938,78 @@ async fn a_command_typed_at_the_pc_asks_at_the_pc() {
     assert_eq!(result.error.as_deref(), Some("permission_denied"));
     assert!(result.message.contains("no phone is connected"), "{}", result.message);
     assert_eq!(desk.0.lock().unwrap().len(), 1);
+}
+
+// ---------- pressing without the user's mouse ----------
+
+/// A PC whose buttons can be pressed without the mouse, if asked.
+#[derive(Default)]
+struct QuietPc {
+    calls: Mutex<Vec<String>>,
+}
+
+impl Platform for QuietPc {
+    fn execute<'a>(
+        &'a self,
+        command: &'a str,
+        params: &'a Map<String, Value>,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'a, CmdResult> {
+        self.calls.lock().unwrap().push(format!("{command} {},{}", params["x"], params["y"]));
+        Box::pin(async { Ok(HandlerOutput::msg("done")) })
+    }
+    fn pc_state(&self) -> PcState {
+        PcState::Awake
+    }
+    fn capture<'a>(
+        &'a self,
+        _monitor: &'a str,
+        _format: &'a str,
+        _quality: u8,
+        _max_width: u32,
+        _privacy: &agent_core::masking::CapturePrivacy,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(async { Err(CmdError::new("no_capture", "fake")) })
+    }
+    fn press_item<'a>(
+        &'a self,
+        item: &'a agent_core::elements::ScreenItem,
+        quiet: bool,
+    ) -> BoxFuture<'a, Result<agent_core::elements::Pressed, String>> {
+        use agent_core::elements::{Found, Pressed};
+        let (x, y) = item.center();
+        let found = Found { name: item.name.clone(), x, y, button: true };
+        self.calls.lock().unwrap().push(format!("press quiet={quiet}"));
+        Box::pin(async move {
+            Ok(if quiet { Pressed::Done(found) } else { Pressed::NeedsMouse(found) })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_listed_button_is_pressed_without_the_mouse_and_the_second_time_with_it() {
+    let platform = Arc::new(QuietPc::default());
+    let dispatcher = test_dispatcher(platform.clone(), None);
+    let item = json!({"name": "Submit", "kind": "button", "rect": [50, 300, 200, 30], "window": 7});
+    let press = |more: Value| {
+        let mut params = more.as_object().unwrap().clone();
+        params.insert("item".into(), item.clone());
+        let dispatcher = dispatcher.clone();
+        async move { dispatcher.execute_structured("mouse_click", params, "brain-confirmed").await }
+    };
+    let done = |platform: &QuietPc| std::mem::take(&mut *platform.calls.lock().unwrap());
+
+    let result = press(json!({})).await;
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(done(&platform), ["press quiet=true"], "the mouse was not touched");
+
+    // Asked for again: perhaps the quiet press was not felt.
+    press(json!({})).await;
+    assert_eq!(done(&platform), ["press quiet=false", "mouse_click 150,315"]);
+
+    // Windows knows no quiet right click or double click.
+    press(json!({"button": "right"})).await;
+    assert_eq!(done(&platform), ["press quiet=false", "mouse_click 150,315"]);
+    press(json!({"double": true})).await;
+    assert_eq!(done(&platform), ["press quiet=false", "mouse_click 150,315"]);
 }

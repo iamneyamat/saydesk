@@ -22,10 +22,14 @@
 //! - Function calling maps to the adapter command dispatcher, with the
 //!   same Yes/No confirmation for housekeeping commands.
 //! - Explicit Start/Stop only. Nothing streams until the user presses
-//!   Start listening, and Stop ends mic, speaker, and the socket.
+//!   Talk, and Stop ends mic, speaker, and the socket.
 //! - Session timer: warn at 12 minutes and stop at 14:30.
 //!   The provider enforces the project's quota.
 
+mod ahead;
+pub mod called;
+mod ear;
+mod early;
 mod state;
 pub mod audio;
 pub mod phone_voice;
@@ -52,20 +56,17 @@ pub const LIVE_FALLBACK_MODEL: &str = "gemini-4-live";
 pub const LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 /// How long to wait for `setupComplete` after sending setup.
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
-pub const WARN_AFTER: Duration = Duration::from_secs(12 * 60);
-pub const STOP_AFTER: Duration = Duration::from_secs(14 * 60 + 30);
+/// With nobody talking the microphone does not stay open for ever.
+pub const STOP_WHEN_QUIET: Duration = Duration::from_secs(10 * 60);
+/// The last part of it is counted down on the screen.
+const WARN_BEFORE: Duration = Duration::from_secs(60);
+/// Google hangs up when it gets nothing for two minutes.
+const SIGN_OF_LIFE: Duration = Duration::from_secs(90);
+/// So much quiet ends a short command that is complete.
+const SHORT_QUIET: Duration = Duration::from_millis(300);
+/// While SayDesk talks, softer sounds are what is left of its echo.
+const OVER_ITSELF: f32 = 0.008;
 pub use crate::adapter::DEFAULT_VOICE;
-/// Voices offered in Settings, with how they sound.
-pub const VOICES: &[(&str, &str)] = &[
-    ("Kore", "Firm"),
-    ("Aoede", "Breezy"),
-    ("Leda", "Youthful"),
-    ("Zephyr", "Bright"),
-    ("Puck", "Upbeat"),
-    ("Charon", "Informative"),
-    ("Fenrir", "Excitable"),
-    ("Orus", "Firm"),
-];
 /// After the main model turned a session away (its free limit is
 /// used up), start with the backup one for this long.
 const MAIN_MODEL_REST: u64 = 60 * 60;
@@ -79,6 +80,9 @@ pub struct Replies {
     pub quiet: bool,
 }
 
+use ear::Ear;
+use early::HeadStart;
+pub use ahead::Listener;
 pub use state::LiveState;
 
 /// Percent-encode a query value (RFC 3986 unreserved set passes
@@ -147,7 +151,7 @@ pub fn format_connect_error(err: &tungstenite::Error, api_key: &str) -> String {
         }
         tungstenite::Error::Io(e) => format_transport_error(e, api_key),
         other => format!(
-            "Gemini Live connection failed: {}. Press Start listening to try again.",
+            "Gemini Live connection failed: {}. Press Talk to try again.",
             redact_key(&other.to_string(), api_key)
         ),
     }
@@ -167,12 +171,12 @@ pub fn format_transport_error(err: &std::io::Error, api_key: &str) -> String {
         format!(
             "Could not reach Gemini Live: the address generativelanguage.googleapis.com \
              could not be looked up ({detail}). Check your internet connection, then \
-             press Start listening to try again."
+             press Talk to try again."
         )
     } else {
         format!(
             "Could not connect to Gemini Live ({:?}: {detail}). Check your internet \
-             connection, then press Start listening to try again.",
+             connection, then press Talk to try again.",
             err.kind()
         )
     }
@@ -196,12 +200,12 @@ pub fn format_close_error(
     if before_ready {
         format!(
             "Gemini Live closed the connection before it was ready ({detail}). \
-             Press Start listening to try again."
+             Press Talk to try again."
         )
     } else {
         format!(
             "Gemini Live ended this session ({detail}). \
-             Press Start listening to begin again."
+             Press Talk to begin again."
         )
     }
 }
@@ -220,8 +224,8 @@ pub enum LiveEvent {
     ConfirmationDone,
     /// Mic level 0.0..=1.0 for the waveform.
     Level(f32),
-    /// Seconds left before the free-limit stop.
-    TimeLeft(u64),
+    /// Seconds until a microphone nobody talks into is closed.
+    TimeLeft(Option<u64>),
     /// Gemini session is open and can accept audio (voice_ready).
     Ready,
     /// Reply audio chunk, 24 kHz mono PCM16 (for phone playback).
@@ -345,6 +349,11 @@ fn keep_early(early: &mut Vec<i16>, pcm: &[i16]) {
 /// Speech that has not reached Gemini yet.
 #[derive(Default)]
 struct Early {
+    /// Google's name for this talk. With it the next connection goes on
+    /// where the last one was cut.
+    session: Option<String>,
+    /// The speech model on this PC, listening along.
+    ahead: Option<ahead::Ahead>,
     words: Vec<i16>,
     /// How many more times a connection that hears nothing is replaced.
     again: u8,
@@ -417,15 +426,6 @@ impl LiveSessionHandle {
     /// resampled to 16 kHz inside the session.
     pub fn push_phone_audio(&self, frame: PhoneAudioFrame) {
         let _ = self.phone_audio_tx.try_send(frame);
-    }
-}
-
-/// Sink adapter so core can forward phone frames straight into a session.
-pub struct SessionPhoneSink(pub Arc<LiveSessionHandle>);
-impl crate::adapter::PhoneAudioSink for SessionPhoneSink {
-    fn push_frame(&self, frame: PhoneAudioFrame) -> Result<(), String> {
-        self.0.push_phone_audio(frame);
-        Ok(())
     }
 }
 
@@ -529,7 +529,7 @@ pub fn start_session(
     handle
 }
 
-fn setup_message(model: &str, voice: &str, quiet: bool, own_rules: &str) -> String {
+fn setup_message(model: &str, voice: &str, quiet: bool, own_rules: &str, session: Option<&str>) -> String {
     let mut instruction = tools::SYSTEM_INSTRUCTION.to_string();
     if quiet {
         instruction.push_str(tools::QUIET_INSTRUCTION);
@@ -552,6 +552,9 @@ fn setup_message(model: &str, voice: &str, quiet: bool, own_rules: &str) -> Stri
             // Without this Google ends a session with pictures after
             // two minutes.
             "contextWindowCompression": { "slidingWindow": {} },
+            // Google cuts every connection after a while. With this the
+            // next one knows what was said.
+            "sessionResumption": session.map_or(serde_json::json!({}), |s| serde_json::json!({ "handle": s })),
             "systemInstruction": {
                 "parts": [{ "text": instruction }]
             },
@@ -587,6 +590,12 @@ fn audio_message(pcm16k: &[i16]) -> String {
     .to_string()
 }
 
+/// The name of a call SayDesk made by itself, before Google asked.
+const EARLY_CALL: &str = "early";
+/// A line cut sooner than this is not taken up again: something is
+/// wrong, and it would go round in circles.
+const TOO_SOON: Duration = Duration::from_secs(30);
+
 /// Gemini takes one picture a second at most.
 const PICTURE_EVERY: Duration = Duration::from_secs(1);
 const SEES_SCREEN: &str =
@@ -604,16 +613,41 @@ fn picture_message(jpeg: &[u8]) -> String {
     .to_string()
 }
 
+/// The screen as Gemini gets it.
+#[derive(Default)]
+struct Watch {
+    newest: Mutex<Option<Vec<u8>>>,
+    /// Somebody talked or something was done just now.
+    busy: AtomicBool,
+}
+
+impl Watch {
+    /// How often to look while something goes on.
+    const OFTEN: Duration = Duration::from_millis(350);
+
+    fn take(&self) -> Option<Vec<u8>> {
+        self.newest.lock().unwrap().take()
+    }
+}
+
 /// Look at the screen while the session lasts. Only the newest picture
 /// waits here, and only when something changed. When the screen turns
 /// private or sharing is switched off, a dark picture takes the place
 /// of the last one, so Gemini does not go on about the old one.
-fn watch_screen(adapter: &Arc<dyn CoreAdapter>) -> Arc<Mutex<Option<Vec<u8>>>> {
-    let newest = Arc::new(Mutex::new(None));
+/// While nobody talks it does not look at all: the pictures would use
+/// up the free limit for nothing.
+fn watch_screen(adapter: &Arc<dyn CoreAdapter>) -> Arc<Watch> {
+    let newest = Arc::new(Watch { busy: AtomicBool::new(true), ..Default::default() });
     let (adapter, session) = (adapter.clone(), Arc::downgrade(&newest));
     std::thread::spawn(move || {
         let mut last: Option<ScreenPrint> = None;
-        while session.strong_count() > 0 {
+        while let Some(watch) = session.upgrade() {
+            let busy = watch.busy.load(Ordering::SeqCst);
+            drop(watch);
+            if !busy {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             let began = Instant::now();
             let send = match adapter.live_picture() {
                 Some(picture) => {
@@ -628,13 +662,39 @@ fn watch_screen(adapter: &Arc<dyn CoreAdapter>) -> Arc<Mutex<Option<Vec<u8>>>> {
                     .take()
                     .and_then(|_| masked_placeholder(320, 180, "jpeg", 70).ok()),
             };
-            if let (Some(picture), Some(newest)) = (send, session.upgrade()) {
-                *newest.lock().unwrap() = Some(picture);
+            if let (Some(picture), Some(watch)) = (send, session.upgrade()) {
+                *watch.newest.lock().unwrap() = Some(picture);
             }
-            std::thread::sleep(PICTURE_EVERY.saturating_sub(began.elapsed()));
+            // At most half of the time goes into looking.
+            std::thread::sleep(Watch::OFTEN.saturating_sub(began.elapsed()).max(began.elapsed()));
         }
     });
     newest
+}
+
+/// The screen after a tool, as soon as it holds still. Waiting a fixed
+/// time is too long for a menu and too short for a new window.
+fn picture_after(adapter: &Arc<dyn CoreAdapter>, tool: &str) -> Option<Vec<u8>> {
+    let (least, most) = if matches!(tool, "open_app" | "open_folder" | "open_url") {
+        (Duration::from_millis(500), Duration::from_millis(2_500))
+    } else {
+        (Duration::from_millis(200), Duration::from_millis(1_200))
+    };
+    let began = Instant::now();
+    std::thread::sleep(least);
+    let mut picture = adapter.live_picture()?;
+    let mut print = ScreenPrint::new(&picture);
+    while began.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(120));
+        let next = adapter.live_picture()?;
+        let now = ScreenPrint::new(&next);
+        let still = !now.changed_since(&print);
+        (picture, print) = (next, now);
+        if still {
+            break;
+        }
+    }
+    Some(picture.bytes)
 }
 
 /// The microphone was closed; Gemini answers what it has.
@@ -722,7 +782,12 @@ fn run_session(
     // Primary model first; one retry on the backup model when the
     // failure points at the model (see the *_suggests_* helpers).
     let mut last_error = String::new();
-    let mut early = Early { words: Vec::new(), again: 2 };
+    let mut early = Early {
+        session: None,
+        ahead: crate::speech::quick_listener().map(ahead::Ahead::new),
+        words: Vec::new(),
+        again: 2,
+    };
     let url = live_ws_url(&api_key);
     let models = if main_model_rests() {
         [LIVE_FALLBACK_MODEL, LIVE_MODEL]
@@ -739,14 +804,18 @@ fn run_session(
                 model, &url, &api_key, &adapter, replies, &on_event, &stop, &hold, &mut early,
                 &interrupt, &mic_rx, &phone_rx, &gate, &audio_io,
             );
-            if !matches!(outcome, AttemptOutcome::Deaf) {
-                break outcome;
+            match outcome {
+                AttemptOutcome::Cut => continue,
+                // Google no longer knows the old talk: begin a new one.
+                AttemptOutcome::Failed { .. } if early.session.take().is_some() => continue,
+                AttemptOutcome::Deaf => {}
+                other => break other,
             }
             on_event(LiveEvent::Status("Google did not react. Sending your words again...".into()));
             on_event(LiveEvent::State(LiveState::Thinking));
         };
         match outcome {
-            AttemptOutcome::Finished | AttemptOutcome::Deaf => return,
+            AttemptOutcome::Finished | AttemptOutcome::Deaf | AttemptOutcome::Cut => return,
             AttemptOutcome::Failed {
                 message,
                 retry_fallback,
@@ -785,7 +854,7 @@ fn run_session(
             Err(dictation_error) => {
                 finish(&format!(
                     "{last_error} The dictation fallback also could not run: \
-                     {dictation_error} Press Start listening to try Gemini Live again."
+                     {dictation_error} Press Talk to try Gemini Live again."
                 ));
                 return;
             }
@@ -803,6 +872,8 @@ enum AttemptOutcome {
     /// Ready, but it never reacted to the voice. The words are kept in
     /// `early` for the next connection.
     Deaf,
+    /// The line was cut and the talk goes on over a new one.
+    Cut,
     Failed {
         message: String,
         retry_fallback: bool,
@@ -831,7 +902,11 @@ fn run_attempt(
         on_event(LiveEvent::State(LiveState::Stopped));
     };
 
-    on_event(LiveEvent::Status("Connecting to Gemini Live...".into()));
+    // Going on after a cut is nothing the user has to know about.
+    let goes_on = early.session.is_some();
+    if !goes_on {
+        on_event(LiveEvent::Status("Connecting to Gemini Live...".into()));
+    }
     // Proper client request: IntoClientRequest adds the WebSocket
     // handshake headers (Upgrade, Sec-WebSocket-Key, ...). Auth is
     // the ?key= query parameter, per the official Live API docs.
@@ -842,7 +917,7 @@ fn run_attempt(
             return AttemptOutcome::Failed {
                 message: format!(
                     "Could not build the Gemini Live connection: {}. \
-                     Press Start listening to try again.",
+                     Press Talk to try again.",
                     redact_key(&e.to_string(), api_key)
                 ),
                 retry_fallback: false,
@@ -870,25 +945,40 @@ fn run_attempt(
     if let Err(e) = socket.send(tungstenite::Message::Text(
         {
             let settings = adapter.settings();
-            setup_message(model, &settings.live_voice, replies.quiet, &settings.custom_instructions)
-                .into()
+            setup_message(
+                model, &settings.live_voice, replies.quiet, &settings.custom_instructions,
+                early.session.as_deref(),
+            )
+            .into()
         },
     )) {
         return AttemptOutcome::Failed {
             message: format!(
                 "Gemini Live connected but the setup could not be sent: {}. \
-                 Press Start listening to try again.",
+                 Press Talk to try again.",
                 redact_key(&e.to_string(), api_key)
             ),
             retry_fallback: false,
         };
     }
-    on_event(LiveEvent::Status(
-        "Connected. Waiting for Gemini Live to be ready...".into(),
-    ));
+    if !goes_on {
+        on_event(LiveEvent::Status(
+            "Connected. Waiting for Gemini Live to be ready...".into(),
+        ));
+    }
 
     let started = Instant::now();
-    let mut warned = false;
+    // The last word or finished job, for closing a forgotten microphone.
+    let mut last_talk = Instant::now();
+    let mut left_shown = None;
+    let mut last_sent = Instant::now();
+    // Google said it will hang up: change over at a quiet moment.
+    let mut leave_by: Option<Instant> = None;
+    let mut ear = Ear::new();
+    let mut head_start = HeadStart::default();
+    // "Ask me before everything" also means: do not run ahead.
+    let runs_ahead = adapter.settings().autonomy_level != "ask-every-action";
+    let echo_free = audio_io.as_ref().is_some_and(|io| io.echo_free());
     let mut ready = false;
     let mut last_level_sent = Instant::now();
     // Tools run on their own thread, one at a time. The socket
@@ -918,6 +1008,7 @@ fn run_attempt(
     let mut speaking_until: Option<Instant> = None;
     let screen = watch_screen(adapter);
     let mut last_picture: Option<Instant> = None;
+    let mut told_it_sees = false;
     // Until the first sign that Gemini hears this connection.
     let mut alive = early.again == 0;
     let mut deaf_check = DeafCheck::new();
@@ -940,13 +1031,29 @@ fn run_attempt(
             return AttemptOutcome::Finished;
         }
         let elapsed = started.elapsed();
-        if elapsed >= STOP_AFTER {
+        if tool_busy || speaking_until.is_some_and(|end| Instant::now() < end) {
+            last_talk = Instant::now();
+        }
+        let left = STOP_WHEN_QUIET.saturating_sub(last_talk.elapsed());
+        if left.is_zero() {
             let _ = socket.close(None);
-            finish(
-                "This live session reached its time limit. \
-                 Press Start listening to begin again.",
-            );
+            finish("Nobody spoke for 10 minutes, so I stopped listening. Press Talk to begin again.");
             return AttemptOutcome::Finished;
+        }
+        let quiet_now = !tool_busy && tool_queue.is_empty() && !ear.open()
+            && speaking_until.is_none_or(|end| Instant::now() > end);
+        if leave_by.is_some_and(|by| quiet_now || Instant::now() > by) {
+            let _ = socket.close(None);
+            early.words = ear.rest();
+            return AttemptOutcome::Cut;
+        }
+        screen.busy.store(
+            tool_busy || ear.open() || last_talk.elapsed() < Duration::from_secs(20),
+            Ordering::SeqCst,
+        );
+        if ready && last_sent.elapsed() > SIGN_OF_LIFE {
+            last_sent = Instant::now();
+            let _ = socket.send(tungstenite::Message::Text(audio_message(&[0; 1_600]).into()));
         }
         if !ready && elapsed >= SETUP_TIMEOUT {
             let _ = socket.close(None);
@@ -954,23 +1061,16 @@ fn run_attempt(
                 message: format!(
                     "Gemini Live did not finish starting within {} seconds \
                      (no setupComplete from model {model}). \
-                     Press Start listening to try again.",
+                     Press Talk to try again.",
                     SETUP_TIMEOUT.as_secs()
                 ),
                 retry_fallback: true,
             };
         }
-        if !warned && elapsed >= WARN_AFTER {
-            warned = true;
-            on_event(LiveEvent::Status(
-                "This live session ends in about 2 minutes."
-                    .into(),
-            ));
-        }
-        if ready {
-            on_event(LiveEvent::TimeLeft(
-                STOP_AFTER.saturating_sub(elapsed).as_secs(),
-            ));
+        let show = (left <= WARN_BEFORE).then(|| left.as_secs());
+        if ready && show != left_shown {
+            left_shown = show;
+            on_event(LiveEvent::TimeLeft(show));
         }
 
         while let Ok((id, name, result)) = now_rx.try_recv() {
@@ -981,11 +1081,21 @@ fn run_attempt(
         // Finished tool -> answer Gemini; start the next queued one.
         while let Ok((id, name, ran)) = tool_rx.try_recv() {
             tool_busy = false;
+            last_talk = Instant::now();
             typed.after(&name, ran.ok);
+            if id == EARLY_CALL {
+                // Google did not ask for this one yet.
+                head_start.finished(ran.ok, &ran.said);
+                if let Some(picture) = ran.picture {
+                    *screen.newest.lock().unwrap() = Some(picture);
+                }
+                on_event(LiveEvent::State(if ear.open() { LiveState::Listening } else { LiveState::Thinking }));
+                continue;
+            }
             // What the screen looks like now goes before the result, so
             // the next step is chosen on the new picture.
             if let Some(picture) = ran.picture {
-                screen.lock().unwrap().take();
+                screen.take();
                 last_picture = Some(Instant::now());
                 let _ = socket
                     .send(tungstenite::Message::Text(picture_message(&picture).into()));
@@ -1001,11 +1111,12 @@ fn run_attempt(
         }
         if !tool_busy {
             let next = tool_queue.pop_front().and_then(|(id, name, args)| {
-                if typed.allows(&name, &args) {
-                    return Some((id, name, args));
-                }
+                let already = head_start
+                    .answer(&name, &args)
+                    .or_else(|| (!typed.allows(&name, &args)).then(|| ALREADY_TYPED.to_string()));
+                let Some(already) = already else { return Some((id, name, args)) };
                 let _ = socket.send(tungstenite::Message::Text(
-                    tool_response_message(&id, &name, ALREADY_TYPED).into(),
+                    tool_response_message(&id, &name, &already).into(),
                 ));
                 None
             });
@@ -1022,12 +1133,8 @@ fn run_attempt(
                     let (ok, said) = run_tool(&adapter, &gate, &on_event, &name, args);
                     #[cfg(test)]
                     println!("       {name} {asked} -> {said}");
-                    let picture = changes_screen(&name)
-                        .then(|| {
-                            // Let the page or window react first.
-                            std::thread::sleep(Duration::from_millis(300));
-                            adapter.live_picture().map(|p| p.bytes)
-                        })
+                    let picture = (ok && changes_screen(&name))
+                        .then(|| picture_after(&adapter, &name))
                         .flatten();
                     let _ = tool_tx.send((id, name, Ran { ok, said, picture }));
                 });
@@ -1036,11 +1143,13 @@ fn run_attempt(
 
         // The screen goes before the words about it.
         if ready && last_picture.is_none_or(|at| at.elapsed() >= PICTURE_EVERY) {
-            if let Some(picture) = screen.lock().unwrap().take() {
-                if last_picture.is_none() && !closed {
+            if let Some(picture) = screen.take() {
+                if !told_it_sees && !closed && !goes_on {
                     on_event(LiveEvent::Status(SEES_SCREEN.into()));
                 }
+                told_it_sees = true;
                 last_picture = Some(Instant::now());
+                last_sent = Instant::now();
                 let _ = socket.send(tungstenite::Message::Text(picture_message(&picture).into()));
             }
         }
@@ -1062,19 +1171,27 @@ fn run_attempt(
             }));
         }
         let mut outgoing = Vec::new();
+        let (mut began, mut ended) = (false, false);
         while let Ok(mut chunk) = mic_rx.try_recv() {
             if closed {
                 continue;
             }
-            if speaking_until.is_some_and(|end| Instant::now() < end + ROOM_ECHO) {
+            // Without echo cancellation SayDesk is deaf while it talks.
+            // With it, only what is louder than the rest of its own
+            // voice counts, and the user can talk over it.
+            if speaking_until.is_some_and(|end| Instant::now() < end + ROOM_ECHO)
+                && !(echo_free && audio::level(&chunk) > OVER_ITSELF)
+            {
                 chunk.fill(0);
             }
             if last_level_sent.elapsed() > Duration::from_millis(80) {
                 last_level_sent = Instant::now();
                 on_event(LiveEvent::Level(audio::level(&chunk)));
             }
+            let heard = ear.hear(&chunk);
             if ready {
-                outgoing.extend_from_slice(&chunk);
+                outgoing.extend(heard.send);
+                (began, ended) = (began || heard.began, heard.ended);
             } else {
                 keep_early(&mut early.words, &chunk);
             }
@@ -1085,11 +1202,37 @@ fn run_attempt(
                 last_level_sent = Instant::now();
                 on_event(LiveEvent::Level(audio::level(&pcm)));
             }
+            let heard = ear.hear(&pcm);
             if ready {
-                outgoing.extend_from_slice(&pcm);
+                outgoing.extend(heard.send);
+                (began, ended) = (began || heard.began, heard.ended);
             } else {
                 keep_early(&mut early.words, &pcm);
             }
+        }
+        if let Some(ahead) = &mut early.ahead {
+            if began {
+                ahead.begin();
+            }
+            if runs_ahead && ear.open() && !head_start.busy() {
+                ahead.hear(&outgoing);
+                let step = ahead
+                    .words()
+                    .filter(|_| !tool_busy && tool_queue.is_empty() && !gate.is_waiting())
+                    .and_then(|said| early::first_step(&said, true))
+                    .filter(|step| head_start.begin(step));
+                if let Some((name, args)) = step {
+                    tool_queue.push_back((EARLY_CALL.into(), name, args));
+                }
+            }
+        }
+        if began {
+            // "This" means what is on the screen now.
+            last_picture = None;
+            last_talk = Instant::now();
+        }
+        if let_go && !closed {
+            outgoing.extend(ear.rest());
         }
         if !alive && ready && deaf_check.is_deaf() {
             early.again -= 1;
@@ -1105,16 +1248,44 @@ fn run_attempt(
             if let Err(e) =
                 socket.send(tungstenite::Message::Text(audio_message(part).into()))
             {
+                if early.session.is_some() && started.elapsed() > TOO_SOON {
+                    early.words = part.to_vec();
+                    return AttemptOutcome::Cut;
+                }
                 finish(&format!(
                     "Live voice connection ended while sending audio: {}. \
-                     Press Start listening to try again.",
+                     Press Talk to try again.",
                     redact_key(&e.to_string(), api_key)
                 ));
                 return AttemptOutcome::Finished;
             }
         }
+        if !outgoing.is_empty() {
+            last_sent = Instant::now();
+        }
+        // The words so far may already say what to open, or be a whole
+        // command: then there is nothing to wait for.
+        let short_quiet = ear.open() && ear.quiet_for() >= SHORT_QUIET;
+        if ready && !user_turn_text.is_empty() && !gate.is_waiting() {
+            if runs_ahead && !tool_busy && tool_queue.is_empty() {
+                let step = early::first_step(&user_turn_text, !short_quiet && ear.open())
+                    .filter(|step| head_start.begin(step));
+                if let Some((name, args)) = step {
+                    tool_queue.push_back((EARLY_CALL.into(), name, args));
+                }
+            }
+            if short_quiet && !let_go && early::complete(&user_turn_text) {
+                ear.close();
+                ended = true;
+                on_event(LiveEvent::State(LiveState::Thinking));
+            }
+        }
+        if ended && !closed {
+            let _ = socket.send(tungstenite::Message::Text(AUDIO_STREAM_END.into()));
+        }
         if let_go && !closed {
             closed = true;
+            ear.close();
             on_event(LiveEvent::Level(0.0));
             if ready {
                 on_event(LiveEvent::State(LiveState::Thinking));
@@ -1162,13 +1333,18 @@ fn run_attempt(
                 };
                 if msg.get("setupComplete").is_some() {
                     ready = true;
-                    on_event(LiveEvent::Ready);
-                    if let Some(picture) = screen.lock().unwrap().take() {
+                    if !goes_on {
+                        on_event(LiveEvent::Ready);
+                    }
+                    if let Some(picture) = screen.take() {
+                        told_it_sees = true;
                         last_picture = Some(Instant::now());
                         let _ = socket
                             .send(tungstenite::Message::Text(picture_message(&picture).into()));
                     }
-                    // Then what the user already said.
+                    // Then what the user already said. All of it was
+                    // kept, so nothing from before is sent twice.
+                    let _ = ear.rest();
                     for part in std::mem::take(&mut early.words).chunks(3_200) {
                         deaf_check.sent(part);
                         if socket
@@ -1181,7 +1357,7 @@ fn run_attempt(
                     if closed {
                         on_event(LiveEvent::Status("One moment.".into()));
                         on_event(LiveEvent::State(LiveState::Thinking));
-                    } else {
+                    } else if !goes_on {
                         on_event(LiveEvent::Status(if last_picture.is_some() {
                             SEES_SCREEN.into()
                         } else {
@@ -1204,7 +1380,7 @@ fn run_attempt(
                     if ready {
                         finish(&format!(
                             "Gemini Live error: {detail} \
-                             Press Start listening to begin again."
+                             Press Talk to begin again."
                         ));
                         return AttemptOutcome::Finished;
                     }
@@ -1212,23 +1388,39 @@ fn run_attempt(
                     return AttemptOutcome::Failed {
                         message: format!(
                             "Gemini Live error before it was ready: {detail} \
-                             Press Start listening to try again."
+                             Press Talk to try again."
                         ),
                         retry_fallback: lower.contains("model")
                             || lower.contains("not found"),
                     };
                 }
-                if msg.get("goAway").is_some() {
+                if let Some(update) = msg.get("sessionResumptionUpdate") {
+                    if let (Some(true), Some(handle)) =
+                        (update["resumable"].as_bool(), update["newHandle"].as_str())
+                    {
+                        early.session = Some(handle.to_string());
+                    }
+                    continue;
+                }
+                if let Some(going) = msg.get("goAway") {
+                    if ready && early.session.is_some() {
+                        // "57s", or longer: a little before that.
+                        let left = going["timeLeft"].as_str()
+                            .and_then(|t| t.trim_end_matches('s').parse::<f64>().ok())
+                            .unwrap_or(5.0);
+                        leave_by = Some(Instant::now() + Duration::from_secs_f64((left - 4.0).clamp(0.0, 600.0)));
+                        continue;
+                    }
                     let _ = socket.close(None);
                     if ready {
                         finish(
-                            "Gemini ended this session. Press Start listening to begin again.",
+                            "Gemini ended this session. Press Talk to begin again.",
                         );
                         return AttemptOutcome::Finished;
                     }
                     return AttemptOutcome::Failed {
                         message: "Gemini Live asked to disconnect before it was ready \
-                                  (goAway). Press Start listening to try again."
+                                  (goAway). Press Talk to try again."
                             .into(),
                         retry_fallback: true,
                     };
@@ -1282,6 +1474,7 @@ fn run_attempt(
                     if !t.trim().is_empty() {
                         heard_words = true;
                         answered = false;
+                        last_talk = Instant::now();
                         typed.user_spoke();
                         user_turn_text.push_str(t);
                         // Say-Allow: while a Yes/No question is
@@ -1378,6 +1571,7 @@ fn run_attempt(
                 if content["turnComplete"].as_bool() == Some(true) {
                     typed.turn_over();
                     user_turn_text.clear();
+                    head_start.next_sentence();
                     answered = true;
                     if !tool_busy && !closed {
                         on_event(LiveEvent::State(LiveState::Listening));
@@ -1392,6 +1586,9 @@ fn run_attempt(
                     Some(f) => (Some(u16::from(f.code)), f.reason.to_string()),
                     None => (None, String::new()),
                 };
+                if ready && early.session.is_some() && started.elapsed() > TOO_SOON {
+                    return AttemptOutcome::Cut;
+                }
                 if ready {
                     finish(&format_close_error(code, &reason, false, api_key));
                     return AttemptOutcome::Finished;
@@ -1420,9 +1617,12 @@ fn run_attempt(
                         retry_fallback: false,
                     };
                 }
+                if early.session.is_some() && started.elapsed() > TOO_SOON {
+                    return AttemptOutcome::Cut;
+                }
                 finish(&format!(
                     "Live voice connection ended: {}. \
-                     Press Start listening to try again.",
+                     Press Talk to try again.",
                     redact_key(&e.to_string(), api_key)
                 ));
                 return AttemptOutcome::Finished;
@@ -1704,6 +1904,12 @@ fn run_tool(
     name: &str,
     args: serde_json::Value,
 ) -> (bool, String) {
+    if name == "draw" {
+        return match adapter.draw(&args["marks"]) {
+            Ok(said) => (true, said),
+            Err(said) => (false, said),
+        };
+    }
     if name == "do_task" {
         // Multi-step job: same brain loop as typed desk goals and
         // phone commands. The phone-tagged adapter rewrites the
@@ -1743,7 +1949,10 @@ struct Ran {
 }
 
 fn changes_screen(tool: &str) -> bool {
-    !matches!(tool, "volume" | "system_info" | "stop" | "redirect_task" | "lock" | "sleep")
+    !matches!(
+        tool,
+        "volume" | "system_info" | "stop" | "redirect_task" | "lock" | "sleep" | "draw" | "send_file" | "list_screen" | "saydesk_off"
+    )
 }
 
 const ALREADY_TYPED: &str = "Not typed: the text the user asked for is already there. \
@@ -1958,12 +2167,12 @@ mod tests {
 
     #[test]
     fn setup_message_uses_given_model() {
-        let v: serde_json::Value = serde_json::from_str(&setup_message(LIVE_MODEL, "Kore", false, "")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&setup_message(LIVE_MODEL, "Kore", false, "", None)).unwrap();
         assert_eq!(v["setup"]["model"], format!("models/{LIVE_MODEL}"));
         // Or Google ends a session with pictures after two minutes.
         assert!(v["setup"]["contextWindowCompression"]["slidingWindow"].is_object());
         let v: serde_json::Value =
-            serde_json::from_str(&setup_message(LIVE_FALLBACK_MODEL, "Puck", true, " Call me Bhai. ")).unwrap();
+            serde_json::from_str(&setup_message(LIVE_FALLBACK_MODEL, "Puck", true, " Call me Bhai. ", Some("talk-1"))).unwrap();
         let config = &v["setup"]["generationConfig"];
         assert_eq!(
             config["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
@@ -2028,6 +2237,15 @@ mod tests {
         );
         let (name, args) = run("drag", json!({"target": "clip", "x": 1, "y": 2, "to_x": 3, "to_y": 4}));
         assert_eq!((name.as_str(), &args["to_x"]), ("vision_click", &json!(3)));
+        // The yes to a risky click comes from the user alone.
+        let (_, args) = run("click_path", json!({"path": ["File", "Delete"], "sure": true, "confirm": true}));
+        assert_eq!(args, json!({"path": ["File", "Delete"]}));
+        // Every tool the AI is offered ends in something that exists.
+        for tool in super::tools::function_declarations().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let own = matches!(name, "do_task" | "draw" | "shortcut" | "redirect_task");
+            assert!(own || agent_core::catalog::entry(&run(name, json!({})).0).is_some(), "{name}");
+        }
         // Every shortcut the AI is offered is a command that exists.
         for action in super::tools::SHORTCUTS {
             let (name, _) = run("shortcut", json!({"action": action}));
@@ -2130,6 +2348,162 @@ mod tests {
         let got = server.join().unwrap();
         let events = events.lock().unwrap().clone();
         (got, events)
+    }
+
+    /// A stand-in for Gemini that is ready at once and then does what
+    /// the test says.
+    fn quick_gemini<T: Send + 'static>(
+        act: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>, serde_json::Value) -> T + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<T>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let setup = serde_json::from_slice(&ws.read().unwrap().into_data()).unwrap();
+            ws.send(tungstenite::Message::Text(r#"{"setupComplete":{}}"#.into())).unwrap();
+            act(&mut ws, setup)
+        });
+        (url, server)
+    }
+
+    /// Talk to it: so many tenths of a second of voice, then quiet.
+    fn talk(url: &str, voice: usize, tenths: usize, early: &mut super::Early) -> (super::AttemptOutcome, Vec<String>) {
+        use super::*;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let on_event: EventFn = Arc::new(move |event| match event {
+            LiveEvent::State(s) => seen.lock().unwrap().push(s.label().to_string()),
+            LiveEvent::Status(s) => seen.lock().unwrap().push(s),
+            _ => {}
+        });
+        let adapter: Arc<dyn CoreAdapter> = Arc::new(crate::adapter::MockAdapter::new());
+        let (mic, mic_rx) = channel();
+        let (_phone, phone_rx) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopper = stop.clone();
+        std::thread::spawn(move || {
+            for i in 0..tenths {
+                if mic.send(vec![if i < voice { 1_500i16 } else { 0 }; 1_600]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            stopper.store(true, Ordering::SeqCst);
+        });
+        let outcome = run_attempt(
+            LIVE_MODEL, url, "", &adapter, Replies { on_pc: false, quiet: true }, &on_event, &stop,
+            &HoldToTalk::default(), early, &Arc::new(AtomicBool::new(false)), &mic_rx, &phone_rx,
+            &ConfirmationGate::new(), &None,
+        );
+        let events = events.lock().unwrap().clone();
+        (outcome, events)
+    }
+
+    /// "Open Notepad and" is enough to open it. When Gemini asks for
+    /// the same after the sentence, it is not opened a second time.
+    #[test]
+    fn work_begins_before_the_sentence_is_over() {
+        use tungstenite::Message;
+        let (url, server) = quick_gemini(|ws, _| {
+            let mut sound = 0;
+            loop {
+                let Ok(message) = ws.read() else { return String::new() };
+                let msg: serde_json::Value = serde_json::from_slice(&message.into_data()).unwrap_or_default();
+                if msg["realtimeInput"]["audio"].is_object() {
+                    sound += 1;
+                    if sound == 4 {
+                        let words = r#"{"serverContent":{"inputTranscription":{"text":"Open Notepad and write"}}}"#;
+                        ws.send(Message::Text(words.into())).unwrap();
+                    }
+                }
+                if msg["realtimeInput"]["audioStreamEnd"] == true {
+                    let call = r#"{"toolCall":{"functionCalls":[{"id":"1","name":"open_app","args":{"name":"Notepad"}}]}}"#;
+                    ws.send(Message::Text(call.into())).unwrap();
+                }
+                if msg["toolResponse"].is_object() {
+                    return msg["toolResponse"]["functionResponses"][0]["response"]["result"]
+                        .as_str().unwrap().to_string();
+                }
+            }
+        });
+        let (_, events) = talk(&url, 20, 45, &mut super::Early::default());
+        let said = server.join().unwrap();
+        assert!(said.ends_with("It was opened while the user was still talking."), "{said} {events:?}");
+        let working = events.iter().filter(|e| *e == "Working").count();
+        assert_eq!(working, 1, "opened once: {events:?}");
+    }
+
+    /// Google writes nothing until the end; the PC's own model hears the
+    /// first words, and Notepad opens while the user still talks.
+    #[test]
+    fn the_pc_hears_the_first_words_itself() {
+        let (url, server) = quick_gemini(|ws, _| while ws.read().is_ok() {});
+        let mut early = super::Early {
+            ahead: Some(super::ahead::Ahead::new(std::sync::Arc::new(|_| Some("Open Notepad and".into())))),
+            ..Default::default()
+        };
+        let (_, events) = talk(&url, 25, 24, &mut early);
+        server.join().unwrap();
+        let at = events.iter().position(|e| e == "Working").expect("nothing was opened");
+        assert_eq!(events[at + 1], "Listening", "and it still listens: {events:?}");
+        assert_eq!(events.iter().filter(|e| *e == "Working").count(), 1);
+    }
+
+    /// Quiet costs nothing, and the end of a whole command is noticed
+    /// here, long before the 1.2 seconds an open sentence gets.
+    #[test]
+    fn only_words_are_sent_and_a_short_command_ends_soon() {
+        use tungstenite::Message;
+        let (url, server) = quick_gemini(|ws, _| {
+            let (mut samples, mut after_end, mut ended) = (0, 0, false);
+            while let Ok(message) = ws.read() {
+                let msg: serde_json::Value = serde_json::from_slice(&message.into_data()).unwrap_or_default();
+                if let Some(data) = msg["realtimeInput"]["audio"]["data"].as_str() {
+                    let new = data.len() * 3 / 8;
+                    if samples == 0 {
+                        ws.send(Message::Text(r#"{"serverContent":{"inputTranscription":{"text":"Volume up."}}}"#.into())).unwrap();
+                    }
+                    samples += new;
+                    after_end += if ended { new } else { 0 };
+                }
+                ended |= msg["realtimeInput"]["audioStreamEnd"] == true;
+            }
+            (samples, after_end, ended)
+        });
+        talk(&url, 8, 30, &mut super::Early::default());
+        let (samples, after_end, ended) = server.join().unwrap();
+        assert!(ended);
+        assert_eq!(after_end, 0, "nothing after the end");
+        assert!((12_000..20_000).contains(&samples), "0.8 s of voice and a little quiet, not {samples}");
+    }
+
+    /// Google hangs up now and then. The next connection names the old
+    /// talk, and the user sees nothing of it.
+    #[test]
+    fn a_cut_line_is_taken_up_again() {
+        use tungstenite::Message;
+        let (url, first) = quick_gemini(|ws, setup| {
+            for part in [
+                r#"{"sessionResumptionUpdate":{"newHandle":"talk-7","resumable":true}}"#,
+                r#"{"goAway":{"timeLeft":"50s"}}"#,
+            ] {
+                ws.send(Message::Text(part.into())).unwrap();
+            }
+            while ws.read().is_ok() {}
+            setup["setup"]["sessionResumption"].clone()
+        });
+        let mut early = super::Early::default();
+        let (outcome, _) = talk(&url, 0, 40, &mut early);
+        assert!(matches!(outcome, super::AttemptOutcome::Cut), "it changes over by itself");
+        assert_eq!(first.join().unwrap(), serde_json::json!({}));
+        let (url, second) = quick_gemini(|ws, setup| {
+            while ws.read().is_ok() {}
+            setup["setup"]["sessionResumption"]["handle"].clone()
+        });
+        let (_, events) = talk(&url, 0, 5, &mut early);
+        assert_eq!(second.join().unwrap(), "talk-7");
+        assert!(events.iter().all(|e| e == "Listening" || e.contains("stopped") || e == "Stopped"), "{events:?}");
     }
 
     #[test]
@@ -2254,7 +2628,7 @@ mod tests {
                 stop_later.store(true, Ordering::SeqCst);
             });
             let on_event: EventFn = Arc::new(|_| {});
-            let mut early = Early { words: Vec::new(), again: 1 };
+            let mut early = Early { again: 1, ..Default::default() };
             let outcome = run_attempt(
                 LIVE_MODEL, &url, "", &adapter, Replies { on_pc: true, quiet: false }, &on_event,
                 &stop, &HoldToTalk::default(), &mut early, &Arc::new(AtomicBool::new(false)),

@@ -56,6 +56,7 @@ class OverlayState {
     this.errorText,
     this.brainState = BubbleBrainState.idle,
     this.notchAvoid = true,
+    this.muted = false,
   });
 
   final bool supported;
@@ -82,6 +83,9 @@ class OverlayState {
 
   /// Keep the bubble below the camera notch / status bar.
   final bool notchAvoid;
+
+  /// The user muted the talk that runs.
+  final bool muted;
 
   bool get bubbleVisible => mode != OverlayMode.off;
 
@@ -113,6 +117,7 @@ class OverlayState {
       },
       // Older native builds always avoided the notch.
       notchAvoid: map['notchAvoid'] != false,
+      muted: map['muted'] == true,
     );
   }
 }
@@ -146,6 +151,9 @@ enum OverlayAction {
   /// The PC's yes/no question was answered on the bubble.
   confirmYes,
   confirmNo,
+
+  /// Mute or Unmute was tapped on the bubble's panel.
+  muteChanged,
 
   /// Android moved to another network (Wi-Fi, mobile data, none).
   networkChanged,
@@ -219,6 +227,7 @@ class OverlayService {
             'resumeRequested' => OverlayAction.resumeRequested,
             'confirmYes' => OverlayAction.confirmYes,
             'confirmNo' => OverlayAction.confirmNo,
+            'muteChanged' => OverlayAction.muteChanged,
             _ => OverlayAction.stateChanged,
           };
           if (!_actions.isClosed) _actions.add(action);
@@ -239,6 +248,11 @@ class OverlayService {
       _state = OverlayState.fromMap(result);
     }
     return _state;
+  }
+
+  /// The language of the floating button, notifications and widget.
+  Future<void> setLanguage({required bool bangla}) async {
+    await _invoke<bool>('setLanguage', {'bangla': bangla});
   }
 
   Future<bool> openOverlaySettings() async =>
@@ -276,6 +290,11 @@ class OverlayService {
 
   /// End the current voice session; bubble/armed state stays.
   Future<bool> stopTalk() async => await _invoke<bool>('stopTalk') ?? false;
+
+  /// Silence instead of the user's voice, until the talk ends.
+  Future<void> setMuted(bool muted) async {
+    await _invoke<bool>('setMuted', {'muted': muted});
+  }
 
   /// Everything off: session, listening, bubble, service.
   Future<bool> stopAll() async => await _invoke<bool>('stopAll') ?? false;
@@ -347,10 +366,12 @@ class OverlayService {
   Future<bool> showNoticeNotification({
     required String title,
     required String body,
+    Uint8List? picture,
   }) async =>
       await _invoke<bool>('showNoticeNotification', {
         'title': title,
         'body': body,
+        'picture': ?picture,
       }) ??
       false;
 

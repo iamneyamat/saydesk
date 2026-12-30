@@ -1,0 +1,126 @@
+// Home: tell the PC what to do, and see what it is doing.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Section, Card, Field, PrimaryButton, GhostButton, DangerButton, TextButton, ActivityRow, EmptyState, Hint, Line, SettingRow } from "../controls.slint";
+import { NowBar } from "../now.slint";
+import { Desk } from "../state.slint";
+
+export component HomePage inherits Page {
+    title: !Desk.live-on ? @tr("What should this PC do?")
+        : Desk.live-muted ? @tr("Muted") : Words.say(Desk.live-state);
+    VerticalLayout {
+        spacing: 16px;
+        Rectangle {
+            height: 52px;
+            border-radius: Brand.r-md;
+            background: Theme.field;
+            border-width: words.has-focus ? 2px : 1px;
+            border-color: words.has-focus ? Theme.accent : Theme.border;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 4px;
+                spacing: 8px;
+                words := Field {
+                    bare: true;
+                    size: 16px;
+                    placeholder-text: @tr("Type here, or press Talk");
+                    horizontal-stretch: 1;
+                    accepted(text) => {
+                        if (text != "") { Desk.desk-command(text); }
+                        self.text = "";
+                    }
+                }
+                // One button: it does what can be done now.
+                if words.text != "": PrimaryButton {
+                    text: @tr("Run");
+                    clicked => {
+                        Desk.desk-command(words.text);
+                        words.text = "";
+                    }
+                }
+                if words.text == "" && !Desk.live-on: PrimaryButton {
+                    text: @tr("Talk");
+                    has-icon: true;
+                    icon: @image-url("../icons/mic.svg");
+                    clicked => { Desk.desk-mic(); }
+                }
+                if words.text == "" && Desk.live-on: GhostButton {
+                    text: Desk.live-muted ? @tr("Unmute") : @tr("Mute");
+                    clicked => { Desk.live-mute(); }
+                }
+                if words.text == "" && Desk.live-on: DangerButton {
+                    text: @tr("Stop");
+                    clicked => { Desk.desk-mic(); }
+                }
+            }
+        }
+        if Desk.set-private-mode || Desk.set-dry-run || Desk.set-annotate-only: Hint {
+            text: Desk.set-private-mode ? @tr("Private mode is on. Nothing goes to a cloud AI.")
+                : Desk.set-dry-run ? @tr("Dry run is on. Steps are shown, nothing is done.")
+                : @tr("Show-me mode is on. Places are marked, not clicked.");
+            color: Theme.warning;
+        }
+        if Desk.loop-active || Desk.current-task != "": Card {
+            NowBar { }
+            if Desk.loop-active: Hint {
+                text: @tr("Type above to change the job. Press Esc twice to stop.");
+            }
+        }
+    }
+    if !Desk.running: SettingRow {
+        title: @tr("SayDesk is stopped");
+        desc: @tr("Your phone cannot reach this PC now.");
+        PrimaryButton {
+            text: @tr("Start again");
+            clicked => { Desk.start-stop(); }
+        }
+    }
+    if Desk.timers.length > 0: Section {
+        title: @tr("Timers");
+        for t in Desk.timers: HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: t.label != "" ? t.label : @tr("Timer");
+                color: Theme.text-2;
+                font-size: Brand.t-body;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            Hint { text: Words.say(t.remaining); }
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton {
+                text: @tr("Cancel all timers");
+                clicked => { Desk.cancel-timers(); }
+            }
+        }
+    }
+    VerticalLayout {
+        HorizontalLayout {
+            Text {
+                text: @tr("Lately");
+                color: Theme.text;
+                font-size: Brand.t-heading;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if Desk.activity.length > 0: TextButton {
+                text: @tr("All history");
+                clicked => { Desk.page = 5; }
+            }
+        }
+        if Desk.activity.length == 0: EmptyState {
+            title: @tr("Nothing yet");
+            desc: @tr("Try typing: open Chrome. Or connect your phone and say it from there.");
+            action-text: @tr("Connect a phone");
+            action => { Desk.page = 1; }
+        }
+        for item[i] in Desk.activity: VerticalLayout {
+            // The newest eight; the rest is in History.
+            if i < 8: ActivityRow { item: item; }
+            if i < 7 && i < Desk.activity.length - 1: Line { }
+        }
+    }
+}

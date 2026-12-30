@@ -8,9 +8,8 @@
 //! forward, exactly like Next, but records that the step was
 //! skipped; it never exits either.
 
-/// Welcome/guideline, Connect AI, voice/mic test, theme, floating
-/// style, phone pair QR, practice.
-pub const STEP_COUNT: i32 = 7;
+/// AI, voice, look, phone, try it.
+pub const STEP_COUNT: i32 = 5;
 pub const LAST_STEP: i32 = STEP_COUNT - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +57,7 @@ impl WizardFlow {
     /// An in-step action (connect a provider, start/stop the mic
     /// test, copy the pairing code, pick a theme...). It must not
     /// navigate anywhere: same step, still open, not done.
+    #[cfg(test)]
     pub fn stay(&mut self) {
         // Deliberately no state change. Named so call sites and
         // tests state the invariant instead of assuming it.
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn next_walks_through_all_seven_steps_without_exiting() {
+    fn next_walks_through_all_steps_without_exiting() {
         let mut flow = open_at(0);
         for expected in 1..=LAST_STEP {
             assert!(flow.next(), "next from step {}", expected - 1);
@@ -133,19 +133,17 @@ mod tests {
 
     #[test]
     fn connect_ai_action_stays_on_its_step() {
-        // Regression: welcome -> Next -> Connect AI -> connect used
+        // Regression: Connect AI -> connect used
         // to close the wizard and mark setup done, losing every
         // remaining step.
         let mut flow = open_at(0);
-        assert!(flow.next());
-        assert_eq!(flow.step, 1, "Connect AI step");
         flow.stay(); // connecting a provider inside the step
         assert!(flow.open);
-        assert_eq!(flow.step, 1);
+        assert_eq!(flow.step, 0);
         assert!(!flow.done);
         // And the rest of setup is still reachable afterwards.
         assert!(flow.next());
-        assert_eq!(flow.step, 2, "voice/mic test is next");
+        assert_eq!(flow.step, 1, "the microphone is next");
     }
 
     #[test]
@@ -174,7 +172,7 @@ mod tests {
 
     #[test]
     fn skip_advances_one_step_and_records_it_without_exiting() {
-        let mut flow = open_at(1); // Connect AI
+        let mut flow = open_at(1);
         assert!(flow.skip());
         assert_eq!(flow.step, 2);
         assert!(flow.skipped[1]);
@@ -214,18 +212,16 @@ mod tests {
     #[test]
     fn full_run_mixed_next_skip_back_then_finish() {
         let mut flow = open_at(0);
-        assert!(flow.next()); // guideline -> Connect AI
         flow.stay(); // connect inside the step
-        assert!(flow.next()); // -> voice/mic test
-        assert!(flow.back()); // back to Connect AI
-        assert_eq!(flow.step, 1);
-        assert!(flow.skip()); // skip Connect AI this time
-        assert!(flow.skip()); // skip voice/mic test
-        assert_eq!(flow.step, 3, "theme");
-        assert!(flow.next()); // floating style
-        assert!(flow.next()); // phone pair QR
+        assert!(flow.next()); // -> voice
+        assert!(flow.back()); // back to AI
+        assert_eq!(flow.step, 0);
+        assert!(flow.skip()); // skip AI this time
+        assert!(flow.skip()); // skip voice
+        assert_eq!(flow.step, 2, "look");
+        assert!(flow.next()); // -> phone
         flow.stay(); // showing/copying the QR stays put
-        assert!(flow.next()); // practice
+        assert!(flow.next()); // -> try it
         assert_eq!(flow.step, LAST_STEP);
         assert!(flow.open && !flow.done);
         assert!(flow.finish());

@@ -39,6 +39,7 @@ final _png = base64Decode(
 Future<_RecordingController> _pumpLive(WidgetTester tester) async {
   final controller = _RecordingController();
   controller.debugSetFrame(_png, 1920, 1080);
+  controller.debugMarkConnected();
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(body: LiveTab(controller: controller)),

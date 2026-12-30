@@ -12,6 +12,7 @@ pub fn launch(app: &Weak<AppWindow>) {
         let result = providers::quiet_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", include_str!("ink.ps1")])
             .env("SAYDESK_INK_OWNER", std::process::id().to_string())
+            .env("SAYDESK_INK_LANG", crate::language::current())
             .env_remove("SAYDESK_INK_TEST")
             .status();
         OPEN.store(false, Ordering::Release);

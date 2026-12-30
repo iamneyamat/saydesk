@@ -64,6 +64,9 @@ pub fn dispatch() -> Option<i32> {
         }
         "doctor" => Some(doctor()),
         "mcp" => Some(crate::mcp::run_stdio()),
+        // Not in the help: mcp.rs starts it to ask the person here.
+        #[cfg(feature = "core")]
+        "ask-user" => Some(crate::ask::run_window()),
         "try" => {
             let (yes, text) = parse_try_args(&rest[1..]);
             if text.trim().is_empty() {
@@ -284,7 +287,7 @@ pub fn doctor() -> i32 {
                     Level::Fail,
                     "Custom provider",
                     &format!(
-                        "{} is set up ({}, model {}) but no API key is saved, so it cannot run. Paste the key in Connect AI.",
+                        "{} is set up ({}, model {}) but no API key is saved, so it cannot run. Paste the key under AI.",
                         s.provider_name(),
                         s.base_url,
                         s.model
@@ -311,7 +314,7 @@ pub fn doctor() -> i32 {
         r.line(
             Level::Warn,
             "Local model (Ollama)",
-            "not installed (optional). Connect AI can guide the one-click local model.",
+            "not installed (optional). The AI page in SayDesk can download a local model.",
         );
     }
 

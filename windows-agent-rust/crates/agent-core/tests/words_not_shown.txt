@@ -1,0 +1,258 @@
+A request must be a JSON object.
+Action is not in the safe list.
+Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Sy
+Android Studio
+Annotated "{}" on screen (circle + label) instead of clicking, as aske
+Antigravity CLI
+App name, e.g. chrome
+AppData\Local\Programs\{}\{}.exe
+AppData\Roaming\Microsoft\Windows\Start Menu\Programs
+AppData\Roaming\npm\{}.cmd
+Bad Request
+Battery {}%
+Battery {}%{}.
+Bearer {}
+C:\ProgramData\Microsoft\Windows\Start Menu\Programs
+Cancelled by the user's updated instruction.
+ChatGPT sign-in
+Clarification question is missing or too long.
+Claude (OpenAI-compatible)
+Claude API
+Claude Code
+Click button must be left, right or middle.
+Click coordinates must be on the 0-1000 screenshot grid.
+Click target is missing or too long.
+Clipboard Viewer Ignore
+Code.exe
+Command '{}' is not allowed in the brain loop.
+Command Prompt
+Connected{}. ChatGPT plan is on for this app.
+Control Panel
+Could not reach
+CreateWaitableTimer failed: {}
+DPAPI failed: {}
+Dark mode turned {}.
+Double click
+Downscale to this width
+Drag coordinates must be on the 0-1000 screenshot grid.
+Drag target is missing or too long.
+Drawing works only during a job.
+Dry run: this step was NOT executed. Assume it worked and give the nex
+Dry run: {}
+Explicit file/folder path
+Explicit file/folder path to zip
+File Explorer
+File name to search for
+Final message is too long.
+Find "{}" in this screenshot. Reply with ONLY JSON: {"x":0-1000,"y":0-
+Floating bar
+Folder name
+Folder name (downloads, documents) or full path
+Follow cursor
+Found {} file{} for '{}'.
+From phone{}
+Full path, if known
+GET /auth/callback?state=test&client_id=sample&code=example HTTP/1.1r
+Gemini (OpenAI-compatible)
+Gemini Live
+Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress
+HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths
+HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths
+HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths
+HMAC accepts any key length
+HTTP/1.1 {} OKr⏎Content-Type: text/html; charset=utf-8r⏎Content-Length
+HTTP/1.1 {} {}r⏎Content-Type: {}r⏎Content-Length: {}r⏎Connection: clos
+HTTP/1.1 {}r⏎Content-Length: 0r⏎Connection: closer⏎r
+I have done this before. Run the saved steps?{}⏎{}
+LM Studio (this PC)
+Level 0-100 for set
+Live voice starting.
+Local server (this PC, vLLM-style)
+Local\SayDesk.App
+Local\SayDesk.Question
+Local\SayDesk.Show
+Local\SayDesk.Test.{}
+Maximum results
+Media Player
+Method not found: {}
+Microsoft Edge
+Microsoft Store
+Microsoft Teams
+Microsoft.Paint_8wekyb3d8bbwe!App
+Microsoft.ScreenSketch_8wekyb3d8bbwe!App
+Microsoft.Windows.Photos_8wekyb3d8bbwe!App
+Microsoft.WindowsAlarms_8wekyb3d8bbwe!App
+Microsoft.WindowsCalculator_8wekyb3d8bbwe!App
+Microsoft.WindowsCamera_8wekyb3d8bbwe!App
+Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+Microsoft.WindowsStore_8wekyb3d8bbwe!App
+Microsoft.WindowsTerminal_8wekyb3d8bbwe!App
+Name, kind or "latest", e.g. latest pdf
+Never fill a password box; the user must type it.
+New name
+No Content
+Not Found
+Not clicked: at that place is "{}", not "{}". Use the number from the
+Not found.
+Not run. The target, focus or instructions changed. Recheck the curren
+Not run: the text was typed in the step before. Look at the screen. If
+Not run: you moved the mouse, so I paused instead of clicking.
+Not typed: the text the user asked for is already there. Do not type a
+Notch pill
+Number {} is no box to write in. Fill needs a "box".
+OBS Studio
+OS randomness unavailable for pairing code
+OS randomness unavailable for session id
+Ollama (this PC)
+Parent path (default: home)
+Parse error: not valid JSON
+Paused because you took the mouse/keyboard; this step was not run. Re-
+Positive scrolls up/right, negative down/left
+Program Manager
+Programs/ClaudeCode/claude.exe
+Question: {}
+Queue full. Ask the user to review one complete task.
+Rejected by safety check: {} Choose a different action.
+Reminder label
+Remove-ItemProperty -Path 'Registry::{}' -Name RemotePcAgent -ErrorAct
+Remove-ItemProperty -Path 'Registry::{}' -Name SayDesk -ErrorAction Si
+Reply with one word.
+Reply with only: OK
+Routine/app name
+SayDesk MCP server ready on stdio ({} tools). SayDesk asks at this PC
+SayDesk controls the user's Windows PC through named catalog actions o
+SayDesk could not show its question on this PC, so nothing was done.
+SayDesk is waiting for the person at the PC to answer a question. Try
+Screenshot failed ({}). You cannot see the screen this step.
+Scripted planner only works in the brain loop.
+Seconds from now
+Set-ItemProperty -Path 'Registry::{}' -Name AppsUseLightTheme -Value {
+Set-ItemProperty -Path 'Registry::{}' -Name SayDesk -Value {}
+SetWaitableTimer failed: {}
+Snipping Tool
+SnippingTool.exe
+Task Manager
+Text to find
+Text to put on the clipboard
+Text to type into the focused field
+That step cannot run on the PC.
+The app name
+The file or folder
+The folder name
+The key
+The named control is outside the expected target. Check the screen aga
+The new name
+The person at the PC said no or did not answer, so nothing was done. D
+The screen did not change / the same action repeated. That route is st
+The screen is hidden for privacy right now (sensitive screen). You can
+The text to copy
+The text to type
+The user changed the goal mid-task from "{}" to "{}". Work on the new
+The window in front is now "{}".
+There is no number {} in the list.
+This PC cannot fill boxes by number.
+This PC cannot find things by number.
+This SayDesk build has no real core (mock-only), so MCP actions cannot
+Three steps failed in a row. Do not repeat the same route. Try a diffe
+Timer id (omit to cancel all)
+Top bar
+URL to open in the browser
+USER'S STANDING INSTRUCTIONS (follow these preferences unless they con
+Unknown SayDesk action '{}'. Call tools/list for the available actions
+User answered: {}
+VS Code
+Vercel AI Gateway
+Volume is {}%{}.
+Wait must be 0-60 seconds.
+Wait-for-window needs a window or app name.
+Wait-for-window timeout must be 1-120 seconds.
+What to find and click, e.g. the Save button
+What to search for
+Where to click
+Whisper Base
+Whisper Bengali
+Whisper Small
+Wi-Fi is on and connected{}.
+Wi-Fi turned {}.
+Windows Terminal
+You are the brain of SayDesk. You control a Windows PC one step at a t
+You are the brain of SayDesk. You operate a Windows PC for its owner,
+You locate UI elements in screenshots.
+{} (error: {})
+{} I will continue when you stop, or press resume.
+{} Press Sign in again if this keeps happening.
+{} Reconnecting now.
+{} Starting the Windows dictation fallback...
+{} The dictation fallback also could not run: {} Press Talk to try Gem
+{} Then it stopped: {}
+{} Trying again in {} s.
+{} Trying the backup model {}...
+{} You already did this at step {}, and it worked. Do not repeat what
+{} Your previous connection was kept.
+{} [{} chars]
+{} bytes
+{} click done{}.
+{} could not be {}.
+{} did not come to the front in {} seconds; the window in front is "{}
+{} hour{}
+{} is busy (error {}). Trying again in {} second{}...
+{} is missing.
+{} marks are on the user's screen now. You do not see them in the scre
+{} minute{}
+{} models found{}. Pick one below, then press Test and save.
+{} second{}
+{} u{} PC is locked
+{} u{} PC is sleeping
+{} {} {}s of speech in {}s: {}
+{}, now {}%{}.
+{}. Example: {}
+{}.bin
+{}.exe
+{}.jpg
+{}; shell: {}
+{}[key hidden]{}
+{}⏎⏎USER'S STANDING RULES (from Settings; follow these when choosing h
+{}⏎⏎You just answered: "{}"⏎That was not usable ({}). Reply with ONE J
+Drawing works only in the real app.
+These marks are not right: {}
+{} marks are on the user's screen now. You do not see them in the pict
+{} It was opened while the user was still talking.
+A script that {} never runs.
+Files cannot be looked at here.
+Not run: that picture was a file, not the screen. The screen comes wit
+Scripts cannot run here.
+The next picture you get is {}.
+The picture you see now is the file {}, not the screen.
+The script is empty or longer than 30000 letters.
+Before you finish, go through the user's words once more, part by part
+Say the names in their order, like File > Save as.
+There is no number {}. Ask for the list again.
+This window does not tell the names of its parts. Use the picture.
+I do not know how to draw "{}" by myself. Call draw_picture again with
+Not clicked: {}, and nothing here is called "{}". What is near it:⏎{}C
+Nothing here is called "{}".{} What is here now:⏎{}
+{} things. Number, kind, name, place (0-1000):⏎{}
+A circle has no size.
+A path goes on after its end.
+A path has a number that cannot be read.
+A path has a sign that cannot be read.
+A path has no d.
+A path has the unknown command {}.
+A rect has no size.
+An arc has a flag that is not 0 or 1.
+Dark red
+The picture has a broken number.
+The picture has no lines. Use path, circle, ellipse, line, polyline, p
+The picture has too many lines. Use fewer.
+The picture is too large. Use fewer lines.
+Write the picture without transform: only plain coordinates.
+Exit code {}, {} s.
+Only .jpg and .png pictures can be looked at. Make one first.
+That picture is too large. Make a smaller one.
+The script could not be written: {}
+{}{}r⏎if ($LASTEXITCODE) { exit $LASTEXITCODE }r
+{}⏎[... {} letters left out ...]⏎{}
+Ended after {} seconds, it was not finished. Give it more "seconds" or
+Own drawing, only lines, on a 0-1000 grid
+What to draw, e.g. cat
+Words to look for

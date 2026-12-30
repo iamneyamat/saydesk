@@ -16,7 +16,7 @@
 
 #define MyAppName "SayDesk"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.4.4"
+  #define MyAppVersion "2.5.0"
 #endif
 #define MyAppExeName "saydesk.exe"
 

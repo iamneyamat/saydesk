@@ -58,6 +58,16 @@ void main() {
     expect(controller.canPoint, isFalse);
   });
 
+  test('Stop ends the work, not the live view', () {
+    controller.setLive(enabled: true);
+    picture();
+    controller.debugHandleEvent(mark);
+    controller.stopAll();
+    expect(controller.liveEnabled, isTrue);
+    expect(controller.frameBytes, isNotNull);
+    expect(controller.annotation, isNull);
+  });
+
   testWidgets('a target expires without another frame', (tester) async {
     picture();
     controller.debugHandleEvent(mark);

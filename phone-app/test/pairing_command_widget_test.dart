@@ -6,12 +6,12 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_pc_agent/l10n/strings.dart';
-import 'package:remote_pc_agent/screens/command_tab.dart';
+import 'package:remote_pc_agent/screens/home_screen.dart';
 import 'package:remote_pc_agent/screens/pairing_screen.dart';
 import 'package:remote_pc_agent/state/app_controller.dart';
 
 void main() {
-  final s = AppStrings.english; // UI is English only
+  final s = AppStrings.english;
 
   Future<AppController> pumpPairing(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1080, 2600);
@@ -23,6 +23,10 @@ void main() {
       MaterialApp(home: PairingScreen(controller: controller)),
     );
     await tester.pump();
+    // The camera first; typing is there for who wants it.
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text(s.orManual));
+    await tester.pump();
     return controller;
   }
 
@@ -31,13 +35,12 @@ void main() {
   ) async {
     await pumpPairing(tester);
 
-    expect(find.text(s.qrEasiest), findsOneWidget);
+    expect(find.text(s.scanQr), findsOneWidget);
     expect(find.text(s.hostHelper), findsOneWidget);
     expect(find.text(s.codeHelper), findsOneWidget);
-    expect(find.text(s.portHelper), findsOneWidget);
 
     // QR-এর কথা manual ঘরগুলোর উপরে।
-    final qrY = tester.getTopLeft(find.text(s.qrEasiest)).dy;
+    final qrY = tester.getTopLeft(find.text(s.scanQr)).dy;
     final hostY = tester.getTopLeft(find.text(s.hostLabel)).dy;
     expect(qrY, lessThan(hostY));
 
@@ -55,7 +58,7 @@ void main() {
   ) async {
     await pumpPairing(tester);
 
-    await tester.tap(find.text(s.connectButton));
+    await tester.tap(find.text(s.connect));
     await tester.pump();
 
     expect(find.text(s.hostEmpty), findsOneWidget);
@@ -70,61 +73,68 @@ void main() {
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), '192.168.0.999');
     await tester.enterText(fields.at(1), '123456');
-    await tester.tap(find.text(s.connectButton));
+    await tester.tap(find.text(s.connect));
     await tester.pump();
 
     expect(find.text(s.hostInvalid), findsOneWidget);
     expect(find.text(s.connectFailed), findsNothing);
   });
 
-  Future<void> pumpCommandTab(WidgetTester tester) async {
+  /// Opens what can be done to the PC, from the bar on top.
+  Future<List<String>> openPcSheet(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1080, 2600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final controller = AppController();
+    final controller = _Recorder()..debugMarkConnected();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: CommandTab(controller: controller)),
-      ),
+      MaterialApp(home: HomeScreen(controller: controller)),
     );
     await tester.pump();
+    await tester.tap(find.text('SayDesk'));
+    await tester.pumpAndSettle();
+    return controller.actions;
   }
 
   testWidgets('Lock চাপলে আগে সাবধান করে, না বললে কিছু পাঠায় না', (
     tester,
   ) async {
-    await pumpCommandTab(tester);
+    final sent = await openPcSheet(tester);
+    await tester.tap(find.text(s.lockPc));
+    await tester.pumpAndSettle();
+    expect(find.text(s.lockTitle), findsOneWidget);
+    expect(find.text(s.lockBody), findsOneWidget);
+
+    await tester.tap(find.text(s.no));
+    await tester.pumpAndSettle();
+    expect(find.text(s.lockBody), findsNothing);
+    expect(sent, isEmpty);
 
     await tester.tap(find.text(s.lockPc));
     await tester.pumpAndSettle();
-
-    expect(find.text(s.lockConfirmTitle), findsOneWidget);
-    expect(find.text(s.lockConfirmBody), findsOneWidget);
-    expect(find.text(s.noButton), findsOneWidget);
-    expect(find.text(s.yesLock), findsOneWidget);
-
-    await tester.tap(find.text(s.noButton));
+    await tester.tap(find.text(s.lockPc).last);
     await tester.pumpAndSettle();
-    expect(find.text(s.lockConfirmBody), findsNothing);
+    expect(sent, ['lock confirmed']);
   });
 
-  testWidgets('Sleep চাপলেও সাবধান করে: phone দিয়ে জাগানো যায় না', (
-    tester,
-  ) async {
-    await pumpCommandTab(tester);
-
+  testWidgets('Sleep চাপলেও সাবধান করে', (tester) async {
+    final sent = await openPcSheet(tester);
     await tester.tap(find.text(s.sleepPc));
     await tester.pumpAndSettle();
-
-    expect(find.text(s.sleepConfirmBody), findsOneWidget);
-    expect(
-      s.sleepConfirmBody.contains('cannot wake it from your phone'),
-      isTrue,
-    );
-
-    await tester.tap(find.text(s.noButton));
+    expect(find.text(s.sleepBody), findsOneWidget);
+    await tester.tap(find.text(s.no));
     await tester.pumpAndSettle();
-    expect(find.text(s.sleepConfirmBody), findsNothing);
+    expect(find.text(s.sleepBody), findsNothing);
+    expect(sent, isEmpty);
   });
+}
+
+class _Recorder extends AppController {
+  final actions = <String>[];
+
+  @override
+  bool sendAction(String action, String logLabel, {bool confirmed = false}) {
+    actions.add(confirmed ? '$action confirmed' : action);
+    return true;
+  }
 }

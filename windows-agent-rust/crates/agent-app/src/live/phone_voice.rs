@@ -27,6 +27,7 @@ pub const MAGIC: &[u8; 4] = b"RPA1";
 pub const KIND_MIC: u8 = 1;
 pub const KIND_REPLY: u8 = 2;
 pub const HEADER_LEN: usize = 16;
+#[cfg(test)]
 pub const MIC_SAMPLES_40MS: usize = 640; // 16 kHz
 pub const REPLY_SAMPLES_40MS: usize = 960; // 24 kHz
 
@@ -182,8 +183,6 @@ impl PhoneVoiceBridge {
                 s.handle.push_phone_audio(PhoneAudioFrame {
                     pcm16: frame.pcm16,
                     sample_rate: 16_000,
-                    seq: frame.seq as u64,
-                    timestamp_ms: 0,
                 });
             }
         }
@@ -196,7 +195,6 @@ impl PhoneVoiceBridge {
             s.handle.stop();
         }
         self.downlink.set_voice_active(false);
-        self.adapter.set_phone_audio_sink(None);
     }
 
     fn stop(&self, session_id: u32, reply_ended: bool) {
@@ -210,7 +208,6 @@ impl PhoneVoiceBridge {
         if let Some(s) = taken {
             s.handle.stop();
             self.downlink.set_voice_active(false);
-            self.adapter.set_phone_audio_sink(None);
             if reply_ended {
                 self.send_state(session_id, "ended", None);
             }
@@ -242,8 +239,8 @@ impl PhoneVoiceBridge {
         let Some(key) = self.secrets.get(KEY_GEMINI) else {
             self.send_error(
                 session_id,
-                "No Gemini key on the PC yet. On the PC, open Connect AI, \
-                 then add your Gemini API key.",
+                "No Gemini key on the PC yet. On the PC, open AI and \
+                 add your Gemini key.",
             );
             return;
         };
@@ -288,7 +285,6 @@ impl PhoneVoiceBridge {
                         if still_current {
                             *bridge.session.lock().unwrap() = None;
                             bridge.downlink.set_voice_active(false);
-                            bridge.adapter.set_phone_audio_sink(None);
                             if ready.load(Ordering::SeqCst) {
                                 bridge.send_state(
                                     session_id,
@@ -396,9 +392,6 @@ impl PhoneVoiceBridge {
             msg["quiet"].as_bool().unwrap_or(false),
             on_event,
         );
-        self.adapter.set_phone_audio_sink(Some(Arc::new(
-            super::SessionPhoneSink(handle.clone()),
-        )));
         *self.session.lock().unwrap() = Some(BridgeSession {
             id: session_id,
             handle,

@@ -1,0 +1,11 @@
+<!-- The SayDesk mark while the app starts. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/launch_mark"
+        android:fillType="evenOdd"
+        android:pathData="M6,2.5h12A4,4 0 0 1 22,6.5v7a4,4 0 0 1 -4,4h-5.2L8.6,21.3a0.9,0.9 0 0 1 -1.5,-0.67V17.5H6a4,4 0 0 1 -4,-4v-7a4,4 0 0 1 4,-4ZM9.1,5.95a0.6,0.6 0 0 0 -0.78,0.78l2.9,7.3a0.6,0.6 0 0 0 1.13,-0.03l0.86,-2.53 2.53,-0.86a0.6,0.6 0 0 0 0.03,-1.13Z" />
+</vector>

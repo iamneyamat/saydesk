@@ -279,7 +279,11 @@ pub fn pong(id: Option<&str>) -> String {
 }
 
 pub fn confirm_ask(id: &str, message: &str) -> String {
-    json!({"type": "confirm", "id": id, "message": message}).to_string()
+    json!({
+        "type": "confirm", "id": id, "message": message,
+        "yes": crate::dispatcher::yes_for_question(message),
+    })
+    .to_string()
 }
 
 pub fn routine_ask(id: &str, message: &str) -> String {
@@ -401,6 +405,51 @@ pub fn lan_ipv4() -> Option<String> {
         return None;
     }
     Some(ip.to_string())
+}
+
+/// The hardware address of the network card this PC is on the home
+/// network with ("AA:BB:CC:DD:EE:FF"). A phone on the same Wi-Fi can
+/// wake the sleeping PC with it.
+#[cfg(windows)]
+pub fn lan_mac() -> Option<String> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersInfo, IP_ADAPTER_INFO};
+    let ip = lan_ipv4()?;
+    let mut size = 0u32;
+    // SAFETY: the first call only asks for the size; the second gets a
+    // buffer of that size, aligned for the struct. The list inside it is
+    // read while the buffer lives.
+    unsafe {
+        GetAdaptersInfo(None, &mut size);
+        let room = (size as usize).div_ceil(std::mem::size_of::<IP_ADAPTER_INFO>()).max(1);
+        let mut buffer = vec![IP_ADAPTER_INFO::default(); room];
+        if GetAdaptersInfo(Some(buffer.as_mut_ptr()), &mut size) != 0 {
+            return None;
+        }
+        let mut next: *const IP_ADAPTER_INFO = buffer.as_ptr();
+        while let Some(card) = next.as_ref() {
+            let mut address: *const _ = &card.IpAddressList;
+            while let Some(one) = address.as_ref() {
+                let text: String = one
+                    .IpAddress
+                    .String
+                    .iter()
+                    .take_while(|c| **c != 0)
+                    .map(|c| *c as u8 as char)
+                    .collect();
+                if text == ip && card.AddressLength == 6 {
+                    let parts: Vec<String> = card.Address[..6].iter().map(|b| format!("{b:02X}")).collect();
+                    return Some(parts.join(":"));
+                }
+                address = one.Next;
+            }
+            next = card.Next;
+        }
+    }
+    None
+}
+#[cfg(not(windows))]
+pub fn lan_mac() -> Option<String> {
+    None
 }
 
 #[cfg(test)]

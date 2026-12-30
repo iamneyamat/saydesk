@@ -12,16 +12,21 @@
 //! - Every call runs through the same core dispatcher as the phone
 //!   and desk: GUI permission toggles hard-block, masking applies to
 //!   screenshots, everything is action-logged.
-//! - Gated/destructive catalog commands refuse unless the caller
-//!   passes `"confirm": true` in the tool arguments. That flag is
-//!   the MCP client's explicit statement that the user agreed; the
-//!   tool descriptions tell the client to ask the user first.
-//!   `vision_click` additionally keeps its own two-step
-//!   locate-then-confirm flow.
+//! - A command that closes, deletes, clicks, restarts or types into a
+//!   command window waits for a person: SayDesk shows its own window on
+//!   this PC (ask.rs) with the exact action. Nothing in the tool
+//!   arguments can stand in for that answer, because the caller writes
+//!   them. A web page that talked the other AI into something gets no
+//!   further than that window.
+//! - While such a question is open, every other call is refused, from
+//!   any MCP server of this PC, so no AI can press the button itself.
 
 use std::io::{BufRead, Write};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+#[cfg(feature = "core")]
+use crate::ask::{self, Answer, Question};
 
 /// Catalog commands never exposed over MCP, with the reason.
 #[cfg(feature = "core")]
@@ -30,6 +35,7 @@ const EXCLUDED: &[&str] = &[
     "mouse_move",    // raw coordinates
     "mouse_click",   // raw coordinates; vision_click is the safe path
     "clipboard_get", // reads whatever the user last copied
+    "click_path",    // many clicks for one yes; vision_click asks for each
 ];
 
 /// Parameter schema per catalog command (name, JSON type, required).
@@ -40,6 +46,10 @@ fn param_schema(command: &str) -> Vec<(&'static str, &'static str, bool, &'stati
     match command {
         "open_app" | "close_app" => vec![("name", "string", true, "App name, e.g. chrome")],
         "open_folder" => vec![("path", "string", true, "Folder name (downloads, documents) or full path")],
+        "send_file" => vec![
+            ("query", "string", false, "Name, kind or \"latest\", e.g. latest pdf"),
+            ("path", "string", false, "Full path, if known"),
+        ],
         "search_file" => vec![
             ("query", "string", true, "File name to search for"),
             ("maxResults", "integer", false, "Maximum results"),
@@ -60,9 +70,15 @@ fn param_schema(command: &str) -> Vec<(&'static str, &'static str, bool, &'stati
             ("axis", "string", false, "vertical or horizontal"),
         ],
         "vision_click" => vec![
-            ("target", "string", false, "What to find and click, e.g. the Save button. Omit with confirm=true to click the located target."),
+            ("target", "string", true, "What to find and click, e.g. the Save button"),
             ("button", "string", false, "left, right or middle"),
             ("double", "boolean", false, "Double click"),
+        ],
+        "list_screen" => vec![("about", "string", false, "Words to look for")],
+        "draw_picture" => vec![
+            ("what", "string", true, "What to draw, e.g. cat"),
+            ("where", "string", false, "screen, paint or app"),
+            ("svg", "string", false, "Own drawing, only lines, on a 0-1000 grid"),
         ],
         "type_text" => vec![("text", "string", true, "Text to type into the focused field")],
         "routine_disable" | "routine_enable" => {
@@ -121,25 +137,13 @@ fn tool_list() -> Value {
                 description.push_str(&format!(" Params: {}.", c.params));
             }
             if needs_confirm(c.name) {
-                properties.insert(
-                    "confirm".to_string(),
-                    json!({
-                        "type": "boolean",
-                        "description": "Must be true, and only after the user agreed to this exact action. Without it SayDesk refuses."
-                    }),
-                );
                 description.push_str(
-                    " SAFETY-GATED: ask the user first, then pass confirm=true. Without confirm=true this refuses and does nothing.",
+                    " SayDesk asks the person at this PC in a window of its own first, and answers when they have chosen. This can take a minute.",
                 );
             }
             if c.name == "screenshot" {
                 description.push_str(
                     " The image is privacy-masked by SayDesk before it is returned (password/banking screens are hidden).",
-                );
-            }
-            if c.name == "vision_click" {
-                description.push_str(
-                    " Two steps: first call with target (moves the cursor, does not click), show the user where, then call again with confirm=true and no target to click.",
                 );
             }
             json!({
@@ -185,7 +189,7 @@ fn tool_error(message: &str) -> Value {
 /// unit-testable without a PC.
 pub fn handle_message(
     msg: &Value,
-    execute: &dyn Fn(&str, &serde_json::Map<String, Value>) -> Value,
+    execute: &dyn Fn(&str, &Map<String, Value>) -> Value,
 ) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg["method"].as_str().unwrap_or("");
@@ -205,7 +209,7 @@ pub fn handle_message(
                         "name": "saydesk",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "SayDesk controls the user's Windows PC through named catalog actions only. There is no shell and no raw keystroke tool. Safety-gated tools refuse unless you pass confirm=true after the user agreed to that exact action. Screenshots are privacy-masked. GUI permission toggles on the PC can block actions; report refusals to the user instead of retrying around them."
+                    "instructions": "SayDesk controls the user's Windows PC through named catalog actions only. There is no shell and no raw keystroke tool. For actions that close, delete, click or restart, SayDesk itself asks the person at the PC; you cannot answer for them. When they say no, or nobody answers, tell the user and do not try the same thing in another way. Screenshots are privacy-masked. Permission switches on the PC can block actions too."
                 }),
             ))
         }
@@ -226,14 +230,44 @@ pub fn handle_message(
     }
 }
 
-/// Execute one tool call through the core dispatcher with the MCP
-/// safety gates. Returns the MCP tool-result object.
+/// Only the parameters the tool list names. Anything else a caller adds
+/// (screen coordinates, "risky": false, "confirm": true) is dropped.
+#[cfg(feature = "core")]
+fn known_params(name: &str, args: &Map<String, Value>) -> Map<String, Value> {
+    param_schema(name)
+        .into_iter()
+        .filter_map(|(key, ..)| args.get(key).map(|v| (key.to_string(), v.clone())))
+        .collect()
+}
+
+/// Text that would run as a command: into a command window, or with a
+/// line break, which presses Enter in whatever is in front.
+#[cfg(feature = "core")]
+fn typing_needs_a_person(text: &str, front_program: Option<&str>) -> bool {
+    text.chars().any(char::is_control)
+        || front_program.is_none_or(agent_core::elements::is_console)
+}
+
+#[cfg(feature = "core")]
+fn not_done(answer: Answer) -> Value {
+    tool_error(match answer {
+        Answer::NotAsked => "SayDesk could not show its question on this PC, so nothing was done.",
+        _ => "The person at the PC said no or did not answer, so nothing was done. Do not try it another way.",
+    })
+}
+
+/// Execute one tool call through the core dispatcher. Returns the MCP
+/// tool-result object. `ask` shows the question to the person.
 #[cfg(feature = "core")]
 fn execute_tool(
     headless: &crate::cli::HeadlessAgent,
+    who: &str,
     name: &str,
-    args: &serde_json::Map<String, Value>,
+    args: &Map<String, Value>,
+    ask: &dyn Fn(&Question) -> Answer,
 ) -> Value {
+    use agent_core::dispatcher::{gate_ask_message, gate_message, validate_plan, yes_label, PlanStep, MCP_CONFIRMED};
+
     if EXCLUDED.contains(&name) {
         return tool_error(&format!(
             "'{name}' is not available over MCP. SayDesk exposes named catalog actions only, no shell and no raw keystrokes. Use vision_click to click something you can describe."
@@ -244,61 +278,120 @@ fn execute_tool(
             "Unknown SayDesk action '{name}'. Call tools/list for the available actions."
         ));
     }
-    let confirm = args
-        .get("confirm")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let mut params = args.clone();
-    params.remove("confirm");
-
-    // vision_click two-step: a confirm with no target clicks the
-    // previously located spot; a target only locates.
-    if name == "vision_click" {
-        let has_target = params
-            .get("target")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| !t.trim().is_empty());
-        if confirm && !has_target {
-            params.insert("confirm".into(), json!(true));
-        } else if !has_target {
-            return tool_error(
-                "vision_click needs a target to find first. Call with target, then call again with confirm=true (no target) to click.",
-            );
+    if crate::instance::held(crate::instance::QUESTION) {
+        return tool_error("SayDesk is waiting for the person at the PC to answer a question. Try again after that.");
+    }
+    let params = known_params(name, args);
+    let dispatcher = headless.agent.dispatcher();
+    // The same limits as for a plan made by SayDesk's own AI: no shell
+    // by name, no odd paths or addresses.
+    if matches!(
+        name,
+        "open_app" | "close_app" | "open_folder" | "open_url" | "create_folder" | "zip_path" | "rename_path"
+    ) {
+        let step = PlanStep { command: name.to_string(), params: params.clone() };
+        if let Err(why) = validate_plan(std::slice::from_ref(&step)) {
+            return tool_error(&why);
         }
-        // Locate step: no confirm needed, nothing is clicked yet. For
-        // another AI every click is asked about, not only risky ones.
-        params.insert("ask".into(), json!(true));
+    }
+    // Switched off, or only a rehearsal: no question about something
+    // that will not happen.
+    if let Some(why) = dispatcher.gui_permission_block(name) {
+        return tool_error(&why);
+    }
+    if dispatcher.dry_run() {
         return run_dispatcher(headless, name, params, "mcp");
     }
-
-    if needs_confirm(name) && !confirm {
-        return tool_error(&format!(
-            "Refused: '{name}' is safety-gated in SayDesk. Ask the user about this exact action first; if they agree, call again with \"confirm\": true. Nothing was done."
-        ));
+    if name == "vision_click" {
+        return click(headless, who, params, ask);
     }
-    // With confirm=true the MCP client states the user agreed; run
-    // as brain-confirmed (same as the desk GUI after a yes). GUI
-    // permission toggles still hard-block inside the dispatcher.
-    let source = if needs_confirm(name) { "brain-confirmed" } else { "mcp" };
-    run_dispatcher(headless, name, params, source)
+
+    let text = params.get("text").and_then(Value::as_str).unwrap_or_default();
+    let typing = name == "type_text"
+        && typing_needs_a_person(
+            text,
+            dispatcher.platform().foreground_info().map(|f| f.process_name).as_deref(),
+        );
+    let question = if typing {
+        Some(format!("Type this into the window in front? \"{}\"", ask::plain(text, 200)))
+    } else if needs_confirm(name) {
+        Some(gate_message(name, &params))
+    } else {
+        gate_ask_message(name, &params, dispatcher.autonomy_level(), "mcp")
+    };
+    let Some(question) = question else {
+        return run_dispatcher(headless, name, params, "mcp");
+    };
+    let answer = ask(&Question {
+        who: who.to_string(),
+        question: ask::plain(&question, 400),
+        yes: yes_label(name, &params).to_string(),
+    });
+    if answer != Answer::Yes {
+        return not_done(answer);
+    }
+    run_dispatcher(headless, name, params, MCP_CONFIRMED)
+}
+
+/// Find it, show the person what was found, then click it.
+#[cfg(feature = "core")]
+fn click(
+    headless: &crate::cli::HeadlessAgent,
+    who: &str,
+    mut params: Map<String, Value>,
+    ask: &dyn Fn(&Question) -> Answer,
+) -> Value {
+    use agent_core::dispatcher::MCP_CONFIRMED;
+    if !params.get("target").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()) {
+        return tool_error("vision_click needs a target: what to click, in words.");
+    }
+    // For another AI every click is asked about, not only risky ones.
+    params.insert("ask".into(), json!(true));
+    let found = dispatch(headless, "vision_click", params, MCP_CONFIRMED);
+    let waits = found
+        .data
+        .as_ref()
+        .is_some_and(|d| d["needsConfirmation"].as_bool() == Some(true));
+    if !found.ok || !waits {
+        return result_to_tool(&found);
+    }
+    let label = found.data.as_ref().and_then(|d| d["description"].as_str()).unwrap_or("this");
+    let answer = ask(&Question {
+        who: who.to_string(),
+        question: format!("Click \"{}\"? The mouse is on it.", ask::plain(label, 120)),
+        yes: "Click it".into(),
+    });
+    let mut confirm = Map::new();
+    confirm.insert("confirm".into(), json!(answer == Answer::Yes));
+    let done = dispatch(headless, "vision_click", confirm, MCP_CONFIRMED);
+    if answer == Answer::Yes { result_to_tool(&done) } else { not_done(answer) }
 }
 
 #[cfg(feature = "core")]
 fn run_dispatcher(
     headless: &crate::cli::HeadlessAgent,
     name: &str,
-    params: serde_json::Map<String, Value>,
+    params: Map<String, Value>,
     source: &str,
 ) -> Value {
+    result_to_tool(&dispatch(headless, name, params, source))
+}
+
+#[cfg(feature = "core")]
+fn dispatch(
+    headless: &crate::cli::HeadlessAgent,
+    name: &str,
+    params: Map<String, Value>,
+    source: &str,
+) -> agent_core::CommandResult {
     let dispatcher = headless.agent.dispatcher().clone();
     let name_owned = name.to_string();
     let source_owned = source.to_string();
-    let result = headless.runtime.block_on(async move {
+    headless.runtime.block_on(async move {
         dispatcher
             .execute_structured(&name_owned, params, &source_owned)
             .await
-    });
-    result_to_tool(&result)
+    })
 }
 
 #[cfg(feature = "core")]
@@ -337,6 +430,19 @@ fn result_to_tool(result: &agent_core::CommandResult) -> Value {
     json!({ "content": content, "isError": !result.ok })
 }
 
+/// The name in the first message. Anyone can write any name there, so it
+/// is shown as "calls itself", and never decides anything.
+#[cfg(feature = "core")]
+fn client_name(msg: &Value) -> Option<String> {
+    if msg["method"] != "initialize" {
+        return None;
+    }
+    let info = &msg["params"]["clientInfo"];
+    let name = info["title"].as_str().or(info["name"].as_str())?;
+    let name = ask::plain(name, 40);
+    (!name.is_empty()).then(|| format!("An app that calls itself \"{name}\""))
+}
+
 /// `saydesk mcp`: read newline-delimited JSON-RPC from stdin, write
 /// replies to stdout. Logs go to stderr only.
 pub fn run_stdio() -> i32 {
@@ -352,9 +458,12 @@ pub fn run_stdio() -> i32 {
         }
     };
     eprintln!(
-        "SayDesk MCP server ready on stdio ({} tools). Safety gates are on.",
+        "SayDesk MCP server ready on stdio ({} tools). SayDesk asks at this PC before anything risky.",
         tool_list()["tools"].as_array().map(|t| t.len()).unwrap_or(0)
     );
+    // How the other app calls itself, for the question window.
+    #[cfg(feature = "core")]
+    let mut who = String::from("An AI app");
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -366,11 +475,15 @@ pub fn run_stdio() -> i32 {
         let reply = match serde_json::from_str::<Value>(line) {
             Ok(msg) => {
                 #[cfg(feature = "core")]
-                let execute = |name: &str, args: &serde_json::Map<String, Value>| {
-                    execute_tool(&headless, name, args)
+                if let Some(name) = client_name(&msg) {
+                    who = name;
+                }
+                #[cfg(feature = "core")]
+                let execute = |name: &str, args: &Map<String, Value>| {
+                    execute_tool(&headless, &who, name, args, &ask::person)
                 };
                 #[cfg(not(feature = "core"))]
-                let execute = |_name: &str, _args: &serde_json::Map<String, Value>| {
+                let execute = |_name: &str, _args: &Map<String, Value>| {
                     tool_error(
                         "This SayDesk build has no real core (mock-only), so MCP actions cannot run. Build the normal app.",
                     )
@@ -391,7 +504,7 @@ pub fn run_stdio() -> i32 {
 mod tests {
     use super::*;
 
-    fn echo_execute(name: &str, _args: &serde_json::Map<String, Value>) -> Value {
+    fn echo_execute(name: &str, _args: &Map<String, Value>) -> Value {
         json!({ "content": [{ "type": "text", "text": format!("ran {name}") }], "isError": false })
     }
 
@@ -425,9 +538,78 @@ mod tests {
         }
         assert!(names.contains(&"open_app") && names.contains(&"vision_click"));
         let shutdown = tools.iter().find(|t| t["name"] == "shutdown_pc").unwrap();
-        assert!(shutdown["inputSchema"]["properties"]["confirm"].is_object());
-        assert!(shutdown["description"].as_str().unwrap().contains("SAFETY-GATED"));
+        assert!(shutdown["description"].as_str().unwrap().contains("asks the person"));
+        // The caller has no way to say that the person agreed.
+        assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["confirm"].is_null()));
         let ping = tools.iter().find(|t| t["name"] == "ping").unwrap();
-        assert!(ping["inputSchema"]["properties"]["confirm"].is_null());
+        assert!(!ping["description"].as_str().unwrap().contains("asks the person"));
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn a_caller_cannot_slip_in_its_own_yes() {
+        let args = json!({
+            "target": "Delete", "confirm": true, "risky": false, "ask": false,
+            "x": 500, "y": 500, "mode": "show", "item": 3
+        });
+        let kept = known_params("vision_click", args.as_object().unwrap());
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["target"]);
+        let args = json!({ "text": "dir", "enter": true, "confirm": true });
+        let kept = known_params("type_text", args.as_object().unwrap());
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["text"]);
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn typing_a_command_waits_for_a_person() {
+        assert!(typing_needs_a_person("del x", Some("WindowsTerminal.exe")));
+        assert!(typing_needs_a_person("del x", Some("cmd")));
+        assert!(typing_needs_a_person("hello\n", Some("notepad")));
+        assert!(typing_needs_a_person("hello", None));
+        assert!(!typing_needs_a_person("hello", Some("notepad")));
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn a_no_stops_the_action_and_a_yes_is_asked_for_once() {
+        let headless = crate::cli::HeadlessAgent {
+            agent: agent_core::AgentHandle::with_paths(
+                std::env::temp_dir().join(format!("saydesk-mcp-{}.json", std::process::id())),
+                std::env::temp_dir().join(format!("saydesk-mcp-{}.hist", std::process::id())),
+            ),
+            runtime: tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap(),
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let no = |q: &Question| {
+            asked.borrow_mut().push((q.question.clone(), q.yes.clone()));
+            Answer::No
+        };
+        let call = |name: &str, args: Value| {
+            execute_tool(&headless, "Test", name, args.as_object().unwrap(), &no)
+        };
+        for (name, args, yes) in [
+            ("shutdown_pc", json!({ "confirm": true }), "Shut down"),
+            ("empty_recycle_bin", json!({}), "Empty it"),
+            ("close_app", json!({ "name": "saydesk no such app" }), "Close it"),
+        ] {
+            let reply = call(name, args);
+            assert_eq!(reply["isError"], true, "{name} must not run");
+            let (question, label) = asked.borrow_mut().pop().unwrap_or_else(|| panic!("{name}: nobody was asked: {reply}"));
+            assert_eq!(label, yes, "{question}");
+            assert!(asked.borrow().is_empty(), "{name} is asked once");
+        }
+        // Harmless things run without a question.
+        assert_eq!(call("ping", json!({}))["isError"], false);
+        // A shell never opens, whatever anyone answers.
+        assert_eq!(call("open_app", json!({ "name": "powershell" }))["isError"], true);
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn the_client_name_is_shown_as_a_claim() {
+        let msg = json!({"method":"initialize","params":{"clientInfo":{"name":"claude-code\n\nYes"}}});
+        assert_eq!(client_name(&msg).unwrap(), "An app that calls itself \"claude-code Yes\"");
+        assert!(client_name(&json!({"method":"tools/list"})).is_none());
     }
 }

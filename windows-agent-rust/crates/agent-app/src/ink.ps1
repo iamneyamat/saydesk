@@ -2,7 +2,9 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 $window = New-Object Windows.Window
-$window.Title = 'SayDesk screen pen'
+$bangla = $env:SAYDESK_INK_LANG -eq 'bn'
+function Say($english, $spoken) { if ($bangla) { $spoken } else { $english } }
+$window.Title = Say 'SayDesk pen' 'SayDesk pen'
 $window.WindowStyle = 'None'
 $window.ResizeMode = 'NoResize'
 $window.AllowsTransparency = $true
@@ -22,7 +24,7 @@ $ink.DefaultDrawingAttributes.FitToCurve = $true
 $ink.DefaultDrawingAttributes.IgnorePressure = $true
 $ink.DefaultDrawingAttributes.Width = 5
 $ink.DefaultDrawingAttributes.Height = 5
-$ink.DefaultDrawingAttributes.Color = '#FF375F'
+$ink.DefaultDrawingAttributes.Color = '#FF453A'
 [void]$grid.Children.Add($ink)
 $panel = New-Object Windows.Controls.StackPanel
 $panel.Orientation = 'Horizontal'
@@ -31,28 +33,54 @@ $box = New-Object Windows.Controls.Viewbox
 $box.StretchDirection = 'DownOnly'
 $box.Child = $panel
 $tray.Child = $box
-$tray.CornerRadius = 16
-$tray.Padding = '8,6,8,6'
-$tray.Background = '#F8121521'
-$tray.BorderBrush = '#65677C'
+$tray.CornerRadius = 10
+$tray.Padding = '6'
+$tray.Background = '#1D1F22'
+$tray.BorderBrush = '#303438'
 $tray.BorderThickness = 1
 $tray.HorizontalAlignment = 'Left'
 $tray.VerticalAlignment = 'Top'
 [void]$grid.Children.Add($tray)
-function Add-InkButton($name,$fill,$action) {
+# Flat buttons in the colours of the notch. The stock ones turn light blue under the mouse.
+$look = [Windows.Markup.XamlReader]::Parse(@'
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+  <Border x:Name="back" CornerRadius="6" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+          BorderThickness="2" BorderBrush="Transparent">
+    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+  </Border>
+  <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="back" Property="Opacity" Value="0.82"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="back" Property="BorderBrush" Value="#F4F5F5"/></Trigger>
+  </ControlTemplate.Triggers>
+</ControlTemplate>
+'@)
+function Add-InkButton($name,$fill,$action,$dot) {
     $button = New-Object Windows.Controls.Button
-    $button.Content = $name
-    $button.ToolTip = $name
+    $button.Template = $look
     $button.Background = $fill
-    $button.Foreground = 'White'
-    $button.BorderThickness = 0
-    $button.Padding = '11,7,11,7'
-    $button.Margin = 2
-    $button.FontFamily = 'Segoe UI'
+    $button.Foreground = '#F4F5F5'
+    $button.Padding = '10,6,10,6'
+    $button.MinHeight = 36
+    $button.Margin = '1,0,1,0'
+    $button.FontFamily = 'Segoe UI, Nirmala UI'
     $button.FontSize = 14
     $button.Cursor = 'Hand'
+    $button.Content = $name
+    if ($dot) {
+        $mark = New-Object Windows.Shapes.Rectangle
+        $mark.Width = 18; $mark.Height = $dot.height; $mark.Fill = $dot.fill
+        $mark.RadiusX = $dot.round; $mark.RadiusY = $dot.round
+        $button.Content = $mark
+        $button.ToolTip = $name
+    }
+    [Windows.Automation.AutomationProperties]::SetName($button, $name)
     $button.Add_Click($action)
     [void]$panel.Children.Add($button)
+}
+# The tool in the hand has a lighter ground.
+function Show-Tool($index) {
+    foreach ($i in 0..3) { $panel.Children[$i].Background = if ($i -eq $index) { '#3B4045' } else { 'Transparent' } }
 }
 function Select-Ink($colour) {
     $ink.EditingMode = 'Ink'
@@ -72,19 +100,22 @@ function Place-InkTray {
     $y = if ($edge.bottom) { $area.Bottom - $window.Top - $tray.ActualHeight - 18 } else { $area.Top - $window.Top + 18 }
     $tray.Margin = [Windows.Thickness]::new($x, $y, 0, 0)
 }
-Add-InkButton 'Red' '#BD1C45' { Select-Ink '#FF375F' }
-Add-InkButton 'Blue' '#2657C5' { Select-Ink '#2979FF' }
-Add-InkButton 'Highlight' '#63552F' {
+Add-InkButton (Say 'Red pen' 'লাল pen') 'Transparent' { Select-Ink '#FF453A'; Show-Tool 0 } @{fill='#FF453A'; height=18; round=9}
+Add-InkButton (Say 'Blue pen' 'নীল pen') 'Transparent' { Select-Ink '#2F8CFF'; Show-Tool 1 } @{fill='#2F8CFF'; height=18; round=9}
+Add-InkButton (Say 'Highlighter' 'Highlighter') 'Transparent' {
     Select-Ink '#FFE442'
     $ink.DefaultDrawingAttributes.IsHighlighter = $true
     $ink.DefaultDrawingAttributes.Width = 22
     $ink.DefaultDrawingAttributes.Height = 16
-}
-Add-InkButton 'Eraser' '#30344A' { $ink.EditingMode = 'EraseByPoint' }
-Add-InkButton 'Undo' '#30344A' { Undo-Ink }
-Add-InkButton 'Clear' '#30344A' { $ink.Strokes.Clear() }
-Add-InkButton 'Move' '#30344A' { $edge.bottom = !$edge.bottom; Place-InkTray }
-Add-InkButton 'Done (Esc)' '#6647D6' { $window.Close() }
+    Show-Tool 2
+} @{fill='#FFE442'; height=10; round=2}
+Add-InkButton (Say 'Eraser' 'Eraser') 'Transparent' { $ink.EditingMode = 'EraseByPoint'; Show-Tool 3 }
+Add-InkButton (Say 'Undo' 'আগের মতো') 'Transparent' { Undo-Ink }
+Add-InkButton (Say 'Clear' 'সব মুছুন') 'Transparent' { $ink.Strokes.Clear() }
+Add-InkButton (Say 'Move' 'সরান') 'Transparent' { $edge.bottom = !$edge.bottom; Place-InkTray }
+Add-InkButton (Say 'Done (Esc)' 'শেষ (Esc)') '#0E7C7A' { $window.Close() }
+$panel.Children[7].Margin = '7,0,1,0'
+Show-Tool 0
 $window.Add_Loaded({ Place-InkTray; [void]$ink.Focus() })
 $window.Add_PreviewKeyDown({
     param($sender,$e)

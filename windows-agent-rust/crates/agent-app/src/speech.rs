@@ -2,11 +2,11 @@
 //! OpenAI or Groq key. Recording ends by itself when the user stops
 //! talking, and the words run like a typed command. PCM stays in memory.
 use slint::ComponentHandle;
-use super::{live, notch, providers, ui, AppState, AppWindow, LiveState, SharedString, Weak};
+use super::{live, notch, providers, ui, AppState, AppWindow, Desk, LiveState, SharedString, Weak};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, atomic::{AtomicU8, Ordering}};
+use std::sync::{Arc, atomic::{AtomicU32, AtomicU8, Ordering}};
 use std::time::{Duration, Instant};
 
 pub type Recording = Arc<AtomicU8>;
@@ -16,7 +16,7 @@ const LIMIT: usize = 180 * 16000;
 
 fn root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        .unwrap_or_else(|| super::prefs_path().parent().unwrap().to_owned()).join("SayDesk/speech")
+        .unwrap_or_else(|| super::prefs::folder()).join("SayDesk/speech")
 }
 
 fn model(name: &str) -> Option<&'static str> {
@@ -30,14 +30,15 @@ fn ready(id: &str) -> bool {
 
 fn describe(app: &AppWindow, name: &str) {
     app.set_voice_engine(name.into());
+    app.global::<Desk>().set_hears_ahead(ready("base") || ready("small"));
     let bangla = app.get_speech_language() == "bn";
     app.set_local_status(match (model(name).is_some_and(ready), name) {
         (true, "Whisper Bengali") => "Ready. Press Talk and speak Bangla; it runs when you stop talking.",
-        (true, _) if bangla && ready("bengali") => "Ready. For Bangla the Bengali model is used by itself.",
-        (true, _) if bangla => "This model does not understand Bangla. Choose Whisper Bengali and press Get.",
+        (true, _) if bangla && ready("bengali") => "Ready. For Bangla it uses the Bangla model by itself.",
+        (true, _) if bangla => "This model does not understand Bangla. Choose Bangla and download it.",
         (true, _) => "Ready. Press Talk and speak; it runs when you stop talking.",
-        (false, "Whisper Bengali") => "For Bangla speech without internet or a key. Press Get once.",
-        (false, _) => "For English speech without internet or a key. Press Get once. Base is faster, Small hears better.",
+        (false, "Whisper Bengali") => "For Bangla speech without internet or a key. Download it once.",
+        (false, _) => "For English speech without internet or a key. Download it once.",
     }.into());
 }
 
@@ -83,11 +84,12 @@ pub fn bind(app: &AppWindow) {
     if let Some(language) = super::load_pref("speech_language").filter(|s| matches!(s.as_str(), "bn" | "en" | "auto")) {
         app.set_speech_language(language.into());
     }
+    app.global::<Desk>().set_hears_ahead(ready("base") || ready("small"));
     if model(&saved).is_some() { describe(app, &saved); }
     app.set_check_words(super::load_pref("check_words").as_deref() == Some("1"));
-    app.on_set_check_words(|on| super::save_pref("check_words", if on { "1" } else { "0" }));
+    app.global::<Desk>().on_set_check_words(|on| super::save_pref("check_words", if on { "1" } else { "0" }));
     let w = app.as_weak();
-    app.on_select_language(move |language| {
+    app.global::<Desk>().on_select_language(move |language| {
         if let Some(app) = w.upgrade() {
             super::save_pref("speech_language", &language);
             app.set_speech_language(language);
@@ -95,7 +97,7 @@ pub fn bind(app: &AppWindow) {
         }
     });
     let w = app.as_weak();
-    app.on_select_engine(move |engine| {
+    app.global::<Desk>().on_select_engine(move |engine| {
         if let Some(app) = w.upgrade() {
             if app.get_live_on() || app.get_installing_speech() { return; }
             describe(&app, &engine);
@@ -103,7 +105,7 @@ pub fn bind(app: &AppWindow) {
         }
     });
     let w = app.as_weak();
-    app.on_install_speech(move |name| {
+    app.global::<Desk>().on_install_speech(move |name| {
         let Some(id) = model(&name) else { return };
         let Some(app) = w.upgrade() else { return };
         if app.get_installing_speech() || app.get_live_on() { return; }
@@ -124,19 +126,19 @@ pub fn bind(app: &AppWindow) {
         });
     });
     let w = app.as_weak();
-    app.on_clear_draft(move || {
+    app.global::<Desk>().on_clear_draft(move || {
         if let Some(app) = w.upgrade() {
             app.set_voice_draft(SharedString::default());
             app.set_reviewing_voice(false);
         }
     });
     let w = app.as_weak();
-    app.on_run_draft(move || {
+    app.global::<Desk>().on_run_draft(move || {
         if let Some(app) = w.upgrade() {
             let text = app.get_voice_draft();
             if !app.get_reviewing_voice() || text.trim().is_empty() || app.get_live_on() { return; }
-            app.invoke_clear_draft();
-            app.invoke_desk_command(text);
+            app.global::<Desk>().invoke_clear_draft();
+            app.global::<Desk>().invoke_desk_command(text);
         }
     });
 }
@@ -180,10 +182,10 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
     if app.get_installing_speech() { return stop("The voice model is still downloading."); }
     if app.get_reviewing_voice() { return stop("Run or discard the words above first."); }
     let Some(ears) = ears else {
-        return stop("No ears yet: press Get to download a voice model here, or add a Gemini, OpenAI or Groq key in Connect AI.");
+        return stop("This PC cannot listen yet: download a voice model here, or add a Gemini, OpenAI or Groq key under AI.");
     };
     if chosen.is_some_and(|c| c != "bengali") && language == "bn" && ears != Ears::Here("bengali") {
-        return stop("This model does not understand Bangla. Choose Whisper Bengali and press Get.");
+        return stop("This model does not understand Bangla. Choose Bangla and download it.");
     }
     if matches!(ears, Ears::Cloud { .. }) && !st.adapter.settings().cloud_screen_consent {
         *st.pending_live_consent.lock().unwrap() = true;
@@ -214,6 +216,7 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
         });
         ui(&w, move |app| {
             st.recording.lock().unwrap().take();
+            super::set_muted(app, false);
             notch::live(LiveState::Stopped);
             app.set_live_on(false);
             app.set_live_state("Stopped".into());
@@ -223,23 +226,7 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
                 return;
             }
             match result {
-                Ok(text) if !check => {
-                    app.set_live_status(format!("You said: {text}").into());
-                    notch::say(format!("You said: {text}"));
-                    let w = app.as_weak();
-                    std::thread::spawn(move || {
-                        let answer = st.adapter.execute_goal(&text).unwrap_or_else(|e| e);
-                        notch::say(answer.clone());
-                        super::notice(&w, answer);
-                        ui(&w, move |app| super::refresh(app, &st));
-                    });
-                }
-                Ok(text) => {
-                    show(app);
-                    app.set_voice_draft(text.into());
-                    app.set_reviewing_voice(true);
-                    app.set_live_status("Check the words above, then run them.".into());
-                }
+                Ok(text) => run_words(app, st, text, check),
                 Err(msg) => {
                     app.set_live_status(msg.clone().into());
                     app.set_notice(msg.clone().into());
@@ -249,6 +236,121 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
         });
     });
     true
+}
+
+/// Do what was said, or show it first when the user wants to check.
+fn run_words(app: &AppWindow, st: Arc<AppState>, text: String, check: bool) {
+    if check {
+        show(app);
+        app.set_voice_draft(text.into());
+        app.set_reviewing_voice(true);
+        app.set_live_status("Check the words above, then run them.".into());
+        return;
+    }
+    app.set_live_status(format!("You said: {text}").into());
+    notch::say(format!("You said: {text}"));
+    let w = app.as_weak();
+    std::thread::spawn(move || {
+        let answer = st.adapter.execute_goal(&text).unwrap_or_else(|e| e);
+        notch::say(answer.clone());
+        super::notice(&w, answer);
+        ui(&w, move |app| super::refresh(app, &st));
+    });
+}
+
+/// Which switching-on of "Hey SayDesk" counts; an older one stops.
+static CALL_TURN: AtomicU32 = AtomicU32::new(0);
+
+/// "Hey SayDesk", if the user switched it on.
+pub fn bind_call(app: &AppWindow, st: &Arc<AppState>) {
+    let desk = app.global::<Desk>();
+    let on = super::load_pref("hey_saydesk").as_deref() == Some("1");
+    desk.set_hey_on(on);
+    if on && !st.mock { wait_for_call(app.as_weak(), st.clone()); }
+    let (w, st) = (app.as_weak(), st.clone());
+    desk.on_set_hey(move |on| {
+        super::save_pref("hey_saydesk", if on { "1" } else { "0" });
+        if on { wait_for_call(w.clone(), st.clone()); } else { CALL_TURN.fetch_add(1, Ordering::AcqRel); }
+    });
+}
+
+/// Switched off, the ear waits for "SayDesk on" even when "Hey SayDesk"
+/// is not used. True when this PC can hear that.
+pub fn wait_to_be_switched_on(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
+    let can = quick_listener().is_some();
+    if can { wait_for_call(w.clone(), st.clone()); }
+    can
+}
+
+/// On again: back to what the user chose.
+pub fn switched_on(w: &Weak<AppWindow>, st: &Arc<AppState>) {
+    if super::load_pref("hey_saydesk").as_deref() == Some("1") { wait_for_call(w.clone(), st.clone()); }
+    else { CALL_TURN.fetch_add(1, Ordering::AcqRel); }
+}
+
+fn wait_for_call(w: Weak<AppWindow>, st: Arc<AppState>) {
+    let turn = CALL_TURN.fetch_add(1, Ordering::AcqRel) + 1;
+    let on = move || CALL_TURN.load(Ordering::Acquire) == turn;
+    std::thread::spawn(move || while on() {
+        // The microphone is closed while a talk uses it, and while the PC
+        // is locked: whoever stands there then is not signed in.
+        let free = || {
+            st.live.lock().unwrap().is_none()
+                && st.recording.lock().unwrap().is_none()
+                && !matches!(st.adapter.status().pc_state.as_str(), "locked" | "sleeping")
+        };
+        let words = match quick_listener() {
+            Some(listener) if free() => {
+                let off = st.adapter.asleep();
+                let called = if off { live::called::Called::while_off(listener) } else { live::called::Called::new(listener) };
+                listen_for_call(called, &|| on() && free() && st.adapter.asleep() == off)
+            }
+            _ => None,
+        };
+        let Some(words) = words else {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        };
+        if st.adapter.asleep() {
+            st.adapter.set_power(true);
+            continue;
+        }
+        let st2 = st.clone();
+        ui(&w, move |app| {
+            if words.trim().is_empty() {
+                super::start_live(&app.as_weak(), &st2);
+            } else {
+                run_words(app, st2.clone(), words, app.get_check_words());
+            }
+        });
+        // Time for the talk to begin and take the microphone.
+        std::thread::sleep(Duration::from_secs(2));
+    });
+}
+
+/// Until the name is said (`Some`), or something else needs the
+/// microphone (`None`).
+fn listen_for_call(mut called: live::called::Called, go_on: &dyn Fn() -> bool) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(512);
+    let _mic = live::audio::AudioIo::microphone(tx).ok()?;
+
+    let mut looked = Instant::now();
+    let mut last = looked;
+    loop {
+        if looked.elapsed() >= Duration::from_millis(700) {
+            if !go_on() { return None; }
+            looked = Instant::now();
+        }
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(sound) => {
+                last = Instant::now();
+                if let Some(rest) = called.hear(&sound) { return Some(rest); }
+            }
+            // Unplugged, or taken away: open it anew.
+            Err(_) if last.elapsed().as_secs() >= 5 => return None,
+            Err(_) => {}
+        }
+    }
 }
 
 fn capture(w: &Weak<AppWindow>, flag: &Recording) -> Result<Vec<i16>, String> {
@@ -264,6 +366,8 @@ fn capture(w: &Weak<AppWindow>, flag: &Recording) -> Result<Vec<i16>, String> {
     while flag.load(Ordering::Acquire) == 0 && pcm.len() < LIMIT && start.elapsed().as_secs() < 180 {
         if let Ok(block) = rx.recv_timeout(Duration::from_millis(80)) {
             last = Instant::now();
+            // Muted: wait, and do not take the silence for the end.
+            if live::audio::muted() { continue; }
             let level = live::audio::level(&block);
             peak = peak.max(level);
             if end.over(level, block.len()) {
@@ -376,6 +480,17 @@ fn wave(pcm: &[i16]) -> Vec<u8> {
     out.extend_from_slice(&size.to_le_bytes());
     for v in pcm { out.extend_from_slice(&v.to_le_bytes()); }
     out
+}
+
+/// The fastest model that is on this PC, for hearing the first words
+/// while the user still talks. `None` = none was downloaded. The one
+/// for Bangla needs over 3 seconds for 2 seconds of sound, so by then
+/// the sentence is over; it is not used here.
+pub fn quick_listener() -> Option<live::Listener> {
+    let id = ["base", "small"].into_iter().find(|id| ready(id))?;
+    Some(Arc::new(move |sound| {
+        transcribe(&root(), id, "en", sound, &Arc::new(AtomicU8::new(FINISH))).ok()
+    }))
 }
 
 fn transcribe(dir: &Path, id: &str, language: &str, samples: Vec<i16>, flag: &Recording) -> Result<String, String> {

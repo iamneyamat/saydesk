@@ -50,6 +50,7 @@ fn sync_permissions_from_config(dispatcher: &Dispatcher, cfg: &AgentConfig) {
 
 /// Config key: the paired phone encrypts, so plain links are refused.
 const SECURE_ONLY_KEY: &str = "secureOnly";
+const PHONES_KEY: &str = "phones";
 
 fn secure_only(cfg: &AgentConfig) -> bool {
     cfg.extra.get(SECURE_ONLY_KEY).and_then(|v| v.as_bool()).unwrap_or(false)
@@ -62,6 +63,7 @@ pub struct AgentHandle {
     hub: Arc<ConfirmHub>,
     server: Mutex<Option<ServerHandle>>,
     relay: Mutex<Option<RelayHandle>>,
+    watching_clipboard: std::sync::atomic::AtomicBool,
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
     status_tx: watch::Sender<AgentStatus>,
     pub status: watch::Receiver<AgentStatus>,
@@ -106,6 +108,7 @@ impl AgentHandle {
             hub,
             server: Mutex::new(None),
             relay: Mutex::new(None),
+            watching_clipboard: Default::default(),
             scheduler: Mutex::new(None),
             status_tx,
             status: status_rx,
@@ -120,6 +123,16 @@ impl AgentHandle {
                 });
             }
         })));
+        handle.dispatcher.phones().load(handle.config().extra.get(PHONES_KEY));
+        let weak = Arc::downgrade(&handle);
+        handle.dispatcher.phones().on_change(Arc::new(move || {
+            if let Some(handle) = weak.upgrade() {
+                let phones = handle.dispatcher.phones().to_json();
+                let _ = handle.update_config(|cfg| {
+                    cfg.extra.insert(PHONES_KEY.into(), phones);
+                });
+            }
+        }));
         handle
     }
 
@@ -197,7 +210,24 @@ impl AgentHandle {
             cfg.extra.remove(SECURE_ONLY_KEY);
         })?;
         self.dispatcher.set_secure_only(false);
+        self.dispatcher.phones().forget_all();
         Ok(code)
+    }
+
+    /// Shut one phone out. It knows the pairing code, so the code
+    /// changes; the phones connected right now come along by
+    /// themselves, any other has to scan the QR code again.
+    pub async fn remove_phone(&self, id: &str) -> Result<(), String> {
+        let code = config::generate_pairing_code();
+        self.dispatcher.phones().move_to_new_code(&code, id);
+        // Let the message leave before the connections close.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        self.update_config(|cfg| cfg.pairing_code = code).map_err(|e| e.to_string())?;
+        self.dispatcher.log_connection("phone_removed", "A phone was removed; the pairing code is new.");
+        if self.is_running() {
+            self.restart().await?;
+        }
+        Ok(())
     }
 
     /// QR pairing payload JSON (v1 shape). Host may be empty when only
@@ -301,6 +331,9 @@ impl AgentHandle {
             format!("Could not start the server on port {}: {e}", cfg.port)
         })?;
         let addr = server.addr;
+        if !self.watching_clipboard.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            crate::clipboard::watch(&self.dispatcher);
+        }
         self.dispatcher.set_lan_port(addr.port());
         self.dispatcher.log_connection("wifi_ready", &format!("Listening on port {}.", addr.port()));
         *self.server.lock().unwrap() = Some(server);

@@ -1,7 +1,7 @@
 //! Real core adapter: the GUI / providers / live voice wired to
 //! `agent-core` (`AgentHandle` + dispatcher + brain loop).
 //!
-//! Wiring summary (see INTEGRATION.md for the honest stub list):
+//! Wiring summary:
 //! - start/stop -> `AgentHandle::start/stop` on an owned tokio runtime
 //!   (LAN server + relay + routine scheduler).
 //! - Typed/spoken goals -> `Dispatcher::execute_brain_goal_from`
@@ -45,8 +45,8 @@ use tokio::sync::oneshot;
 use crate::adapter::{
     confirmation_prompt, default_permissions, normalize_command, unknown_command_message,
     ActivityItem, AnnotationItem, BrainUiEvent, ChecklistItem, CommandOutcome, CommandRequest,
-    CoreAdapter, GoalSourceKind, LoopProgress, NotchFacts, MonitorItem, PermissionItem, PhoneAudioFrame,
-    PhoneAudioSink, SettingsSnapshot, StatusSnapshot, TimerItem,
+    CoreAdapter, GoalSourceKind, JobRecord, LoopProgress, NotchFacts, MonitorItem, PermissionItem,
+    SettingsSnapshot, StatusSnapshot, StepRecord, TimerItem,
 };
 
 fn annotation_item(a: &agent_core::brain::Annotation) -> AnnotationItem {
@@ -56,8 +56,6 @@ fn annotation_item(a: &agent_core::brain::Annotation) -> AnnotationItem {
         px: a.px,
         py: a.py,
         label: a.label.clone(),
-        radius_px: a.radius_px,
-        monitor: a.monitor.clone(),
         acting: a.acting,
     }
 }
@@ -76,10 +74,7 @@ struct Inner {
     /// Session events (start/stop/pairing) shown above the action log.
     activity: Vec<ActivityItem>,
     phone_seen: bool,
-    last_connected: String,
     autostart: bool,
-    phone_audio_sink: Option<Arc<dyn PhoneAudioSink>>,
-    annotation: Option<AnnotationItem>,
     paused_reason: String,
     brain_event_sink: Option<Arc<dyn Fn(BrainUiEvent) + Send + Sync>>,
 }
@@ -110,11 +105,17 @@ pub struct RealCoreAdapter {
 impl RealCoreAdapter {
     /// Production wiring: v1 config/history paths, core action log.
     pub fn new(secrets: Arc<dyn SecretStore>) -> Arc<Self> {
-        Self::from_agent(
+        let adapter = Self::from_agent(
             AgentHandle::new(),
             ActionLog::default_dir(),
             secrets,
-        )
+        );
+        // Local, not roaming: pictures stay on this PC.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let folder = PathBuf::from(local).join("SayDesk").join("timeline");
+            adapter.agent.dispatcher().timeline().keep_in(Some(folder));
+        }
+        adapter
     }
 
     /// Explicit paths (tests): config/history in a temp dir. The
@@ -164,10 +165,7 @@ impl RealCoreAdapter {
                 counter: 0,
                 activity: Vec::new(),
                 phone_seen: false,
-                last_connected: "Not connected yet".into(),
                 autostart,
-                phone_audio_sink: None,
-                annotation: None,
                 paused_reason: String::new(),
                 brain_event_sink: None,
             })),
@@ -226,6 +224,11 @@ impl RealCoreAdapter {
                         BrainEvent::Paused { reason } => {
                             BrainUiEvent::Paused { reason: reason.clone() }
                         }
+                        BrainEvent::Drawing { marks, screen } => {
+                            BrainUiEvent::Drawing { marks: marks.clone(), screen: *screen }
+                        }
+                        BrainEvent::Started => BrainUiEvent::Started,
+                        BrainEvent::Finished => BrainUiEvent::Finished,
                         BrainEvent::Resumed => BrainUiEvent::Resumed,
                         BrainEvent::Redirected { goal } => {
                             BrainUiEvent::Redirected { goal: goal.clone() }
@@ -234,9 +237,6 @@ impl RealCoreAdapter {
                     let sink = {
                         let mut inner = shared.lock().unwrap();
                         match &event {
-                            BrainEvent::Annotation(a) => {
-                                inner.annotation = Some(annotation_item(a));
-                            }
                             BrainEvent::Paused { reason } => {
                                 inner.paused_reason = reason.clone();
                                 if let Some(progress) = inner.loop_progress.as_mut() {
@@ -245,6 +245,10 @@ impl RealCoreAdapter {
                                 }
                             }
                             BrainEvent::Resumed => inner.paused_reason.clear(),
+                            BrainEvent::Annotation(_)
+                            | BrainEvent::Drawing { .. }
+                            | BrainEvent::Started
+                            | BrainEvent::Finished => {}
                             BrainEvent::Redirected { goal } => {
                                 if let Some(progress) = inner.loop_progress.as_mut() {
                                     progress.goal = goal.clone();
@@ -339,42 +343,7 @@ impl RealCoreAdapter {
             .recent(n)
             .into_iter()
             .filter_map(|line| {
-                let v: serde_json::Value = serde_json::from_str(&line).ok()?;
-                let time = v["time"]
-                    .as_str()
-                    .and_then(|t| t.get(11..16))
-                    .unwrap_or("")
-                    .to_string();
-                let command = v["command"].as_str().unwrap_or("");
-                let text = v["text"].as_str().unwrap_or("");
-                let title = if !command.is_empty() {
-                    command.replace('_', " ")
-                } else if !text.is_empty() {
-                    text.chars().take(60).collect()
-                } else {
-                    "Command".to_string()
-                };
-                let source = v["source"].as_str().unwrap_or("");
-                let message = v["message"].as_str().unwrap_or("");
-                let mut detail = if source.is_empty() {
-                    message.to_string()
-                } else {
-                    format!("{message} ({source})")
-                };
-                // How long the action took, from the log itself.
-                if let Some(ms) = v["durationMs"].as_u64() {
-                    detail.push_str(&format!(" · {}", fmt_duration_ms(ms)));
-                }
-                Some(ActivityItem {
-                    time,
-                    title,
-                    detail,
-                    state: if v["ok"].as_bool().unwrap_or(false) {
-                        "done".into()
-                    } else {
-                        "failed".into()
-                    },
-                })
+                Some(activity_row(&serde_json::from_str(&line).ok()?))
             })
             .collect()
     }
@@ -428,6 +397,36 @@ impl RealCoreAdapter {
 }
 
 /// "240 ms" / "1.2 s" / "2 min 5 s" for History rows.
+/// One line of the log as a person reads it: what happened, who asked,
+/// and how long it took when that was long enough to notice.
+fn activity_row(v: &serde_json::Value) -> ActivityItem {
+    let text = |key: &str| v[key].as_str().unwrap_or("");
+    let ok = v["ok"].as_bool().unwrap_or(false);
+    let title = match text("message") {
+        "" if ok => "Done.",
+        "" => "That did not work.",
+        message => message,
+    };
+    let from = match text("source") {
+        "phone" | "websocket" | "http" => "From your phone",
+        "live-voice" => "By voice",
+        "brain" | "brain-confirmed" => "By the AI",
+        "routine" => "By itself",
+        "mcp" => "From another app",
+        _ => "On this PC",
+    };
+    let detail = match v["durationMs"].as_u64() {
+        Some(ms) if ms >= 1000 => format!("{from}  \u{b7}  {}", fmt_duration_ms(ms)),
+        _ => from.to_string(),
+    };
+    ActivityItem {
+        time: text("time").get(11..16).unwrap_or("").to_string(),
+        title: title.to_string(),
+        detail,
+        state: if ok { "done" } else { "failed" }.into(),
+    }
+}
+
 pub fn fmt_duration_ms(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
@@ -533,12 +532,6 @@ impl CoreAdapter for RealCoreAdapter {
         let mut inner = self.shared.lock().unwrap();
         if sessions > 0 {
             inner.phone_seen = true;
-            inner.last_connected = "Connected now".into();
-        } else if inner.phone_seen && inner.last_connected == "Connected now" {
-            inner.last_connected = format!(
-                "Last connected {}",
-                chrono::Local::now().format("%H:%M")
-            );
         }
         let dispatcher = self.agent.dispatcher();
         let brain_line = dispatcher
@@ -547,9 +540,8 @@ impl CoreAdapter for RealCoreAdapter {
         let brain_note = brain_note_for(&brain_line);
         StatusSnapshot {
             running,
-            phone_paired: inner.phone_seen,
+            phone_paired: inner.phone_seen || !dispatcher.phones().list().is_empty(),
             phone_connected: sessions > 0,
-            last_connected: inner.last_connected.clone(),
             // The PC is on the relay even when the phone is not there.
             relay_connected: relay_state.is_connected(),
             relay_problem,
@@ -566,9 +558,6 @@ impl CoreAdapter for RealCoreAdapter {
                 .as_ref()
                 .filter(|p| p.state == "working" || p.state == "waiting_for_answer")
                 .map(|p| p.goal.clone()),
-            active_provider: dispatcher
-                .planner_name()
-                .unwrap_or_else(|| "Built-in commands".into()),
             brain_line,
             brain_note,
             pc_state: pc_state.map(|s: PcState| s.as_str().to_string()).unwrap_or_default(),
@@ -589,7 +578,6 @@ impl CoreAdapter for RealCoreAdapter {
             brain_paused: dispatcher.brain_control().is_paused()
                 || !inner.paused_reason.is_empty(),
             paused_reason: inner.paused_reason.clone(),
-            annotation: inner.annotation.clone(),
             screen_rect: dispatcher.platform().virtual_screen(),
         }
     }
@@ -605,6 +593,40 @@ impl CoreAdapter for RealCoreAdapter {
         self.log_items(50)
     }
 
+    fn jobs(&self) -> Vec<JobRecord> {
+        let line = self.agent.dispatcher().timeline();
+        line.jobs()
+            .into_iter()
+            .map(|job| JobRecord {
+                steps: job
+                    .steps
+                    .iter()
+                    .map(|s| StepRecord {
+                        what: s.what.clone(),
+                        note: s.note.clone(),
+                        ok: s.ok,
+                        picture: s.picture.as_ref().and_then(|p| line.picture(&job.id, p)),
+                    })
+                    .collect(),
+                last_picture: job.last_picture.as_ref().and_then(|p| line.picture(&job.id, p)),
+                id: job.id,
+                goal: job.goal,
+                started: job.started,
+                seconds: job.seconds,
+                ok: job.ok,
+                message: job.message,
+            })
+            .collect()
+    }
+
+    fn forget_jobs(&self) {
+        self.agent.dispatcher().timeline().forget_all();
+    }
+
+    fn undo_last_file(&self) -> String {
+        self.agent.dispatcher().undo_last_file()
+    }
+
     fn permissions(&self) -> Vec<PermissionItem> {
         default_permissions()
             .into_iter()
@@ -616,34 +638,28 @@ impl CoreAdapter for RealCoreAdapter {
     }
 
     fn checklist(&self) -> Vec<ChecklistItem> {
-        // Only the relay row has a real done-state in core config;
-        // the Windows power/sign-in rows are open-and-check (core has
-        // no read API for them), so they stay unchecked honestly.
-        let relay_set = self.agent.config().relay_enabled();
+        let power = crate::away::power();
         vec![
             ChecklistItem {
                 id: "sign_in_options".into(),
-                title: "Ask for password after sleep".into(),
-                detail: "So only you can open the PC when it wakes up.".into(),
-                done: false,
+                title: "Ask for the password after sleep".into(),
+                detail: "So nobody else can open the PC while you are out.".into(),
+                done: power.password_after_sleep == Some(true),
             },
             ChecklistItem {
                 id: "screen_timeout".into(),
-                title: "Screen turns off, PC stays awake".into(),
-                detail: "Set the screen to turn off, but keep the PC awake while you are away.".into(),
-                done: false,
+                title: "Let the screen go dark".into(),
+                detail: "The PC keeps working with the screen off.".into(),
+                done: power.screen_goes_off(),
             },
             ChecklistItem {
                 id: "sleep_timeout".into(),
-                title: "PC does not sleep too soon".into(),
-                detail: "If the PC sleeps, your phone cannot reach it until it wakes.".into(),
-                done: false,
-            },
-            ChecklistItem {
-                id: "relay".into(),
-                title: "Use away from home is on".into(),
-                detail: "Switch it on in Pair phone to use the app outside your home Wi-Fi.".into(),
-                done: relay_set,
+                title: "Never sleep while plugged in".into(),
+                detail: match power.sleep_after {
+                    Some(m) if m > 0 => format!("Now it sleeps after {m} minutes, and then your phone cannot reach it."),
+                    _ => "A sleeping PC cannot be reached from outside.".into(),
+                },
+                done: power.never_sleeps(),
             },
         ]
     }
@@ -677,7 +693,6 @@ impl CoreAdapter for RealCoreAdapter {
             start_with_windows: self.shared.lock().unwrap().autostart,
             hide_private_screen: cfg.mask_sensitive,
             wake_enabled: cfg.wake_poll_enabled,
-            wake_minutes: cfg.wake_poll_interval_minutes as i32,
             wake_sleep_again: cfg.wake_poll_resleep,
             close_to_tray: extra_bool("closeToTray", true),
             speak_replies: extra_bool("speakReplies", true),
@@ -697,7 +712,7 @@ impl CoreAdapter for RealCoreAdapter {
             private_mode: cfg.private_mode,
             autonomy_level: cfg.autonomy_level.as_str().to_string(),
             custom_instructions: cfg.custom_instructions.clone(),
-            mouse_speed: brain.mouse_speed.as_str().to_string(),
+            work_speed: brain.work_speed.as_str().to_string(),
             monitor: brain.monitor.capture_param(),
             monitors,
             voice_reply: brain.voice_reply,
@@ -706,6 +721,8 @@ impl CoreAdapter for RealCoreAdapter {
             dry_run: extra_bool("dryRun", false),
             cloud_screen_consent: extra_bool("cloudScreenConsent", false),
             exclude_capture_apps: cfg.exclude_capture_apps.join("\n"),
+            clipboard_sync: extra_bool("clipboardSync", false),
+            keep_timeline: extra_bool("keepTimeline", true),
         }
     }
 
@@ -738,7 +755,6 @@ impl CoreAdapter for RealCoreAdapter {
         inner.pending_question.take();
         inner.confirm_prompt = None;
         inner.paused_reason.clear();
-        inner.annotation = None;
         if let Some(progress) = inner.loop_progress.as_mut() {
             if progress.state == "working" || progress.state == "waiting_for_answer" {
                 progress.state = "failed".into();
@@ -766,7 +782,6 @@ impl CoreAdapter for RealCoreAdapter {
         {
             let mut inner = self.shared.lock().unwrap();
             inner.phone_seen = false;
-            inner.last_connected = "Not connected yet".into();
             inner.log(
                 "New pairing code",
                 "Scan the new QR code with your phone.",
@@ -775,6 +790,23 @@ impl CoreAdapter for RealCoreAdapter {
         }
         self.restart_if_running()?;
         Ok("New code made. Scan the QR code again with your phone.".into())
+    }
+
+    fn phones(&self) -> Vec<agent_core::phones::Phone> {
+        self.agent.dispatcher().phones().list()
+    }
+
+    fn remove_phone(&self, id: &str) -> Result<String, String> {
+        let name = self
+            .phones()
+            .into_iter()
+            .find(|phone| phone.id == id)
+            .map(|phone| phone.name)
+            .ok_or("That phone was not found.")?;
+        self.block_on_lifecycle(self.agent.remove_phone(id))
+            .map_err(|e| format!("Could not remove {name}: {e}"))?;
+        self.shared.lock().unwrap().log("Phone removed", &name, "done");
+        Ok(format!("{name} can no longer reach this PC."))
     }
 
     fn set_relay_url(&self, url: &str) -> Result<String, String> {
@@ -851,7 +883,7 @@ impl CoreAdapter for RealCoreAdapter {
                 .map_err(|e| e.to_string()),
             "close_to_tray" | "speak_replies" | "live_sees_screen" | "voice_reply"
             | "pause_on_user_input" | "annotate_only" | "dry_run"
-            | "cloud_screen_consent" => {
+            | "cloud_screen_consent" | "clipboard_sync" | "keep_timeline" => {
                 let extra_key = match key {
                     "close_to_tray" => "closeToTray",
                     "speak_replies" => "speakReplies",
@@ -860,6 +892,8 @@ impl CoreAdapter for RealCoreAdapter {
                     "pause_on_user_input" => "pauseOnUserInput",
                     "annotate_only" => "showOnly",
                     "dry_run" => "dryRun",
+                    "clipboard_sync" => "clipboardSync",
+                    "keep_timeline" => "keepTimeline",
                     _ => "cloudScreenConsent",
                 };
                 self.agent
@@ -876,10 +910,10 @@ impl CoreAdapter for RealCoreAdapter {
     fn set_setting_text(&self, key: &str, value: &str) -> Result<(), String> {
         let value = value.to_string();
         match key {
-            "hotkey" | "mouse_speed" | "monitor" | "live_voice" => {
+            "hotkey" | "work_speed" | "monitor" | "live_voice" => {
                 let extra_key = match key {
                     "hotkey" => "hotkey",
-                    "mouse_speed" => "mouseSpeed",
+                    "work_speed" => "workSpeed",
                     "live_voice" => "liveVoice",
                     _ => "monitor",
                 };
@@ -914,19 +948,10 @@ impl CoreAdapter for RealCoreAdapter {
         }
     }
 
-    fn set_wake_minutes(&self, minutes: i32) -> Result<(), String> {
-        self.agent
-            .update_config(|cfg| {
-                cfg.wake_poll_interval_minutes = minutes.clamp(5, 15) as u32;
-            })
-            .map_err(|e| e.to_string())
-    }
-
     fn open_checklist_item(&self, id: &str) -> Result<String, String> {
         let uri = match id {
             "sign_in_options" => "ms-settings:signinoptions",
             "screen_timeout" | "sleep_timeout" => "ms-settings:powersleep",
-            "relay" => return Ok("Open the Pair phone screen and switch on Use away from home.".into()),
             _ => return Err("That step was not found.".into()),
         };
         crate::providers::open_url(uri)?;
@@ -965,8 +990,9 @@ impl CoreAdapter for RealCoreAdapter {
         }
         // Live-voice tool calls are model output: same allowlist /
         // parameter safety validation as planner and brain steps.
-        // ("stop" is not plannable and stays always-available.)
-        if name != "stop" {
+        // ("stop" and switching SayDesk off are not plannable and stay
+        // always-available.)
+        if !matches!(name.as_str(), "stop" | "saydesk_off") {
             let step = PlanStep {
                 command: name.clone(),
                 params: normalize_args(&name, &req.args),
@@ -1180,6 +1206,19 @@ impl CoreAdapter for RealCoreAdapter {
         }
     }
 
+    fn get_ready(&self) {
+        // Only Claude Code is a program that has to start first.
+        if self.agent.dispatcher().private_mode()
+            || !planner::claude_code_first(&self.secrets)
+        {
+            return;
+        }
+        if let Some(config) = self.agent.dispatcher().brain_config() {
+            let instructions = agent_core::brain::standing_instructions(&config);
+            std::thread::spawn(move || crate::providers::claude_code::warm_up(&instructions));
+        }
+    }
+
     fn refresh_providers(&self) {
         let router = planner::brain_router(&self.secrets);
         let primary = router
@@ -1232,8 +1271,22 @@ impl CoreAdapter for RealCoreAdapter {
     fn set_brain_event_sink(&self, sink: Option<Arc<dyn Fn(BrainUiEvent) + Send + Sync>>) {
         self.shared.lock().unwrap().brain_event_sink = sink;
     }
+    fn asleep(&self) -> bool {
+        self.agent.dispatcher().asleep()
+    }
+    fn set_power(&self, on: bool) {
+        self.agent.dispatcher().set_power(on);
+    }
+    fn set_power_sink(&self, sink: agent_core::dispatcher::PowerSink) {
+        self.agent.dispatcher().set_power_sink(Some(sink));
+    }
     fn begin_live_session(&self) -> Result<String, String> {
         let dispatcher = self.agent.dispatcher();
+        if dispatcher.asleep() {
+            // A phone then sends the words as text, and "SayDesk on"
+            // still gets through.
+            return Err(agent_core::dispatcher::Dispatcher::OFF_MESSAGE.to_string());
+        }
         if dispatcher.private_mode() {
             return Err(agent_core::dispatcher::PRIVATE_MODE_MESSAGE.to_string());
         }
@@ -1263,6 +1316,22 @@ impl CoreAdapter for RealCoreAdapter {
         .ok()
         .filter(|picture| !picture.masked)
     }
+    fn draw(&self, marks: &serde_json::Value) -> Result<String, String> {
+        let marks: Vec<agent_core::marks::Mark> =
+            serde_json::from_value(marks.clone()).map_err(|e| format!("These marks are not right: {e}"))?;
+        agent_core::marks::check(&marks)?;
+        let monitor = self.settings().monitor;
+        let dispatcher = self.agent.dispatcher();
+        let platform = dispatcher.platform();
+        let screen = platform.monitor_rect(&monitor).unwrap_or_else(|| platform.virtual_screen());
+        let marks = agent_core::marks::place(&marks, screen);
+        let many = marks.len();
+        dispatcher.brain_control().emit(agent_core::brain::BrainEvent::Drawing { marks, screen });
+        Ok(match many {
+            0 => "The drawing is gone.".into(),
+            _ => format!("{many} marks are on the user's screen now. You do not see them in the picture."),
+        })
+    }
     fn cancel_timer(&self, id: Option<u64>) -> Result<String, String> {
         let mut params = serde_json::Map::new();
         if let Some(id) = id {
@@ -1277,13 +1346,6 @@ impl CoreAdapter for RealCoreAdapter {
         } else {
             Err(result.message)
         }
-    }
-
-    fn set_phone_audio_sink(&self, sink: Option<Arc<dyn PhoneAudioSink>>) {
-        // Legacy seam: phone audio actually arrives through the core
-        // LiveVoiceHandler below. The sink is kept for the desk
-        // session registration in main.rs; nothing forwards to it.
-        self.shared.lock().unwrap().phone_audio_sink = sink;
     }
 }
 
@@ -1346,7 +1408,6 @@ impl Drop for PendingGuard {
 impl PhoneChannel for DeskChannel {
     fn annotation(&self, annotation: &agent_core::brain::Annotation) {
         let mut inner = self.shared.lock().unwrap();
-        inner.annotation = Some(annotation_item(annotation));
         if let Some(progress) = inner.loop_progress.as_mut() {
             progress.step_text =
                 format!("Here it is: {} - marked on your screen.", annotation.label);
@@ -1516,6 +1577,12 @@ impl CoreAdapter for PhoneTaggedAdapter {
     fn regenerate_pairing_code(&self) -> Result<String, String> {
         self.0.regenerate_pairing_code()
     }
+    fn phones(&self) -> Vec<agent_core::phones::Phone> {
+        self.0.phones()
+    }
+    fn remove_phone(&self, id: &str) -> Result<String, String> {
+        self.0.remove_phone(id)
+    }
     fn set_relay_url(&self, url: &str) -> Result<String, String> {
         self.0.set_relay_url(url)
     }
@@ -1527,9 +1594,6 @@ impl CoreAdapter for PhoneTaggedAdapter {
     }
     fn set_setting_text(&self, key: &str, value: &str) -> Result<(), String> {
         self.0.set_setting_text(key, value)
-    }
-    fn set_wake_minutes(&self, minutes: i32) -> Result<(), String> {
-        self.0.set_wake_minutes(minutes)
     }
     fn open_checklist_item(&self, id: &str) -> Result<String, String> {
         self.0.open_checklist_item(id)
@@ -1553,8 +1617,8 @@ impl CoreAdapter for PhoneTaggedAdapter {
     fn refresh_providers(&self) {
         self.0.refresh_providers()
     }
-    fn set_phone_audio_sink(&self, sink: Option<Arc<dyn PhoneAudioSink>>) {
-        self.0.set_phone_audio_sink(sink)
+    fn get_ready(&self) {
+        self.0.get_ready()
     }
     fn brain_pause(&self) -> Result<String, String> {
         self.0.brain_pause()
@@ -1576,6 +1640,9 @@ impl CoreAdapter for PhoneTaggedAdapter {
     }
     fn live_picture(&self) -> Option<agent_core::platform::Capture> {
         self.0.live_picture()
+    }
+    fn draw(&self, marks: &serde_json::Value) -> Result<String, String> {
+        self.0.draw(marks)
     }
     fn cancel_timer(&self, id: Option<u64>) -> Result<String, String> {
         self.0.cancel_timer(id)
@@ -1726,14 +1793,23 @@ impl LiveVoiceHandler for PhoneVoiceHandler {
     }
 }
 
-// Keep PhoneAudioFrame referenced: the sink seam type.
-#[allow(dead_code)]
-fn _sink_frame_type(_: PhoneAudioFrame) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::providers::secret_store::MemoryStore;
+
+    #[test]
+    fn a_line_of_the_log_reads_like_a_sentence() {
+        let row = activity_row(&serde_json::json!({
+            "time": "2026-12-29T14:05:09.120+06:00", "source": "websocket", "command": "volume",
+            "text": "[24 chars]", "ok": true, "message": "Volume set to 40%.", "durationMs": 42,
+        }));
+        assert_eq!((row.time.as_str(), row.title.as_str(), row.detail.as_str()),
+            ("14:05", "Volume set to 40%.", "From your phone"));
+        let row = activity_row(&serde_json::json!({ "source": "desk-cli", "ok": false, "durationMs": 2400 }));
+        assert_eq!((row.title.as_str(), row.detail.as_str(), row.state.as_str()),
+            ("That did not work.", "On this PC  \u{b7}  2.4 s", "failed"));
+    }
 
     /// Every tool Gemini is given, with every value it may send, must
     /// get past the safety check. A value added on the way ("join")
@@ -1744,7 +1820,7 @@ mod tests {
         let mut checked = 0;
         for tool in tools.as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            if matches!(name, "stop" | "do_task" | "redirect_task") {
+            if matches!(name, "stop" | "saydesk_off" | "do_task" | "redirect_task" | "draw") {
                 continue;
             }
             let none = serde_json::Map::new();
@@ -1765,6 +1841,8 @@ mod tests {
                                 let list = p["enum"].as_array().unwrap();
                                 list[pick % list.len()].clone()
                             }
+                            ("ARRAY", _) => serde_json::json!(["File", "Save as"]),
+                            (_, "svg") => serde_json::json!("<path d='M10 10 L900 900' stroke='red'/>"),
                             (_, "url") => serde_json::json!("https://www.youtube.com/"),
                             (_, "key") => serde_json::json!("ctrl+shift+s"),
                             (_, "path") => serde_json::json!("Downloads"),
@@ -1785,6 +1863,21 @@ mod tests {
             }
         }
         assert!(checked > 50, "only {checked} checked");
+    }
+
+    /// The two tools that no plan may hold still work by voice.
+    #[test]
+    fn saydesk_switches_itself_off_by_voice() {
+        let (adapter, dir) = test_adapter("voice-off");
+        let asked = |name: &str| adapter.dispatch_command(CommandRequest {
+            name: name.into(), args: serde_json::json!({}), source: "live-voice".into(),
+        });
+        assert!(matches!(asked("stop"), CommandOutcome::Done { .. }));
+        assert!(!adapter.asleep());
+        assert!(matches!(asked("saydesk_off"), CommandOutcome::Done { .. }));
+        assert!(adapter.asleep());
+        assert!(matches!(asked("volume"), CommandOutcome::Failed { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn test_adapter(tag: &str) -> (Arc<RealCoreAdapter>, PathBuf) {
@@ -1842,13 +1935,11 @@ mod tests {
             serde_json::from_str(&adapter.pairing_payload()).unwrap();
         assert_eq!(payload["mode"], "relay");
         assert_eq!(payload["relayUrl"], "https://relay.example.workers.dev");
-        assert!(adapter.checklist().iter().find(|c| c.id == "relay").unwrap().done);
+        assert_eq!(adapter.checklist().len(), 3);
         assert!(adapter.set_relay_url("not a url").is_err());
 
         adapter.set_setting("hide_private_screen", false).unwrap();
         assert!(!adapter.settings().hide_private_screen);
-        adapter.set_wake_minutes(99).unwrap();
-        assert_eq!(adapter.settings().wake_minutes, 15);
         adapter.set_setting_text("hotkey", "Ctrl+Alt+Space").unwrap();
         assert_eq!(adapter.settings().hotkey, "Ctrl+Alt+Space");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1935,9 +2026,9 @@ mod tests {
         log.log("1", "desk-type", Some("open_app"), None, &params, true, "Opened", 12);
         let history = adapter.history();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].title, "open app");
+        assert_eq!(history[0].title, "Opened");
         assert_eq!(history[0].state, "done");
-        assert!(history[0].detail.contains("desk-type"));
+        assert_eq!(history[0].detail, "On this PC");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

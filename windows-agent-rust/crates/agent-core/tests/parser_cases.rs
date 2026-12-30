@@ -240,6 +240,13 @@ fn multi_step_goals_fall_through_to_planner() {
 }
 
 #[test]
+fn a_question_about_what_is_open_opens_nothing() {
+    for text in ["what is open", "which apps are open", "কী খোলা আছে", "why is chrome open"] {
+        assert_ne!(parse(text).map(|p| p.command).as_deref(), Some("open_app"), "{text}");
+    }
+}
+
+#[test]
 fn v1_suggestion_checks() {
     for (text, must_contain) in [
         ("volum ta ektu", "শব্দ বাড়াও"),

@@ -1,18 +1,11 @@
-/// Golden screenshot harness for the phone UI.
-///
-/// Renders the main screens at a phone size so design changes can
-/// be reviewed without a device:
+/// Pictures of the phone's screens, light and dark, English and Bangla,
+/// at a phone's size:
 ///   flutter test test/golden_test.dart --update-goldens
-/// writes PNGs to test/goldens/. Without --update-goldens it
-/// compares against them (small pixel differences fail).
+/// writes them to test/goldens/; without that flag they are compared.
 ///
-/// Real Roboto is loaded from the Flutter SDK cache when present,
-/// so text renders as text instead of test-font blocks. On a
-/// machine without that cache the goldens still run, just uglier —
-/// regenerate them where the font exists before judging design.
-///
-/// The pictures are made on Windows. Linux draws letters a little
-/// differently, so GitHub Actions leaves this file out
+/// Letters: Roboto from the Flutter SDK, Bangla from Windows (Nirmala;
+/// phones have Noto Sans Bengali, about as wide). The pictures are made
+/// on Windows, so GitHub Actions leaves this file out
 /// (`flutter test --exclude-tags golden`).
 @Tags(['golden'])
 library;
@@ -22,216 +15,111 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:remote_pc_agent/l10n/strings.dart';
 import 'package:remote_pc_agent/protocol.dart';
+import 'package:remote_pc_agent/screens/commands_page.dart';
 import 'package:remote_pc_agent/screens/home_screen.dart';
 import 'package:remote_pc_agent/screens/live_full_screen.dart';
+import 'package:remote_pc_agent/screens/own_buttons_page.dart';
 import 'package:remote_pc_agent/screens/pairing_screen.dart';
 import 'package:remote_pc_agent/screens/voice_setup_screen.dart';
 import 'package:remote_pc_agent/state/app_controller.dart';
+import 'package:remote_pc_agent/state/own_buttons.dart';
 import 'package:remote_pc_agent/theme/app_theme.dart';
+import 'package:remote_pc_agent/widgets/brand_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-Future<void> _loadRoboto() async {
-  final roots = [
-    Platform.environment['FLUTTER_ROOT'],
-    '${Platform.environment['HOME']}/workspace/.sdks/flutter',
-  ].whereType<String>();
-  for (final root in roots) {
-    final dir = Directory('$root/bin/cache/artifacts/material_fonts');
-    if (!dir.existsSync()) continue;
-    final icons = FontLoader('MaterialIcons');
-    final iconFile = File('${dir.path}/MaterialIcons-Regular.otf');
-    if (iconFile.existsSync()) {
-      icons.addFont(
-        iconFile.readAsBytes().then((b) => ByteData.sublistView(b)),
-      );
-      await icons.load();
+const _family = 'SayDeskTest';
+
+Future<void> _load(String family, List<File> files) async {
+  final loader = FontLoader(family);
+  for (final file in files) {
+    if (file.existsSync()) {
+      loader.addFont(file.readAsBytes().then(ByteData.sublistView));
     }
-    // Register under both names: theme overrides ask for
-    // SayDeskTest, styles without a family fall back to Roboto
-    // (e.g. the confirm dialog's red-outline button).
-    for (final family in ['SayDeskTest', 'Roboto']) {
-      final loader = FontLoader(family);
-      for (final name in [
-        'Roboto-Regular.ttf',
-        'Roboto-Medium.ttf',
-        'Roboto-Bold.ttf',
-      ]) {
-        final file = File('${dir.path}/$name');
-        if (file.existsSync()) {
-          loader.addFont(
-            file.readAsBytes().then((b) => ByteData.sublistView(b)),
-          );
-        }
-      }
-      await loader.load();
-    }
-    return;
   }
+  await loader.load();
 }
 
-Future<void> main() async {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  await _loadRoboto();
+Future<void> _loadFonts() async {
+  final sdk =
+      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+  final roboto = [
+    for (final weight in ['Regular', 'Medium', 'Bold'])
+      File('$sdk/Roboto-$weight.ttf'),
+  ];
+  await _load('MaterialIcons', [File('$sdk/MaterialIcons-Regular.otf')]);
+  await _load(_family, roboto);
+  await _load('Roboto', roboto);
+  await _load('Bangla', [File('C:/Windows/Fonts/Nirmala.ttc')]);
+}
 
-  Future<AppController> pumpScreen(
+ThemeData _theme(Brightness brightness) =>
+    AppTheme.withFont(brightness, _family, const ['Bangla']);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(_loadFonts);
+  setUpAll(() => debugClock = DateTime(2026, 12, 30, 18, 8));
+  tearDownAll(() => debugClock = null);
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  Future<AppController> show(
     WidgetTester tester,
-    Widget Function(AppController) screen,
-  ) async {
-    tester.view.physicalSize = const Size(780, 1688);
+    Widget Function(AppController) screen, {
+    bool dark = true,
+    bool bangla = false,
+    double letters = 1,
+    Size size = const Size(780, 1688),
+    void Function(AppController)? before,
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
     final controller = AppController();
     addTearDown(controller.dispose);
+    await controller.setLanguage(
+      bangla ? AppLanguage.bangla : AppLanguage.english,
+    );
+    before?.call(controller);
     await tester.pumpWidget(
       MaterialApp(
-        // Force the loaded Roboto family everywhere; M3 label
-        // styles otherwise fall back to the block test font.
-        theme: SayDeskTheme.dark.copyWith(
-          textTheme: SayDeskTheme.dark.textTheme.apply(
-            fontFamily: 'SayDeskTest',
-          ),
-          primaryTextTheme: SayDeskTheme.dark.primaryTextTheme.apply(
-            fontFamily: 'SayDeskTest',
-          ),
-          appBarTheme: SayDeskTheme.dark.appBarTheme.copyWith(
-            titleTextStyle: SayDeskTheme.dark.appBarTheme.titleTextStyle
-                ?.copyWith(fontFamily: 'SayDeskTest'),
-          ),
-          segmentedButtonTheme: SegmentedButtonThemeData(
-            style: SayDeskTheme.dark.segmentedButtonTheme.style?.copyWith(
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(
-                  fontFamily: 'SayDeskTest',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          textButtonTheme: TextButtonThemeData(
-            style: SayDeskTheme.dark.textButtonTheme.style?.copyWith(
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(
-                  fontFamily: 'SayDeskTest',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          outlinedButtonTheme: OutlinedButtonThemeData(
-            style: SayDeskTheme.dark.outlinedButtonTheme.style?.copyWith(
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(
-                  fontFamily: 'SayDeskTest',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          // Dialog + filled-button styles captured the un-family'd
-          // text theme at construction; re-point them too, or
-          // confirm dialogs render in block test font.
-          dialogTheme: SayDeskTheme.dark.dialogTheme.copyWith(
-            titleTextStyle: SayDeskTheme.dark.dialogTheme.titleTextStyle
-                ?.copyWith(fontFamily: 'SayDeskTest'),
-            contentTextStyle: SayDeskTheme.dark.dialogTheme.contentTextStyle
-                ?.copyWith(fontFamily: 'SayDeskTest'),
-          ),
-          filledButtonTheme: FilledButtonThemeData(
-            style: SayDeskTheme.dark.filledButtonTheme.style?.copyWith(
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(
-                  fontFamily: 'SayDeskTest',
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          chipTheme: SayDeskTheme.dark.chipTheme.copyWith(
-            labelStyle: const TextStyle(
-              fontFamily: 'SayDeskTest',
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          listTileTheme: SayDeskTheme.dark.listTileTheme.copyWith(
-            titleTextStyle: const TextStyle(
-              fontFamily: 'SayDeskTest',
-              color: Colors.white,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-            subtitleTextStyle: const TextStyle(
-              fontFamily: 'SayDeskTest',
-              color: Color(0xFF94A3B8),
-              fontSize: 13,
-              height: 1.4,
-            ),
-          ),
-        ),
-        themeMode: ThemeMode.dark,
+        theme: _theme(dark ? Brightness.dark : Brightness.light),
+        locale: Locale(bangla ? 'bn' : 'en'),
+        supportedLocales: const [Locale('en'), Locale('bn')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         debugShowCheckedModeBanner: false,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(letters)),
+          child: child!,
+        ),
         home: screen(controller),
       ),
     );
-    // Let the mascot asset actually decode before capturing.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 150)),
-    );
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 400));
     return controller;
   }
 
-  testWidgets('golden: pairing', (tester) async {
-    await pumpScreen(tester, (c) => PairingScreen(controller: c));
+  Future<void> picture(WidgetTester tester, String name) async {
+    await tester.pump(const Duration(milliseconds: 400));
     await expectLater(
       find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-pairing.png'),
+      matchesGoldenFile('goldens/$name.png'),
     );
-  });
+  }
 
-  testWidgets('golden: home command tab', (tester) async {
-    await pumpScreen(tester, (c) => HomeScreen(controller: c));
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-home-command.png'),
-    );
-  });
-
-  testWidgets('golden: connected and working', (tester) async {
-    final controller = await pumpScreen(tester, (c) => HomeScreen(controller: c));
-    controller.debugMarkConnected();
-    controller.debugHandleEvent(const BrainProgress(message: 'Opening Chrome'));
-    controller.debugHandleEvent(
-      const BrainProgress(message: 'Looking at the screen'),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-working.png'),
-    );
-  });
-
-  testWidgets('golden: home live tab', (tester) async {
-    await pumpScreen(tester, (c) => HomeScreen(controller: c));
+  Future<void> tab(WidgetTester tester, IconData icon) async {
     await tester.tap(
       find.descendant(
         of: find.byType(NavigationBar),
-        matching: find.byIcon(Icons.monitor_outlined),
+        matching: find.byIcon(icon),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-home-live.png'),
-    );
-  });
+    await tester.pump(const Duration(milliseconds: 400));
+  }
 
   /// A plain stand-in for a PC desktop with one open window.
   Future<Uint8List> desktop() async {
@@ -251,73 +139,293 @@ Future<void> main() async {
     return bytes!.buffer.asUint8List();
   }
 
-  for (final (name, size, typing) in [
-    ('sideways', const Size(1688, 780), false),
-    ('typing', const Size(780, 1688), true),
+  Widget home(AppController c) => HomeScreen(controller: c);
+  void online(AppController c) => c.debugMarkConnected();
+
+  void busy(AppController c) {
+    c
+      ..debugMarkConnected()
+      ..debugHandleEvent(
+        const ResultReceived(ok: true, message: 'Chrome is open.'),
+      )
+      ..debugHandleEvent(
+        const ResultReceived(
+          ok: false,
+          message: 'I could not find a window named “Budget”.',
+        ),
+      )
+      ..debugHandleEvent(const BrainRunning(true))
+      ..debugHandleEvent(const BrainProgress(message: 'Opening Outlook'))
+      ..debugHandleEvent(
+        const BrainProgress(message: 'Writing the subject line'),
+      );
+  }
+
+  testWidgets('pairing', (tester) async {
+    await show(tester, (c) => PairingScreen(controller: c), dark: false);
+    await picture(tester, 'pairing');
+  });
+
+  testWidgets('pairing, typed, Bangla', (tester) async {
+    final c = await show(
+      tester,
+      (c) => PairingScreen(controller: c),
+      bangla: true,
+    );
+    await tester.tap(find.text(c.strings.orManual));
+    await picture(tester, 'pairing-typed-bn');
+  });
+
+  for (final (name, dark, bangla) in [
+    ('talk', true, false),
+    ('talk-light-bn', false, true),
   ]) {
-    testWidgets('golden: live full screen $name', (tester) async {
-      final frame = (await tester.runAsync(desktop))!;
-      await pumpScreen(tester, (c) {
-        c.debugSetFrame(frame, 1280, 720);
-        return LiveFullScreen(controller: c);
-      });
-      tester.view.physicalSize = size;
-      await tester.pump();
-      if (typing) {
-        await tester.tap(find.byTooltip('Type and keys'));
-        await tester.pump();
+    testWidgets(name, (tester) async {
+      await show(tester, home, dark: dark, bangla: bangla, before: online);
+      await picture(tester, name);
+    });
+  }
+
+  testWidgets('no connection', (tester) async {
+    await show(tester, home, dark: false);
+    await picture(tester, 'talk-offline');
+  });
+
+  for (final (name, dark, bangla) in [
+    ('working', true, false),
+    ('working-light-bn', false, true),
+  ]) {
+    testWidgets(name, (tester) async {
+      await show(tester, home, dark: dark, bangla: bangla, before: busy);
+      await tester.tap(find.text('Writing the subject line'));
+      await picture(tester, name);
+    });
+  }
+
+  testWidgets('strips: news, a shared file, one from the PC', (tester) async {
+    final c = await show(
+      tester,
+      home,
+      bangla: true,
+      before: (c) => c
+        ..debugMarkConnected()
+        ..debugHandleEvent(
+          const NoticeReceived(message: 'Reminder: call the bank'),
+        )
+        ..debugHandleEvent(
+          const FileNews(
+            kind: 'file_offer',
+            id: 3,
+            name: 'plan-2027.pdf',
+            size: 2516582,
+          ),
+        ),
+    );
+    await picture(tester, 'strips-bn');
+    c.dismissNotice();
+  });
+
+  testWidgets('what can be done to the PC', (tester) async {
+    await show(tester, home, bangla: true, before: online);
+    await tester.tap(find.text('SayDesk'));
+    await picture(tester, 'pc-sheet-bn');
+  });
+
+  testWidgets('before locking', (tester) async {
+    final c = await show(tester, home, dark: false, before: online);
+    await tester.tap(find.text('SayDesk'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text(c.strings.lockPc));
+    await tester.pump();
+    await picture(tester, 'confirm-lock');
+  });
+
+  testWidgets('screen, nothing yet', (tester) async {
+    await show(tester, home, bangla: true, before: online);
+    await tab(tester, Icons.monitor_outlined);
+    await picture(tester, 'screen-empty-bn');
+  });
+
+  testWidgets('screen, live, with drawings', (tester) async {
+    final frame = (await tester.runAsync(desktop))!;
+    await show(
+      tester,
+      home,
+      before: (c) => c
+        ..debugMarkConnected()
+        ..setLive(enabled: true)
+        ..debugSetFrame(frame, 1280, 720)
+        ..debugHandleEvent(
+          DrawingReceived(
+            DrawMark.list([
+              {'shape': 'circle', 'x': 210, 'y': 220, 'w': 400, 'h': 90},
+              {'shape': 'text', 'x': 640, 'y': 300, 'text': 'Start here'},
+            ]),
+          ),
+        ),
+    );
+    await tab(tester, Icons.monitor_outlined);
+    await tester.runAsync(
+      () => precacheImage(
+        MemoryImage(frame),
+        tester.element(find.byType(NavigationBar)),
+      ),
+    );
+    await picture(tester, 'screen-live');
+  });
+
+  for (final (name, dark, bangla, down) in [
+    ('settings-light', false, false, 0.0),
+    ('settings-bn', true, true, 0.0),
+    ('settings-bn-2', true, true, 700.0),
+    ('settings-bn-3', true, true, 1500.0),
+  ]) {
+    testWidgets(name, (tester) async {
+      await show(tester, home, dark: dark, bangla: bangla, before: online);
+      await tab(tester, Icons.settings_outlined);
+      if (down > 0) {
+        await tester.drag(find.byType(ListView).last, Offset(0, -down));
       }
+      await picture(tester, name);
+    });
+  }
+
+  for (final (name, size, typing) in [
+    ('full-sideways', const Size(1688, 780), false),
+    ('full-typing-bn', const Size(780, 1688), true),
+  ]) {
+    testWidgets(name, (tester) async {
+      final frame = (await tester.runAsync(desktop))!;
+      final c = await show(
+        tester,
+        (c) => LiveFullScreen(controller: c),
+        size: size,
+        bangla: typing,
+        before: (c) => c
+          ..debugMarkConnected()
+          ..debugSetFrame(frame, 1280, 720),
+      );
+      if (typing) await tester.tap(find.byTooltip(c.strings.typeAndKeys));
       await tester.runAsync(
         () => precacheImage(
           MemoryImage(frame),
           tester.element(find.byType(LiveFullScreen)),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 300));
-      await expectLater(
-        find.byType(MaterialApp),
-        matchesGoldenFile('goldens/phone-live-full-$name.png'),
-      );
+      await picture(tester, name);
     });
   }
 
-  testWidgets('golden: home settings tab', (tester) async {
-    await pumpScreen(tester, (c) => HomeScreen(controller: c));
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.byIcon(Icons.settings_outlined),
+  testWidgets('own buttons', (tester) async {
+    await show(
+      tester,
+      (c) => OwnButtonsPage(controller: c),
+      dark: false,
+      bangla: true,
+      before: (c) => c.saveButton(
+        const OwnButton(
+          id: 'a',
+          name: 'কাজ শুরু',
+          lines: ['chrome খোলো', 'outlook খোলো', 'volume 20 করো'],
+        ),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-home-settings.png'),
-    );
+    await picture(tester, 'own-buttons-bn');
   });
 
-  testWidgets('golden: lock confirm dialog', (tester) async {
-    await pumpScreen(tester, (c) => HomeScreen(controller: c));
-    // Real dialog, real code path: Quick actions -> Lock PC.
-    // Safe No must be the white primary, Yes a red outline.
-    await tester.ensureVisible(find.text('Lock PC'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Lock PC'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-    expect(find.byType(AlertDialog), findsOneWidget);
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-confirm-lock.png'),
-    );
+  testWidgets('all commands', (tester) async {
+    await show(tester, (c) => CommandsPage(controller: c));
+    await picture(tester, 'commands');
   });
 
-  testWidgets('golden: voice setup', (tester) async {
-    await pumpScreen(tester, (c) => VoiceSetupScreen(controller: c));
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone-voice-setup.png'),
+  for (final (name, size, whole) in [
+    ('full-talking-bn', const Size(1688, 780), true),
+    ('screen-talking-bn', const Size(780, 1688), false),
+  ]) {
+    testWidgets(name, (tester) async {
+      final frame = (await tester.runAsync(desktop))!;
+      await show(
+        tester,
+        whole ? (c) => LiveFullScreen(controller: c) : home,
+        size: size,
+        bangla: true,
+        before: (c) => c
+          ..debugMarkConnected()
+          ..setLive(enabled: true)
+          ..debugSetFrame(frame, 1280, 720)
+          ..debugTalk('Paint খুলে একটা ঘর আঁকো')
+          ..debugHandleEvent(
+            DrawingReceived(
+              DrawMark.list([
+                {
+                  'shape': 'sketch',
+                  'x': 0,
+                  'y': 0,
+                  'lines': [
+                    {
+                      'color': '#0e7c7a',
+                      'points': [
+                        [420, 700],
+                        [420, 480],
+                        [510, 380],
+                        [600, 480],
+                        [600, 700],
+                        [420, 700],
+                      ],
+                    },
+                    {
+                      'color': '#ed1c24',
+                      'points': [
+                        [400, 490],
+                        [510, 370],
+                        [620, 490],
+                      ],
+                    },
+                  ],
+                },
+              ]),
+            ),
+          ),
+      );
+      if (!whole) await tab(tester, Icons.monitor_outlined);
+      await tester.runAsync(
+        () => precacheImage(
+          MemoryImage(frame),
+          tester.element(find.byType(Scaffold).first),
+        ),
+      );
+      await picture(tester, name);
+    });
+  }
+
+  testWidgets('floating button', (tester) async {
+    const channel = MethodChannel('remote_pc_agent/overlay');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.method == 'getState'
+          ? {
+              'supported': true,
+              'mode': 'bubble',
+              'canDrawOverlays': true,
+              'micPermission': true,
+              'notificationPermission': false,
+            }
+          : null,
     );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final c = await show(
+      tester,
+      (c) => VoiceSetupScreen(controller: c),
+      bangla: true,
+    );
+    await c.refreshOverlay();
+    await picture(tester, 'floating-button-bn');
+  });
+
+  testWidgets('large letters', (tester) async {
+    await show(tester, home, bangla: true, letters: 1.5, before: busy);
+    await picture(tester, 'large-letters-bn');
   });
 }

@@ -4,13 +4,14 @@
 
 use agent_core::action_log::ActionLog;
 use agent_core::dispatcher::{ConfirmHub, Dispatcher};
-use agent_core::masking::MaskToggle;
-use agent_core::platform::StubPlatform;
+use agent_core::masking::{CapturePrivacy, MaskReason, MaskToggle};
+use agent_core::platform::{BoxFuture, CancelToken, Capture, Platform, StubPlatform};
 use agent_core::relay::{start_relay_with, RelayState, RelayTiming};
-use agent_core::protocol::Frame;
+use agent_core::protocol::{CmdError, CmdResult, Frame, PcState};
 use agent_core::routines::RoutineStore;
 use agent_core::secure::{self, Opener, Sealer};
 use agent_core::server::{start_server, ServerConfig};
+use agent_core::video::{ScreenVideo, VideoEvent, VideoWanted};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -25,10 +26,14 @@ const CODE: &str = "TESTCODE1234567890AB";
 const LIMIT: Duration = Duration::from_secs(10);
 
 fn dispatcher() -> (Arc<Dispatcher>, Arc<ConfirmHub>) {
+    dispatcher_for(Arc::new(StubPlatform))
+}
+
+fn dispatcher_for(platform: Arc<dyn Platform>) -> (Arc<Dispatcher>, Arc<ConfirmHub>) {
     let dir = std::env::temp_dir().join(format!("rpca-conn-{}", agent_core::protocol::short_id()));
     let hub = ConfirmHub::new();
     let dispatcher = Dispatcher::new(
-        Arc::new(StubPlatform),
+        platform,
         Arc::new(RoutineStore::new(dir.join("history.json"))),
         Arc::new(ActionLog::new(dir.join("logs"))),
         Some(hub.clone()),
@@ -227,17 +232,15 @@ struct Phone {
     open: Opener,
 }
 
-const NONCE: &str = "000102030405060708090a0b0c0d0e0f";
-
 impl Phone {
     async fn join<S>(ws: &mut WebSocketStream<S>, code: &str) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let hello = format!(r#"{{"type":"secure_hello","v":1,"n":"{NONCE}"}}"#);
-        ws.send(Message::Text(hello.into())).await.unwrap();
+        let mine = secure::Offer::fresh().unwrap();
+        ws.send(Message::Text(mine.message("secure_hello").into())).await.unwrap();
         let ready = hear_type(ws, "secure_ready").await;
-        let (seal, open) = secure::connect(code, NONCE, &ready).unwrap();
+        let (seal, open) = secure::connect(code, &mine, &ready).unwrap();
         Phone { seal, open }
     }
     async fn say<S>(&mut self, ws: &mut WebSocketStream<S>, value: Value)
@@ -281,6 +284,7 @@ async fn the_relay_only_sees_encrypted_frames() {
     phone.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
     let hello = phone.hear_type(&mut ws, "hello_ack").await;
     assert_eq!((&hello["secure"], &hello["relayUrl"]), (&json!(1), &json!("https://relay.example")));
+    assert_eq!(hello["kx"], 1, "lets the phone notice a removed key");
     phone
         .say(&mut ws, json!({"type": "command", "id": "s-1", "needAck": true, "text": "help"}))
         .await;
@@ -402,6 +406,120 @@ async fn guessing_the_code_on_wifi_is_stopped() {
     server.stop().await;
 }
 
+async fn wifi_server() -> agent_core::server::ServerHandle {
+    let (dispatcher, _hub) = dispatcher();
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        token: Some(CODE.into()),
+        pc_name: "PC".into(),
+    };
+    start_server(dispatcher, config).await.unwrap()
+}
+
+/// Two phones; one is lost. The other keeps working by itself.
+#[tokio::test]
+async fn removing_a_phone_keeps_the_others() {
+    let dir = std::env::temp_dir().join(format!("rpca-phones-{}", agent_core::protocol::short_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::fs::write(dir.join("config.json"), json!({ "port": port }).to_string()).unwrap();
+    let agent = agent_core::AgentHandle::with_platform(
+        dir.join("config.json"),
+        dir.join("history.json"),
+        Arc::new(StubPlatform),
+    );
+    let addr = agent.start().await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", addr.port());
+    let old = agent.pairing_code();
+    let mut open = Vec::new();
+    for (id, name) in [("aaaaaaaa", "Mine"), ("bbbbbbbb", "Lost")] {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let mut phone = Phone::join(&mut ws, &old).await;
+        phone
+            .say(&mut ws, json!({"type": "hello", "role": "phone", "device": id, "deviceName": name}))
+            .await;
+        phone.hear_type(&mut ws, "hello_ack").await;
+        open.push((ws, phone));
+    }
+    assert!(agent.dispatcher().phones().list().iter().all(|p| p.connected));
+    agent.remove_phone("bbbbbbbb").await.unwrap();
+
+    let (ws, phone) = &mut open[0];
+    let told = phone.hear_type(ws, "new_code").await;
+    assert_eq!(told["code"], json!(agent.pairing_code()));
+    assert_ne!(agent.pairing_code(), old);
+    let list = agent.dispatcher().phones().list();
+    assert_eq!(list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let mut lost = Phone::join(&mut ws, &old).await;
+    lost.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
+    hear_type(&mut ws, "auth_error").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let mut mine = Phone::join(&mut ws, &agent.pairing_code()).await;
+    mine.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
+    mine.hear_type(&mut ws, "hello_ack").await;
+    agent.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_fill_the_memory() {
+    let server = wifi_server().await;
+    let url = format!("ws://{}/", server.addr);
+    let big = "x".repeat(200_000);
+    // Before pairing a message is a few hundred characters.
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    say(&mut ws, json!({"type": "hello", "pad": big})).await;
+    let closed = timeout(LIMIT, async {
+        while let Some(Ok(message)) = ws.next().await {
+            assert!(!message.is_text(), "answered instead of closing");
+        }
+    });
+    assert!(closed.await.is_ok());
+    // The paired phone may send more, a whole typed page for example.
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let mut phone = Phone::join(&mut ws, CODE).await;
+    phone.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
+    phone.hear_type(&mut ws, "hello_ack").await;
+    phone.say(&mut ws, json!({"type": "ping", "id": "7", "pad": big})).await;
+    assert_eq!(phone.hear_type(&mut ws, "pong").await["id"], "7");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn one_device_cannot_take_every_place() {
+    let server = wifi_server().await;
+    let url = format!("ws://{}/", server.addr);
+    let mut open = Vec::new();
+    for _ in 0..12 {
+        open.push(tokio_tungstenite::connect_async(&url).await.unwrap());
+    }
+    assert!(tokio_tungstenite::connect_async(&url).await.is_err());
+    open.clear();
+    timeout(LIMIT, async {
+        while tokio_tungstenite::connect_async(&url).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a closed connection gives its place back");
+    server.stop().await;
+}
+
+/// A web page can open a WebSocket to a PC on the same Wi-Fi; browsers
+/// always say which page it was.
+#[tokio::test]
+async fn a_web_page_cannot_connect() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let server = wifi_server().await;
+    let mut request = format!("ws://{}/", server.addr).into_client_request().unwrap();
+    request.headers_mut().insert("Origin", "https://example.com".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    assert!(refused.to_string().contains("403"), "{refused}");
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn an_upgrade_split_over_two_packets_still_connects() {
     let (dispatcher, _hub) = dispatcher();
@@ -510,4 +628,283 @@ async fn real_relay_pc_side() {
     .expect("the PC reaches the relay");
     println!("PC_ONLINE");
     tokio::time::sleep(Duration::from_secs(35)).await;
+}
+
+/// A PC whose screen plays a short story: two pictures, nothing for a
+/// while, a private window, and the screen again.
+struct FilmedPc;
+
+struct Story(usize);
+
+impl ScreenVideo for Story {
+    fn size(&self) -> (u32, u32) {
+        (640, 352)
+    }
+    fn next(&mut self, _: &CapturePrivacy, fresh: bool) -> Result<VideoEvent, CmdError> {
+        self.0 += 1;
+        let frame = |data: &[u8]| Ok(VideoEvent::Frame { key: fresh, data: data.to_vec() });
+        match self.0 {
+            1 => frame(b"one"),
+            2 => frame(b"two"),
+            3..=70 => Ok(VideoEvent::Still),
+            71..=73 => Ok(VideoEvent::Hidden(MaskReason::PasswordField)),
+            74 => frame(b"three"),
+            _ => Ok(VideoEvent::Still),
+        }
+    }
+    fn set_rate(&mut self, _: u32) {}
+}
+
+impl Platform for FilmedPc {
+    fn execute<'a>(
+        &'a self,
+        command: &'a str,
+        params: &'a serde_json::Map<String, Value>,
+        cancel: CancelToken,
+    ) -> BoxFuture<'a, CmdResult> {
+        StubPlatform.execute(command, params, cancel)
+    }
+    fn pc_state(&self) -> PcState {
+        PcState::Awake
+    }
+    fn capture<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: u8,
+        _: u32,
+        _: &'a CapturePrivacy,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(async { panic!("the video is enough") })
+    }
+    fn open_video(&self, wanted: VideoWanted) -> Result<Box<dyn ScreenVideo>, CmdError> {
+        assert_eq!(wanted, VideoWanted { max_width: 640, fps: 30 });
+        Ok(Box::new(Story(0)))
+    }
+}
+
+#[tokio::test]
+async fn the_screen_comes_as_video() {
+    let server = start_server(
+        dispatcher_for(Arc::new(FilmedPc)).0,
+        ServerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            token: Some(CODE.into()),
+            pc_name: "PC".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let url = format!("ws://{}/", server.addr);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let mut phone = Phone::join(&mut ws, CODE).await;
+    phone.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
+    phone.hear_type(&mut ws, "hello_ack").await;
+    phone
+        .say(&mut ws, json!({"type": "stream", "enabled": true, "fps": 30, "width": 640, "video": "h264"}))
+        .await;
+
+    let mut story = Vec::new();
+    while story.last().map(String::as_str) != Some("key three") {
+        let message = timeout(LIMIT, ws.next()).await.expect("no message").unwrap().unwrap();
+        let Message::Binary(data) = message else { continue };
+        match phone.open.open(&data).expect("not for us") {
+            Frame::Binary(frame) => {
+                assert_eq!(&frame[..4], b"SDV1");
+                let kind = if frame[4] & 1 == 1 { "key" } else { "next" };
+                story.push(format!("{kind} {}", String::from_utf8_lossy(&frame[16..])));
+            }
+            Frame::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "video" {
+                    assert_eq!((&value["width"], &value["height"]), (&json!(640), &json!(352)));
+                    story.push("video".into());
+                } else if value["type"] == "frame" {
+                    assert_eq!((&value["masked"], &value["data"]), (&json!(true), &json!("")));
+                    story.push("hidden".into());
+                }
+            }
+        }
+    }
+    // "next " without words: nothing moved, the picture is still true.
+    assert_eq!(story, ["video", "key one", "next two", "next ", "hidden", "video", "key three"]);
+    server.stop().await;
+}
+
+/// A phone that is let in over Wi-Fi.
+async fn phone_at_home(
+    dispatcher: Arc<Dispatcher>,
+) -> (agent_core::server::ServerHandle, WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>, Phone) {
+    let server = start_server(
+        dispatcher,
+        ServerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            token: Some(CODE.into()),
+            pc_name: "PC".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let url = format!("ws://{}/", server.addr);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let mut phone = Phone::join(&mut ws, CODE).await;
+    phone.say(&mut ws, json!({"type": "hello", "role": "phone"})).await;
+    phone.hear_type(&mut ws, "hello_ack").await;
+    (server, ws, phone)
+}
+
+#[tokio::test]
+async fn files_go_both_ways() {
+    use agent_core::files::{piece, read_piece, PIECE};
+    let here = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("saydesk-both-{}", agent_core::protocol::short_id()));
+    std::fs::create_dir_all(&here).unwrap();
+    let (dispatcher, _) = dispatcher();
+    dispatcher.files().keep_in(here.clone());
+    let news = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = news.clone();
+    dispatcher.set_notice_sink(Some(Arc::new(move |line| heard.lock().unwrap().push(line))));
+    let (server, mut ws, mut phone) = phone_at_home(dispatcher.clone()).await;
+
+    // From the phone, in two pieces.
+    let photo: Vec<u8> = (0..PIECE + 1000).map(|n| (n % 251) as u8).collect();
+    phone
+        .say(&mut ws, json!({"type": "file_put", "id": 7, "key": "k1", "name": "photo.jpg", "size": photo.len()}))
+        .await;
+    loop {
+        let next = phone.hear_type(&mut ws, "file_next").await;
+        let from = next["offset"].as_u64().unwrap() as usize;
+        let upto = (from + PIECE).min(photo.len());
+        let Frame::Binary(sealed) = phone.seal.seal(&Frame::Binary(piece(7, from as u64, &photo[from..upto])))
+        else {
+            panic!()
+        };
+        ws.send(Message::Binary(sealed.into())).await.unwrap();
+        if upto == photo.len() {
+            break;
+        }
+    }
+    let saved = phone.hear_type(&mut ws, "file_saved").await;
+    assert_eq!(saved["name"], "photo.jpg");
+    assert_eq!(std::fs::read(here.join("photo.jpg")).unwrap(), photo);
+    assert!(news.lock().unwrap()[0].starts_with("photo.jpg from your phone is in"));
+
+    // And back again.
+    let command = json!({"path": here.join("photo.jpg").display().to_string()});
+    let sent = dispatcher
+        .execute_structured("send_file", command.as_object().unwrap().clone(), "phone")
+        .await;
+    assert!(sent.ok, "{}", sent.message);
+    let offer = phone.hear_type(&mut ws, "file_offer").await;
+    assert_eq!((&offer["name"], offer["size"].as_u64()), (&json!("photo.jpg"), Some(photo.len() as u64)));
+    let mut got = Vec::new();
+    while got.len() < photo.len() {
+        phone.say(&mut ws, json!({"type": "file_get", "id": offer["id"], "offset": got.len()})).await;
+        loop {
+            let message = timeout(LIMIT, ws.next()).await.expect("no message").unwrap().unwrap();
+            let Message::Binary(data) = message else { continue };
+            if let Some(Frame::Binary(frame)) = phone.open.open(&data) {
+                let (_, offset, bytes) = read_piece(&frame).unwrap();
+                assert_eq!(offset as usize, got.len());
+                got.extend_from_slice(bytes);
+                break;
+            }
+        }
+    }
+    assert_eq!(got, photo);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(here);
+}
+
+/// A PC where something is copied.
+#[derive(Default)]
+struct CopyingPc {
+    copied: std::sync::Mutex<(u32, Option<String>)>,
+    got: std::sync::Mutex<Vec<String>>,
+}
+
+impl Platform for CopyingPc {
+    fn execute<'a>(
+        &'a self,
+        command: &'a str,
+        params: &'a serde_json::Map<String, Value>,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'a, CmdResult> {
+        if command == "clipboard_set" {
+            self.got.lock().unwrap().push(params["text"].as_str().unwrap().to_string());
+        }
+        Box::pin(async { Ok(agent_core::protocol::HandlerOutput::msg("done")) })
+    }
+    fn pc_state(&self) -> PcState {
+        PcState::Awake
+    }
+    fn capture<'a>(
+        &'a self,
+        _monitor: &'a str,
+        _format: &'a str,
+        _quality: u8,
+        _max_width: u32,
+        _privacy: &'a CapturePrivacy,
+    ) -> BoxFuture<'a, Result<Capture, CmdError>> {
+        Box::pin(async { Err(CmdError::new("no_capture", "fake")) })
+    }
+    fn copied(&self, seen: Option<u32>) -> Option<(u32, Option<String>)> {
+        let now = self.copied.lock().unwrap().clone();
+        (seen != Some(now.0)).then_some(now)
+    }
+}
+
+#[tokio::test]
+async fn the_pc_answers_in_the_language_of_the_phone() {
+    let (dispatcher, hub) = dispatcher();
+    let (server, mut ws, mut phone) = phone_at_home(dispatcher).await;
+    let stop = |id: &str| json!({"type": "action", "action": "no_such_thing", "id": id});
+
+    phone.say(&mut ws, stop("a")).await;
+    let english = phone.hear_type(&mut ws, "result").await["message"].as_str().unwrap().to_string();
+    assert!(english.is_ascii(), "{english}");
+
+    phone.say(&mut ws, json!({"type": "language", "lang": "bn"})).await;
+    phone.say(&mut ws, stop("b")).await;
+    let bangla = phone.hear_type(&mut ws, "result").await;
+    assert_eq!(bangla["ok"], false);
+    assert!(!bangla["message"].as_str().unwrap().is_ascii(), "{bangla}");
+
+    // A question too, with the name of its yes button.
+    let asking = tokio::spawn(async move { hub.ask("confirm", "Turn Wi-Fi on?", Duration::from_secs(5)).await });
+    let question = phone.hear_type(&mut ws, "confirm").await;
+    assert_eq!(question["message"], "Wi-Fi চালু করব?");
+    assert_eq!(question["yes"], "চালু করুন");
+    phone.say(&mut ws, json!({"type": "confirm_result", "id": question["id"], "approved": true})).await;
+    let _ = asking.await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn copied_text_goes_over_only_when_the_user_wants_it() {
+    let pc = Arc::new(CopyingPc::default());
+    let copy = |text: Option<&str>| {
+        let mut now = pc.copied.lock().unwrap();
+        *now = (now.0 + 1, text.map(str::to_string));
+    };
+    let (dispatcher, _) = dispatcher_for(pc.clone());
+    agent_core::clipboard::watch(&dispatcher);
+    let (server, mut ws, mut phone) = phone_at_home(dispatcher.clone()).await;
+
+    // Off: the phone's text is not taken.
+    phone.say(&mut ws, json!({"type": "clipboard", "text": "no"})).await;
+    copy(Some("copied while it was off"));
+    let on = json!({"type": "settings_update", "settings": {"clipboardSync": true}});
+    phone.say(&mut ws, on).await;
+    assert_eq!(phone.hear_type(&mut ws, "settings").await["settings"]["clipboardSync"], true);
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+
+    copy(None); // A password manager.
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    copy(Some("from the PC"));
+    assert_eq!(phone.hear_type(&mut ws, "clipboard").await["text"], "from the PC");
+    phone.say(&mut ws, json!({"type": "clipboard", "text": "from the phone"})).await;
+    until("the PC has it", || pc.got.lock().unwrap().contains(&"from the phone".to_string())).await;
+    assert_eq!(*pc.got.lock().unwrap(), ["from the phone"]);
+    server.stop().await;
 }

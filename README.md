@@ -1,6 +1,6 @@
-# SayDesk: your Windows PC, in your pocket
+<p align="center"><img src="assets/logo.png" alt="SayDesk logo" width="112"></p>
 
-<p align="center"><img src="assets/logo.png" alt="SayDesk mascot" width="180"></p>
+<h1 align="center">SayDesk: your Windows PC, in your pocket</h1>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/iamneyamat/saydesk?style=for-the-badge&label=LATEST&labelColor=050816&color=00E5FF" alt="Latest release"></a>
@@ -20,6 +20,8 @@
 
 SayDesk lets you run your Windows PC from your phone, on mobile data, with no port forwarding and no router settings. See the screen live, tap to click yourself, or give a voice command and watch it open apps, write, click and type for you. At the desk it works the same way, by voice or typing, in Bangla, English or Banglish.
 
+![A phone shows the PC's screen live while SayDesk writes a list on the PC](docs/screenshots/phone-and-pc.png)
+
 - **Free.** Runs on a free Gemini key. Built-in commands need no AI at all.
 - **Open source.** MIT licensed. A tool that controls your PC should be one you can inspect first.
 - **Yours.** Your keys, your relay, your PC. No shared server in between.
@@ -29,42 +31,54 @@ SayDesk lets you run your Windows PC from your phone, on mobile data, with no po
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Phone%20app%20(APK)-22D3EE?style=for-the-badge&logo=android&logoColor=white" alt="Download phone app"></a>
 </p>
 
-Windows 10 or 11, 64-bit. Phone app for Android 7 or newer.
+Windows 10 or 11, 64-bit. Phone app for Android 7 or newer. The downloads are version 2.4.4. The pictures below show **2.5.0**, which is in this repository now and [can be built](#build-it-yourself) until the next release is out.
 
 ## What it looks like
 
-![SayDesk home screen](docs/screenshots/home.png)
+![The PC app, Home page](docs/screenshots/pc-home.png)
 
-*The PC app. The mascot also lives in a small notch at the top centre of the screen, so you can talk to it without opening the window.*
+*The PC app. SayDesk also lives in a small notch at the top of the screen, so you can talk to it without opening the window.*
 
-![Live voice screen](docs/screenshots/live.png)
+![The phone app: Talk, a running job, the live screen, Settings](docs/screenshots/phone.png)
 
-*Live voice at the PC. The microphone stays off until you press Talk or the hotkey.*
+*The phone app: give a job, follow its steps, or watch the screen and keep talking. Stop is always there.*
 
-<p align="center"><img src="docs/screenshots/phone-command.png" alt="Phone app, Command tab" width="260"> &nbsp; <img src="docs/screenshots/phone-live.png" alt="Phone app, full screen view of the PC" width="260"></p>
+![The phone held sideways, showing the whole PC screen](docs/screenshots/phone-sideways.png)
 
-*The phone app: a job running on the left, the PC screen with typing keys on the right. Stop is always there.*
+*Full screen: touch to click, hold to right click, drag to scroll.*
 
-More pictures: [docs/screenshots](docs/screenshots).
+![A finished job in History, with its steps and a picture](docs/screenshots/pc-history.png)
+
+*History: every step of a job, with a picture.*
+
+![The PC app and the phone app in Bangla](docs/screenshots/bangla.png)
+
+*Both apps speak Bangla and English.*
+
+More pages: [Phone](docs/screenshots/pc-phone.png), [AI](docs/screenshots/pc-ai.png), [Voice](docs/screenshots/pc-voice.png), [Safety](docs/screenshots/pc-safety.png). The pictures are the real apps with sample data.
 
 ## How it works
 
 1. **You say it.** At the PC, press Talk or `Ctrl+Shift+Space` and speak, or type. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
-2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (73 of them) and need no AI when you type them. To speak at the PC, use a free Gemini key, or download a Whisper model that listens on the PC itself. Bigger jobs go to the AI you connected.
+2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (79 of them) and need no AI when you type them. To speak at the PC, use a free Gemini key, or download a Whisper model that listens on the PC itself. Bigger jobs go to the AI you connected.
 3. **It does it.** It looks at the screen, takes one step, checks the result, and continues until the job is done. Progress shows in plain words.
-4. **It tells you** what happened, out loud or only in writing. You choose in Settings, under "How SayDesk answers".
+4. **It tells you** what happened, out loud or only in writing. You choose on the **Voice** page.
 
 ## You stay in control
 
 - Deleting, emptying the Recycle Bin, sending, paying, restarting, and shutting down wait for your Yes first, on the PC or on the phone. You can also say yes.
+- **Mute** stands beside **Stop**. While muted, SayDesk hears nothing.
+- **Show me, do not click** makes it point at things and never press them.
 - Moving the mouse or typing pauses it. Esc twice, or the Stop button, stops it at once.
 - Password, OTP, and banking screens are masked by default, and you can list apps that are never captured.
 - Private mode blocks every cloud service. Built-in commands still work.
-- Every action is written to a local log you can read.
+- **History** shows every job step by step, with pictures. They stay on your PC for 14 days.
+
+![SayDesk asks before it shuts the PC down](docs/screenshots/pc-asks-first.png)
 
 ## Connect an AI (optional, your own account or key)
 
-Built-in commands need no AI. For bigger tasks, open **Connect AI** on the left side of the PC app and set up one of these. Keys are stored in Windows Credential Manager on your PC and are sent only to the service they belong to.
+Built-in commands need no AI. For bigger tasks, open **AI** on the left side of the PC app and set up one of these. Keys are stored in Windows Credential Manager on your PC and are sent only to the service they belong to.
 
 - **Gemini** with a free key from Google AI Studio. This also powers live voice, where SayDesk talks back. Start here if you are unsure.
 - **ChatGPT** by signing in with your own account in the browser, or an **OpenAI API key**. Best for long jobs, together with Claude.
@@ -76,8 +90,8 @@ Step-by-step instructions for every option, including what to do when a key is r
 ## Install
 
 1. Download `SayDesk-Setup.exe` from [Releases](../../releases) and run it. It installs for your user only and needs no admin password. **The installer is not code-signed**, so Windows SmartScreen will probably say "Windows protected your PC". That means Windows cannot tell who made the file; it is not proof that the file is safe. If you downloaded it from this page and trust it, choose "More info", then "Run anyway". If you would rather not, build it yourself (below).
-2. The first-run setup has seven short steps: welcome, connect an AI (optional), voice and mic test, theme, floating style, pair your phone, and a few commands to try. You can skip any of them.
-3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from **Pair phone** on the PC. If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
+2. The first start has a few short steps: connect an AI (optional), voice, pair your phone, and a command to try. You can skip any of them.
+3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from the **Phone** page on the PC (**Pair phone** in 2.4.4). If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
 
 **Updating?** Run the new installer over the old one. Settings, sign-ins, and the paired phone stay. The APK from Releases goes over an older one from Releases; over one you built yourself, remove the old app first and scan the QR code again.
 
@@ -85,14 +99,16 @@ Guides in Bangla: [how to use it, with example commands](docs/HOW-TO-USE.md), an
 
 ### Using it away from home
 
+![At home the phone reaches the PC directly over Wi-Fi. Outside, both connect to your own relay. Both ways are encrypted.](docs/screenshots/connection.png)
+
 Home connections often use a shared IP (CGNAT), so the phone cannot reach the PC directly, and there is no port to forward. SayDesk does not punch through that. Instead, the PC and the phone both connect outward to a small relay, and the relay passes messages between them. Neither side needs an open port or a public IP, which is why it works on mobile data. The phone and the PC encrypt their messages before sending, so the relay cannot read them.
 
-The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloudflare account by following [`relay/DEPLOY.md`](relay/DEPLOY.md) (no card needed). Then in the PC app open **Pair phone**, turn on **Use away from home**, paste your relay address, press **Save address**, and scan the QR code again with the phone. There is no shared public relay; yours is only for your devices. The PC must be on and awake: SayDesk cannot wake a sleeping PC yet.
+The relay code is in [`relay/`](relay/). Deploy your own copy to your free Cloudflare account by following [`relay/DEPLOY.md`](relay/DEPLOY.md) (no card needed). Then in the PC app open **Phone**, turn on **Reach this PC from anywhere**, save your relay address, and scan the QR code again with the phone. There is no shared public relay; yours is only for your devices. The PC must be on and awake: the phone can wake a sleeping PC on the same Wi-Fi, but not from outside.
 
 ## What leaves your computer
 
 - Typed built-in commands and Private mode: nothing goes to any AI service.
-- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. With a Whisper model your voice stays on the PC; only the written words go to the AI you connected. Gemini Live voice sends your voice to Google while it is on, and pictures of your screen too unless you turn off "Live voice sees my screen". Private screens are left out.
+- With a cloud AI connected, your request and, when a task needs it, pictures or text of your screen go to that provider. With a Whisper model your voice stays on the PC; only the written words go to the AI you connected. Gemini Live voice sends your voice to Google while it is on, and pictures of your screen too if you turn on "Let it see the screen while you talk". Private screens are left out.
 - On the free Gemini tier, Google says it may use what you send to improve its products. Use a paid key or a local model if that matters to you.
 - Through the relay, messages pass through your own Cloudflare Worker, encrypted between phone and PC.
 - API keys stay in Windows Credential Manager. Pairing codes stay on your devices.
@@ -105,7 +121,9 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **Does it need an AI subscription?** No. Typed built-in commands need nothing. A Whisper model or a free Gemini key adds voice. For bigger tasks you can use the same Gemini key, your own ChatGPT or Claude access, another provider key, or a local model.
 
-**Can I speak without a Gemini key?** Yes, at the PC. Open **Live voice**, choose a Whisper model, and press Get: Whisper Bengali (424 MiB) for Bangla, Whisper Base (141 MiB) for English. The model only writes down what you say; the AI you connected does the work.
+**Can I speak without a Gemini key?** Yes, at the PC. Open **Voice**, choose **This PC**, and download a model: Whisper Bengali (424 MiB) for Bangla, Whisper Base (141 MiB) for English. The model only writes down what you say; the AI you connected does the work.
+
+**Is there a wake word?** Yes, on the PC: "Hey SayDesk", with the small Whisper model (141 MiB). The PC itself listens for the name. What you say after it has to be English for now.
 
 **Can it work when I am outside?** Yes, through your own relay (see above). It works on mobile data and needs no router settings or port forwarding.
 
@@ -113,15 +131,16 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **Why does Windows warn about the installer?** It is not code-signed yet. The project has no signing certificate so far. The APK is not from the Play Store either, so Android asks before installing it.
 
-## What is new in 2.4.4
+## What is new in 2.5.0
 
-- **Voice without Gemini.** A free Whisper model listens on your own PC, with one made for Bangla. Your words then go to whichever AI you connected.
-- **ChatGPT and Claude Code do whole jobs.** Both see the screen, plan the steps, and check the result. The ChatGPT "error 400" is fixed, and **Use first** decides which of them gets the work.
-- **More AI services work.** When a service refuses a setting, SayDesk drops it and asks again.
-- **Fewer wrong clicks.** SayDesk picks a real button from the list Windows gives, checks that it is under the pointer, and reads back what it typed.
-- **A drawing pen** on the notch, to mark things on the screen.
+- **A new look and a new icon**, light and dark, on the PC and the phone. Every screen is in Bangla or English.
+- **Bigger jobs.** It works through many steps to the end, opens menus inside menus, finds things in long lists, and can write and run a small script after your Yes.
+- **It draws and points.** "Draw a cat in Paint", or "where is the Export button?" and it marks the place on the screen.
+- **Voice.** "Hey SayDesk" without a key press, "SayDesk stop" and "SayDesk on", and Mute beside Stop.
+- **Phone.** The PC's screen as smooth video while you talk, files both ways, shared copy and paste, your own buttons, a widget, and waking the PC on the same Wi-Fi.
+- **History** with the steps and pictures of each job.
 
-The full list, with what was tested and what was not: [docs/WINDOWS-2.4.4.md](docs/WINDOWS-2.4.4.md).
+The full list, with what was tested and what was not: [docs/CHANGES-2.5.0.md](docs/CHANGES-2.5.0.md). Before that: [2.4.4](docs/WINDOWS-2.4.4.md).
 
 ## Build it yourself
 
@@ -145,10 +164,10 @@ For the relay, see [`relay/DEPLOY.md`](relay/DEPLOY.md). GitHub Actions workflow
 
 ## Project layout
 
-- `windows-agent-rust/`: the PC app (Rust and Slint), including the notch and the brain loop.
+- `windows-agent-rust/`: the PC app (Rust and Slint), including the notch and the brain loop. Its icon is in `assets/`.
 - `phone-app/`: the Android app (Flutter), including the floating bubble and live screen.
 - `relay/`: the Cloudflare Worker relay for away-from-home use.
-- `docs/`: setup, usage, and design notes. Several of the design notes are in Bangla.
+- `docs/`: setup, usage, changes, and design notes. Several of the design notes are in Bangla.
 
 ## Help make it better
 
@@ -160,7 +179,7 @@ Try it on your own PC, report a bug, or send code. A bug report helps most with 
 
 Your microphone type helps too, for voice problems. [CONTRIBUTING.md](CONTRIBUTING.md) says how. Safety problems go in a private report; see [SECURITY.md](SECURITY.md).
 
-Things that need help most: trying the Whisper voice with real microphones and accents, a wake word, macOS and Linux ports, a signed installer with auto-update, and more command coverage in Bangla and Banglish.
+Things that need help most: trying the Whisper voice and "Hey SayDesk" with real microphones and accents, macOS and Linux ports, a signed installer with auto-update, and more command coverage in Bangla and Banglish.
 
 ## License
 

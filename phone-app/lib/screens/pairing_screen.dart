@@ -1,4 +1,5 @@
-/// প্রথমবার PC-র সঙ্গে connect করা: QR scan, অথবা নিজে IP আর code বসানো।
+/// The first screen: connect to a PC by its QR code, or by typing the
+/// address and the code.
 library;
 
 import 'package:flutter/material.dart';
@@ -20,21 +21,19 @@ class PairingScreen extends StatefulWidget {
 }
 
 class _PairingScreenState extends State<PairingScreen> {
-  final TextEditingController _host = TextEditingController();
-  final TextEditingController _port = TextEditingController(
-    text: '$defaultPcPort',
-  );
-  final TextEditingController _code = TextEditingController();
-  final TextEditingController _relayUrl = TextEditingController();
+  final _host = TextEditingController();
+  final _port = TextEditingController(text: '$defaultPcPort');
+  final _code = TextEditingController();
+  final _relayUrl = TextEditingController();
 
-  /// কোন পথে connect হবে: একই Wi-Fi সরাসরি, নাকি বাইরে থেকে relay।
   ConnectionMode _mode = ConnectionMode.direct;
+  bool _typing = false;
   bool _busy = false;
 
-  /// পুরো চেষ্টাটা ব্যর্থ হলে (connect হলো না / code মিলল না) তার খবর।
+  /// Why the whole attempt failed.
   String? _error;
 
-  /// কোন ঘরে কী ভুল, সেটা ওই ঘরের নিচেই দেখানো হয়।
+  /// What is wrong in one field, shown under it.
   String? _hostError;
   String? _codeError;
   String? _portError;
@@ -64,7 +63,7 @@ class _PairingScreenState extends State<PairingScreen> {
     await _connect(pairing);
   }
 
-  Future<void> _connectManual() async {
+  Future<void> _connectTyped() async {
     final s = widget.controller.strings;
     final host = _host.text.trim();
     final code = normalizePairingCode(_code.text);
@@ -72,33 +71,29 @@ class _PairingScreenState extends State<PairingScreen> {
     final port = int.tryParse(_port.text.trim());
     final isRelay = _mode == ConnectionMode.relay;
 
-    // কোন ঘরে কী সমস্যা, আলাদা করে ওই ঘরের নিচে বলা হয়।
-    // একসঙ্গে সব ভুল দেখানো হয়, একটা একটা করে না।
-    final hostError = isRelay
-        ? null
-        : (host.isEmpty
-              ? s.hostEmpty
-              : (!isPlausibleHost(host) ? s.hostInvalid : null));
-    final relayError = !isRelay
-        ? null
-        : (relayUrl.isEmpty
-              ? s.relayUrlEmpty
-              : (!_isPlausibleRelayUrl(relayUrl) ? s.relayUrlInvalid : null));
-    final codeError = code.isEmpty ? s.codeEmpty : null;
-    final portError = isRelay
-        ? null
-        : ((port == null || port < 1 || port > 65535) ? s.badPort : null);
+    // All mistakes at once, each under its own field.
     setState(() {
-      _hostError = hostError;
-      _codeError = codeError;
-      _portError = portError;
-      _relayError = relayError;
       _error = null;
+      _hostError = isRelay
+          ? null
+          : host.isEmpty
+          ? s.hostEmpty
+          : isPlausibleHost(host)
+          ? null
+          : s.hostInvalid;
+      _portError = isRelay || (port != null && port >= 1 && port <= 65535)
+          ? null
+          : s.badPort;
+      _relayError = !isRelay
+          ? null
+          : relayUrl.isEmpty
+          ? s.relayUrlEmpty
+          : _isPlausibleRelayUrl(relayUrl)
+          ? null
+          : s.relayUrlInvalid;
+      _codeError = code.isEmpty ? s.codeEmpty : null;
     });
-    if (hostError != null ||
-        codeError != null ||
-        portError != null ||
-        relayError != null) {
+    if ((_hostError ?? _portError ?? _relayError ?? _codeError) != null) {
       return;
     }
 
@@ -113,27 +108,19 @@ class _PairingScreenState extends State<PairingScreen> {
     );
   }
 
-  bool _isPlausibleRelayUrl(String raw) {
-    var text = raw.trim();
-    if (!text.contains('://')) text = 'https://$text';
-    final uri = Uri.tryParse(text);
+  static bool _isPlausibleRelayUrl(String raw) {
+    final uri = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
     return uri != null &&
         uri.host.contains('.') &&
-        (uri.scheme == 'https' ||
-            uri.scheme == 'http' ||
-            uri.scheme == 'wss' ||
-            uri.scheme == 'ws');
+        const {'https', 'http', 'wss', 'ws'}.contains(uri.scheme);
   }
 
+  /// When it works the app shows its home screen by itself.
   Future<void> _connect(PairingInfo info) async {
     final s = widget.controller.strings;
     setState(() {
       _busy = true;
-      _error = null;
-      _hostError = null;
-      _codeError = null;
-      _portError = null;
-      _relayError = null;
+      _error = _hostError = _codeError = _portError = _relayError = null;
     });
     final result = await widget.controller.tryPair(info);
     if (!mounted) return;
@@ -141,264 +128,152 @@ class _PairingScreenState extends State<PairingScreen> {
       _busy = false;
       _error = switch (result) {
         PairResult.ok => null,
-        PairResult.authFailed => s.authFailed,
-        PairResult.relayNotReady => s.relayNote,
+        PairResult.authFailed => s.codeDidNotMatch,
+        PairResult.relayNotReady => s.noRelay,
         PairResult.connectFailed => s.connectFailed,
         PairResult.pcOffline => s.pcOfflinePair,
       };
     });
-    // সফল হলে app নিজেই home screen-এ চলে যাবে, pairing মনে রাখা হয়েছে।
   }
 
   @override
-  Widget build(BuildContext context) {
-    final controller = widget.controller;
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final s = controller.strings;
-        return Scaffold(
-          body: AmbientBackground(
-            child: SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Onboarding hero: the mascot introduces itself.
-                    const Center(child: Mascot(size: 96)),
-                    const SizedBox(height: 8),
-                    const Center(child: SayDeskWordmark(fontSize: 28)),
-                    const SizedBox(height: 24),
-                    Text(
-                      s.pairTitle,
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      s.pairIntro,
-                      style: const TextStyle(
-                        color: SayDeskColors.textSecondary,
-                        fontSize: 14,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    // QR scan-ই সবচেয়ে সহজ পথ, তাই সেটাই আগে আর বড় করে।
-                    GlassCard(
-                      accentBorder: true,
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              const IconChip(icon: Icons.qr_code_2),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  s.qrEasiest,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            s.qrEasiestNote,
-                            style: const TextStyle(
-                              color: SayDeskColors.textSecondary,
-                              height: 1.45,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          GradientButton(
-                            onPressed: _busy ? null : _scanQr,
-                            icon: Icons.qr_code_scanner,
-                            label: s.scanQr,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        const Expanded(child: Divider()),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Text(
-                            s.orManual,
-                            style: const TextStyle(
-                              color: SayDeskColors.textSecondary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const Expanded(child: Divider()),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-                    GlassCard(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SegmentedButton<ConnectionMode>(
-                            segments: [
-                              ButtonSegment(
-                                value: ConnectionMode.direct,
-                                icon: const Icon(Icons.wifi_outlined),
-                                label: Text(s.modeDirect),
-                              ),
-                              ButtonSegment(
-                                value: ConnectionMode.relay,
-                                icon: const Icon(Icons.cloud_outlined),
-                                label: Text(s.modeRelay),
-                              ),
-                            ],
-                            selected: {_mode},
-                            onSelectionChanged: _busy
-                                ? null
-                                : (selection) =>
-                                      setState(() => _mode = selection.first),
-                            showSelectedIcon: false,
-                          ),
-                          const SizedBox(height: 16),
-                          if (_mode == ConnectionMode.relay)
-                            TextField(
-                              controller: _relayUrl,
-                              keyboardType: TextInputType.url,
-                              autocorrect: false,
-                              onChanged: (_) {
-                                if (_relayError != null) {
-                                  setState(() => _relayError = null);
-                                }
-                              },
-                              decoration: InputDecoration(
-                                labelText: s.relayUrlLabel,
-                                hintText: 'https://remote-pc-agent-signaling.ACCOUNT.workers.dev',
-                                helperText: s.relayUrlHelper,
-                                errorText: _relayError,
-                                prefixIcon: const Icon(Icons.cloud_outlined),
-                              ),
-                            )
-                          else
-                            TextField(
-                              controller: _host,
-                              keyboardType: TextInputType.url,
-                              autocorrect: false,
-                              onChanged: (_) {
-                                if (_hostError != null) {
-                                  setState(() => _hostError = null);
-                                }
-                              },
-                              decoration: InputDecoration(
-                                labelText: s.hostLabel,
-                                hintText: '192.168.0.130',
-                                helperText: s.hostHelper,
-                                errorText: _hostError,
-                                prefixIcon: const Icon(Icons.wifi_outlined),
-                              ),
-                            ),
-                          const SizedBox(height: 16),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: TextField(
-                                  controller: _code,
-                                  // The code has letters, not only
-                                  // digits: a number pad made manual
-                                  // pairing impossible to type.
-                                  keyboardType: TextInputType.text,
-                                  textCapitalization:
-                                      TextCapitalization.characters,
-                                  autocorrect: false,
-                                  onChanged: (_) {
-                                    if (_codeError != null) {
-                                      setState(() => _codeError = null);
-                                    }
-                                  },
-                                  decoration: InputDecoration(
-                                    labelText: s.codeLabel,
-                                    hintText: s.codeHint,
-                                    helperText: _mode == ConnectionMode.relay
-                                        ? s.relayCodeHelper
-                                        : s.codeHelper,
-                                    errorText: _codeError,
-                                    prefixIcon: const Icon(Icons.pin_outlined),
-                                  ),
-                                ),
-                              ),
-                              if (_mode == ConnectionMode.direct) ...[
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: TextField(
-                                    controller: _port,
-                                    keyboardType: TextInputType.number,
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.digitsOnly,
-                                    ],
-                                    onChanged: (_) {
-                                      if (_portError != null) {
-                                        setState(() => _portError = null);
-                                      }
-                                    },
-                                    decoration: InputDecoration(
-                                      labelText: s.portLabel,
-                                      helperText: s.portHelper,
-                                      errorText: _portError,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 16),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Icon(
-                                  Icons.error_outline,
-                                  color: Color(0xFFFCA5A5),
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _error!,
-                                    style: const TextStyle(
-                                      color: Color(0xFFFCA5A5),
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                          const SizedBox(height: 24),
-                          GradientButton(
-                            onPressed: _busy ? null : _connectManual,
-                            busy: _busy,
-                            icon: Icons.link_outlined,
-                            label: _busy ? s.connectingButton : s.connectButton,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller,
+    builder: (context, _) {
+      final s = widget.controller.strings;
+      final c = context.look;
+      final type = Theme.of(context).textTheme;
+      return Scaffold(
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              Gap.edge,
+              Gap.xxl,
+              Gap.edge,
+              Gap.xxl,
             ),
+            children: [
+              const Align(
+                alignment: Alignment.centerLeft,
+                // The sign has 4 of air inside its square: the bubble
+                // itself stands on the line of the words.
+                child: Mark(size: 48, flush: true),
+              ),
+              const SizedBox(height: Gap.xl),
+              Text(s.pairTitle, style: type.headlineSmall),
+              const SizedBox(height: Gap.s),
+              Text(s.pairIntro, style: type.bodyLarge!.copyWith(color: c.dim)),
+              const SizedBox(height: Gap.xl),
+              FilledButton.icon(
+                onPressed: _busy ? null : _scanQr,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: Text(_busy && !_typing ? s.connecting : s.scanQr),
+              ),
+              const SizedBox(height: Gap.s),
+              if (!_typing)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _typing = true),
+                  child: Text(s.orManual),
+                ),
+              if (_error != null) _errorText(type, c),
+              if (_typing) ..._form(),
+            ],
           ),
-        );
-      },
-    );
+        ),
+      );
+    },
+  );
+
+  Widget _errorText(TextTheme type, Look c) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: Gap.m),
+    child: Semantics(
+      liveRegion: true,
+      child: Text(
+        _error!,
+        style: type.bodyMedium!.copyWith(color: c.dangerText),
+      ),
+    ),
+  );
+
+  List<Widget> _form() {
+    final s = widget.controller.strings;
+    final relay = _mode == ConnectionMode.relay;
+    return [
+      const SizedBox(height: Gap.l),
+      SegmentedButton<ConnectionMode>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(value: ConnectionMode.direct, label: Text(s.sameWifi)),
+          ButtonSegment(
+            value: ConnectionMode.relay,
+            label: Text(s.fromAnywhere),
+          ),
+        ],
+        selected: {_mode},
+        onSelectionChanged: _busy
+            ? null
+            : (chosen) => setState(() => _mode = chosen.first),
+      ),
+      const SizedBox(height: Gap.l),
+      if (relay)
+        TextField(
+          controller: _relayUrl,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          onChanged: (_) => setState(() => _relayError = null),
+          decoration: InputDecoration(
+            labelText: s.relayUrlLabel,
+            helperText: s.relayUrlHelper,
+            errorText: _relayError,
+          ),
+        )
+      else
+        TextField(
+          controller: _host,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          onChanged: (_) => setState(() => _hostError = null),
+          decoration: InputDecoration(
+            labelText: s.hostLabel,
+            hintText: '192.168.0.130',
+            helperText: s.hostHelper,
+            errorText: _hostError,
+          ),
+        ),
+      const SizedBox(height: Gap.l),
+      TextField(
+        controller: _code,
+        // The code has letters too, so no number pad.
+        keyboardType: TextInputType.text,
+        textCapitalization: TextCapitalization.characters,
+        autocorrect: false,
+        onChanged: (_) => setState(() => _codeError = null),
+        decoration: InputDecoration(
+          labelText: s.codeLabel,
+          helperText: s.codeHelper,
+          errorText: _codeError,
+        ),
+      ),
+      if (!relay) ...[
+        const SizedBox(height: Gap.l),
+        TextField(
+          controller: _port,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          onChanged: (_) => setState(() => _portError = null),
+          decoration: InputDecoration(
+            labelText: s.portLabel,
+            errorText: _portError,
+          ),
+        ),
+      ],
+      const SizedBox(height: Gap.xl),
+      OutlinedButton(
+        onPressed: _busy ? null : _connectTyped,
+        child: Text(_busy ? s.connecting : s.connect),
+      ),
+    ];
   }
 }

@@ -8,7 +8,27 @@
 //! `cargo check` passes on the Linux VM. Phone audio does not need this
 //! module: it arrives through `LiveSessionHandle::push_phone_audio`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+
+/// The user pressed Mute. One switch for every use of the microphone:
+/// the sound becomes silence before any other part gets it.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_muted(on: bool) {
+    MUTED.store(on, Ordering::SeqCst);
+}
+
+pub fn muted() -> bool {
+    MUTED.load(Ordering::SeqCst)
+}
+
+fn unless_muted(mut sound: MicChunk) -> MicChunk {
+    if muted() {
+        sound.fill(0);
+    }
+    sound
+}
 
 /// One chunk of 16 kHz mono PCM16 ready to send to Gemini Live.
 pub type MicChunk = Vec<i16>;
@@ -16,6 +36,9 @@ pub type MicChunk = Vec<i16>;
 pub struct AudioIo {
     #[cfg(windows)]
     _input: Option<cpal::Stream>,
+    /// The microphone Windows takes the echo out of, when it can.
+    #[cfg(windows)]
+    clean_input: Option<agent_core::win_mic::Mic>,
     #[cfg(windows)]
     _output: Option<cpal::Stream>,
     #[cfg(windows)]
@@ -42,12 +65,28 @@ impl AudioIo {
         }
     }
 
+    /// Only the microphone, for listening while nothing is said back.
+    pub fn microphone(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<Self, String> {
+        #[cfg(windows)]
+        return windows_impl::microphone(mic_tx);
+        #[cfg(not(windows))]
+        Self::start(mic_tx)
+    }
+
     /// Queue 24 kHz mono PCM16 from the model for playback.
     pub fn play(&self, _pcm24k: &[i16]) {
         #[cfg(windows)]
         if let Some(tx) = &self.play_tx {
             let _ = tx.send(_pcm24k.to_vec());
         }
+    }
+
+    /// Can the microphone stay open while the speaker talks?
+    pub fn echo_free(&self) -> bool {
+        #[cfg(windows)]
+        return self.clean_input.is_some();
+        #[cfg(not(windows))]
+        false
     }
 
     /// Is part of the reply still to be heard?
@@ -97,15 +136,48 @@ pub fn level(pcm: &[i16]) -> f32 {
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{resample, AudioIo, MicChunk};
+    use super::{resample, unless_muted, AudioIo, MicChunk};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::collections::VecDeque;
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Mutex};
 
-    pub fn start(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
+    pub fn microphone(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
         let host = cpal::default_host();
 
+        // Best is a microphone without the sound of this PC in it: then
+        // music does not disturb and the user can talk over the reply.
+        let clean_tx = mic_tx.clone();
+        let clean_input = agent_core::win_mic::open_without_echo(move |sound| {
+            let _ = clean_tx.try_send(unless_muted(sound));
+        });
+        let input_stream = match clean_input {
+            Some(_) => None,
+            None => Some(plain_microphone(&host, mic_tx)?),
+        };
+        Ok(AudioIo {
+            _input: input_stream,
+            clean_input,
+            _output: None,
+            play_tx: None,
+            waiting: Arc::default(),
+        })
+    }
+
+    pub fn start(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
+        let mut io = microphone(mic_tx)?;
+        // A PC without a speaker can still listen; the answer is
+        // on screen.
+        if let Ok((stream, tx)) = speaker(&cpal::default_host(), io.waiting.clone()) {
+            (io._output, io.play_tx) = (Some(stream), Some(tx));
+        }
+        Ok(io)
+    }
+
+    fn plain_microphone(
+        host: &cpal::Host,
+        mic_tx: std::sync::mpsc::SyncSender<MicChunk>,
+    ) -> Result<cpal::Stream, String> {
         // --- Microphone -> 16 kHz mono ---
         let in_device = host
             .default_input_device()
@@ -127,7 +199,7 @@ mod windows_impl {
                             (avg.clamp(-1.0, 1.0) * 32767.0) as i16
                         })
                         .collect();
-                    let _ = mic_tx.try_send(resample(&mono, in_rate, 16_000));
+                    let _ = mic_tx.try_send(unless_muted(resample(&mono, in_rate, 16_000)));
                 },
                 err_fn,
                 None,
@@ -142,7 +214,7 @@ mod windows_impl {
                                 / frame.len() as i32) as i16
                         })
                         .collect();
-                    let _ = mic_tx.try_send(resample(&mono, in_rate, 16_000));
+                    let _ = mic_tx.try_send(unless_muted(resample(&mono, in_rate, 16_000)));
                 },
                 err_fn,
                 None,
@@ -153,20 +225,7 @@ mod windows_impl {
         input_stream
             .play()
             .map_err(|_| "The microphone could not start. Check Windows microphone access and close other apps using the device.")?;
-
-        // A PC without a speaker can still listen; the answer is
-        // on screen.
-        let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (output, play_tx) = match speaker(&host, queue.clone()) {
-            Ok((stream, tx)) => (Some(stream), Some(tx)),
-            Err(_) => (None, None),
-        };
-        Ok(AudioIo {
-            _input: Some(input_stream),
-            _output: output,
-            play_tx,
-            waiting: queue,
-        })
+        Ok(input_stream)
     }
 
     fn speaker(

@@ -313,10 +313,19 @@ impl ConfirmHub {
     }
 }
 
-fn gate_message(command: &str, params: &Map<String, Value>) -> String {
+/// The question for one action, in the words of that action.
+pub fn gate_message(command: &str, params: &Map<String, Value>) -> String {
     match command {
+        "close_app" => format!(
+            "Close {}? Unsaved work in it may be lost.",
+            param_string(params, "name").unwrap_or_else(|| "this app".into())
+        ),
+        "wifi_control" if param_string(params, "action").as_deref() == Some("off") => {
+            "Turn Wi-Fi off? Your phone loses this PC until it is on again.".to_string()
+        }
+        "wifi_control" => "Turn Wi-Fi on?".to_string(),
         "lock" => "Lock the PC? You cannot unlock it from your phone; you will need the PIN at the PC.".to_string(),
-        "sleep" => "Put the PC to sleep? The connection will drop and you will need to wake it at the PC.".to_string(),
+        "sleep" => "Put the PC to sleep? The connection will drop and you will have to wake it at the PC, or from the phone on the same Wi-Fi.".to_string(),
         "empty_recycle_bin" => "This permanently deletes everything in the Recycle Bin. It cannot be undone. Continue?".to_string(),
         "empty_temp_files" => "This deletes your temporary files. Apps using them right now may complain. Continue?".to_string(),
         "restart_pc" => "Restart the PC now? Unsaved work in open apps may be lost.".to_string(),
@@ -332,9 +341,59 @@ fn gate_message(command: &str, params: &Map<String, Value>) -> String {
         ),
         "undo_last" => "Undo the last file action SayDesk did? This cannot be undone again.".to_string(),
         "close_tab" => "Close the current tab? Anything typed in it may be lost.".to_string(),
-        other => format!("Run '{other}'? It may not be possible to undo it."),
+        other => format!("Run \"{}\" now?", other.replace('_', " ")),
     }
 }
+
+/// What the button that allows an action says: the action itself, so
+/// that nobody has to read the question twice to know what "yes" does.
+pub fn yes_label(command: &str, params: &Map<String, Value>) -> &'static str {
+    match command {
+        "lock" => "Lock",
+        "sleep" => "Sleep",
+        "empty_recycle_bin" => "Empty it",
+        "empty_temp_files" => "Delete them",
+        "restart_pc" => "Restart",
+        "shutdown_pc" => "Shut down",
+        "zip_path" => "Zip it",
+        "rename_path" => "Rename",
+        "undo_last" => "Undo it",
+        "close_tab" | "close_app" => "Close it",
+        "wifi_control" if param_string(params, "action").as_deref() == Some("off") => "Turn off",
+        "wifi_control" => "Turn on",
+        "vision_click" | "mouse_click" => "Click it",
+        "type_text" => "Type it",
+        "open_app" | "open_url" | "open_folder" => "Open it",
+        _ => "Do it",
+    }
+}
+
+/// The same for a question that is already in words. Every question
+/// starts with what will be done ("Shut down this PC now?").
+pub fn yes_for_question(question: &str) -> &'static str {
+    const STARTS: [(&str, &str); 29] = [
+        ("shut down", "Shut down"), ("restart", "Restart"), ("lock", "Lock"),
+        ("sleep", "Sleep"), ("put the pc to sleep", "Sleep"), ("put this pc to sleep", "Sleep"), ("empty", "Empty it"),
+        ("this permanently deletes", "Empty it"), ("delete", "Delete"), ("remove", "Remove"),
+        ("undo", "Undo it"), ("rename", "Rename"), ("zip", "Zip it"), ("close", "Close it"),
+        ("send", "Send"), ("submit", "Submit"), ("pay", "Pay"), ("buy", "Buy"),
+        ("post", "Post"), ("publish", "Publish"), ("click", "Click it"), ("type", "Type it"),
+        ("open", "Open it"), ("turn off", "Turn off"), ("turn on", "Turn on"),
+        ("turn wi-fi off", "Turn off"), ("turn wi-fi on", "Turn on"),
+        ("this deletes", "Delete them"), ("run", "Run it"),
+    ];
+    let question = question.trim_start().to_lowercase();
+    STARTS
+        .iter()
+        .find(|(start, _)| {
+            question.strip_prefix(start).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        })
+        .map_or("Yes, do it", |(_, label)| label)
+}
+
+/// Another AI app asked for this over MCP and the person at the PC
+/// pressed the button in SayDesk's own window: nothing left to ask.
+pub const MCP_CONFIRMED: &str = "mcp-confirmed";
 
 // ---- dispatcher ----------------------------------------------------------
 
@@ -377,8 +436,8 @@ pub fn gate_ask_message(
     autonomy: AutonomyLevel,
     source: &str,
 ) -> Option<String> {
-    if source == "routine" {
-        return None; // user pre-approved the routine itself
+    if source == "routine" || source == MCP_CONFIRMED {
+        return None; // the user approved the routine, or this action
     }
     if source == "brain-confirmed" && autonomy != AutonomyLevel::AskEveryAction {
         return None; // the brain loop already asked once
@@ -391,11 +450,7 @@ pub fn gate_ask_message(
     if !ask {
         return None;
     }
-    if catalog::is_gated(name) || is_destructive_command(name) || name == "close_tab" {
-        Some(gate_message(name, params))
-    } else {
-        Some(format!("Run '{}' now?", name.replace('_', " ")))
-    }
+    Some(gate_message(name, params))
 }
 
 /// Closes a question however its wait ends, including when the task
@@ -427,8 +482,10 @@ pub fn permission_id_for(command: &str) -> Option<&'static str> {
         "open_app" | "open_folder" | "open_url" | "search_file"
         | "open_task_manager" | "open_settings" | "create_folder"
         | "zip_path" | "rename_path" | "show_desktop" => "open_apps",
+        "send_file" => "files",
+        "run_script" => "scripts",
         "type_text" | "key_press" | "mouse_move" | "mouse_click"
-        | "mouse_scroll" | "vision_click" | "clipboard_set"
+        | "mouse_scroll" | "vision_click" | "click_path" | "draw_picture" | "clipboard_set"
         | "clipboard_get" | "close_app"
         | "next_tab" | "previous_tab" | "new_tab" | "close_tab"
         | "zoom_in" | "zoom_out" | "zoom_reset"
@@ -438,7 +495,7 @@ pub fn permission_id_for(command: &str) -> Option<&'static str> {
         | "browser_forward" | "minimize_window" | "maximize_window"
         | "task_view" => "type_and_click",
         "undo_last" => "open_apps",
-        "screenshot" | "screenshot_to_clipboard" | "screen_record" => "screen_view",
+        "screenshot" | "screenshot_to_clipboard" | "screen_record" | "list_screen" => "screen_view",
         "empty_recycle_bin" => "empty_recycle_bin",
         "empty_temp_files" => "empty_temp_files",
         "restart_pc" => "restart_pc",
@@ -452,6 +509,8 @@ pub fn permission_id_for(command: &str) -> Option<&'static str> {
 pub fn permission_title(id: &str) -> &'static str {
     match id {
         "open_apps" => "Open apps and folders",
+        "files" => "Files to and from the phone",
+        "scripts" => "Big jobs with files",
         "type_and_click" => "Type and click",
         "screen_view" => "See the screen",
         "empty_recycle_bin" => "Empty the Recycle Bin",
@@ -462,6 +521,10 @@ pub fn permission_title(id: &str) -> &'static str {
         _ => "That permission",
     }
 }
+
+/// Called when SayDesk is switched off (`false`) or on. Answers what to
+/// tell the user, or nothing for the usual words.
+pub type PowerSink = Arc<dyn Fn(bool) -> Option<String> + Send + Sync>;
 
 /// User settings the dispatcher enforces on every command path:
 /// private mode (cloud blocked), autonomy level (ask-before gate),
@@ -489,6 +552,13 @@ pub struct DispatcherSettings {
     /// Pause when the user grabs mouse/keyboard (`pauseOnUserInput`
     /// extra key, default on — mirrors BrainSettings).
     pub pause_on_user_input: bool,
+    /// Copied text goes to the phone and back (`clipboardSync`, off).
+    pub clipboard_sync: bool,
+    /// How fast the AI works on the screen (`workSpeed`).
+    pub work_speed: crate::brain::WorkSpeed,
+    /// Keep what the AI did, with pictures, on this PC
+    /// (`keepTimeline`, on).
+    pub keep_timeline: bool,
     /// Window titles / app names never captured (config
     /// `excludeCaptureApps`; enforced in masking).
     pub exclude_capture_apps: Vec<String>,
@@ -506,6 +576,9 @@ impl Default for DispatcherSettings {
             annotate_only: false,
             cloud_screen_consent: false,
             pause_on_user_input: true,
+            clipboard_sync: false,
+            work_speed: Default::default(),
+            keep_timeline: true,
             exclude_capture_apps: Vec::new(),
         }
     }
@@ -530,6 +603,9 @@ impl DispatcherSettings {
                 .get("pauseOnUserInput")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
+            clipboard_sync: extra_bool("clipboardSync"),
+            work_speed: crate::brain::BrainSettings::from_agent_config(cfg).work_speed,
+            keep_timeline: cfg.extra.get("keepTimeline").and_then(|v| v.as_bool()).unwrap_or(true),
             exclude_capture_apps: cfg.exclude_capture_apps.clone(),
         }
     }
@@ -546,9 +622,12 @@ impl DispatcherSettings {
             ("showOnly", self.annotate_only),
             ("cloudScreenConsent", self.cloud_screen_consent),
             ("pauseOnUserInput", self.pause_on_user_input),
+            ("clipboardSync", self.clipboard_sync),
+            ("keepTimeline", self.keep_timeline),
         ] {
             cfg.extra.insert(key.to_string(), json!(value));
         }
+        cfg.extra.insert("workSpeed".to_string(), json!(self.work_speed.as_str()));
     }
 }
 
@@ -580,6 +659,9 @@ struct TimerState {
 /// the same text as a `notice` frame through the confirm hub.
 pub type NoticeSink = Arc<dyn Fn(String) + Send + Sync>;
 
+/// A shorter job is over before the phone is in the pocket.
+const TOLD_WHEN_LONGER: Duration = Duration::from_secs(6);
+
 pub const PRIVATE_MODE_MESSAGE: &str = "Private mode is on, so nothing was sent to a cloud AI. Built-in commands still work. Turn private mode off in the PC app to use the AI brain.";
 
 fn human_duration(seconds: u64) -> String {
@@ -608,6 +690,13 @@ pub struct Dispatcher {
     gate_enabled: bool,
     current: Mutex<Option<(String, CancelToken)>>,
     vision_pending: Mutex<Option<PendingVision>>,
+    /// The last thing pressed without the mouse: name, place, when.
+    quiet_press: Mutex<Option<(String, (i64, i64, i64, i64), Instant)>>,
+    /// The numbered list an AI got last, so it can say "number 7".
+    numbered: Mutex<Vec<crate::elements::ScreenItem>>,
+    /// A place that did not look like the wanted thing, and when. Asked
+    /// for a second time, the AI is sure.
+    doubted: Mutex<Option<(String, Instant)>>,
     brain: Mutex<Option<crate::brain::BrainRuntime>>,
     brain_cancel: Mutex<Option<CancelToken>>,
     /// GUI Permissions-screen toggles, by permission id. Missing =
@@ -633,6 +722,9 @@ pub struct Dispatcher {
     recording: Arc<Mutex<Option<RecordingState>>>,
     /// Commands seen from phones, so a resend never runs twice.
     ledger: crate::delivery::CommandLedger,
+    files: crate::files::FileDesk,
+    clipboard: crate::clipboard::Shared,
+    timeline: crate::timeline::Timeline,
     /// One phone job at a time across every phone connection: a
     /// reconnect must not start a second job beside a running one.
     job_lock: tokio::sync::Mutex<()>,
@@ -645,11 +737,16 @@ pub struct Dispatcher {
     /// plain connections are refused from then on.
     secure_only: AtomicBool,
     secure_sink: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    phones: crate::phones::Phones,
     /// "close" was said without an app name: what is missing, who said
     /// it and when. The next words from the same place are the answer.
     waiting_answer: Mutex<Option<(phrases::Missing, String, Instant)>>,
     /// The PC app's own Yes / No banner, for commands given at the PC.
     desk_asker: Mutex<Option<Arc<dyn crate::brain::PhoneChannel>>>,
+    /// Switched off by "SayDesk, off": nothing runs until it is called.
+    asleep: std::sync::atomic::AtomicBool,
+    /// Told when it is switched off (false) or on (true).
+    power_sink: Mutex<Option<PowerSink>>,
 }
 
 /// How long a short question waits for its answer.
@@ -715,6 +812,9 @@ impl Dispatcher {
             gui_permissions: Mutex::new(HashMap::new()),
             settings: Mutex::new(DispatcherSettings::default()),
             timers: Arc::new(Mutex::new(TimerState::default())),
+            quiet_press: Mutex::new(None),
+            numbered: Mutex::new(Vec::new()),
+            doubted: Mutex::new(None),
             notice_sink: Arc::new(Mutex::new(None)),
             fallback_control: crate::brain::BrainControl::new(),
             usage_sink: Mutex::new(None),
@@ -723,19 +823,49 @@ impl Dispatcher {
             last_repeatable: Mutex::new(None),
             recording: Arc::new(Mutex::new(None)),
             ledger: crate::delivery::CommandLedger::default(),
+            files: crate::files::FileDesk::default(),
+            clipboard: crate::clipboard::Shared::default(),
+            timeline: crate::timeline::Timeline::default(),
             job_lock: tokio::sync::Mutex::new(()),
             stop_epoch: AtomicU64::new(0),
             lan_port: AtomicU16::new(0),
             relay_url: Mutex::new(None),
             secure_only: AtomicBool::new(false),
             secure_sink: Mutex::new(None),
+            phones: Default::default(),
             waiting_answer: Mutex::new(None),
             desk_asker: Mutex::new(None),
+            asleep: std::sync::atomic::AtomicBool::new(false),
+            power_sink: Mutex::new(None),
         })
     }
 
     pub fn ledger(&self) -> &crate::delivery::CommandLedger {
         &self.ledger
+    }
+    pub fn files(&self) -> &crate::files::FileDesk {
+        &self.files
+    }
+    pub fn clipboard(&self) -> &crate::clipboard::Shared {
+        &self.clipboard
+    }
+    pub fn timeline(&self) -> &crate::timeline::Timeline {
+        &self.timeline
+    }
+    /// Take back the last file action (rename, zip, new folder, move).
+    pub fn undo_last_file(&self) -> String {
+        match self.log.undo_last() {
+            Ok(Some(done)) => done,
+            Ok(None) => "There is no file change to undo.".into(),
+            Err(why) => why,
+        }
+    }
+    /// Tell the user at the PC, and keep it in the history.
+    pub fn tell(&self, event: &str, message: &str) {
+        if let Some(sink) = self.notice_sink.lock().unwrap().as_ref() {
+            sink(message.to_string());
+        }
+        self.log.log(event, "phone", Some(event), None, &Map::new(), true, message, 0);
     }
     pub fn job_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.job_lock
@@ -764,6 +894,9 @@ impl Dispatcher {
     pub fn set_secure_sink(&self, sink: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self.secure_sink.lock().unwrap() = sink;
     }
+    pub fn phones(&self) -> &crate::phones::Phones {
+        &self.phones
+    }
     /// The phone proved it can encrypt: never fall back to plain.
     pub fn remember_secure_phone(&self) {
         if !self.secure_only.swap(true, Ordering::SeqCst) {
@@ -780,6 +913,28 @@ impl Dispatcher {
     pub fn recent_connection(&self) -> Vec<String> {
         self.log.recent_connection()
     }
+
+    /// Switched off by "SayDesk stop": nothing runs until it is on again.
+    pub fn asleep(&self) -> bool {
+        self.asleep.load(Ordering::SeqCst)
+    }
+    /// The app closes and opens its windows with this. It answers how
+    /// SayDesk can be called back, when it knows a way of its own.
+    pub fn set_power_sink(&self, sink: Option<PowerSink>) {
+        *self.power_sink.lock().unwrap() = sink;
+    }
+    /// Off stops whatever runs. Returns what to tell the user.
+    pub fn set_power(&self, on: bool) -> String {
+        if !on {
+            self.stop_current();
+        }
+        self.asleep.store(!on, Ordering::SeqCst);
+        let sink = self.power_sink.lock().unwrap().clone();
+        sink.and_then(|sink| sink(on)).unwrap_or_else(|| {
+            if on { "SayDesk is on." } else { "SayDesk is off. Say \"SayDesk on\" when you need me." }.into()
+        })
+    }
+    pub const OFF_MESSAGE: &'static str = "SayDesk is off. Say or write \"SayDesk on\" first.";
 
     /// Where to ask Yes / No for commands given at the PC.
     pub fn set_desk_asker(&self, asker: Option<Arc<dyn crate::brain::PhoneChannel>>) {
@@ -829,7 +984,7 @@ impl Dispatcher {
             .unwrap_or(true)
     }
     /// Err message when a command is hard-off by a GUI toggle.
-    fn gui_permission_block(&self, name: &str) -> Option<String> {
+    pub fn gui_permission_block(&self, name: &str) -> Option<String> {
         // vision_click also needs to see the screen to find its target.
         let ids: &[&str] = if name == "vision_click" || name == "screenshot_to_clipboard" {
             &["type_and_click", "screen_view"]
@@ -981,6 +1136,9 @@ impl Dispatcher {
             "customInstructions": s.custom_instructions,
             "annotateOnly": s.annotate_only,
             "pauseOnUserInput": s.pause_on_user_input,
+            "clipboardSync": s.clipboard_sync,
+            "workSpeed": s.work_speed.as_str(),
+            "keepTimeline": s.keep_timeline,
             "dryRun": s.dry_run,
             "cloudScreenConsent": s.cloud_screen_consent,
             "excludeCaptureApps": s.exclude_capture_apps,
@@ -1025,6 +1183,19 @@ impl Dispatcher {
             }
             if let Some(v) = update.get("pauseOnUserInput").and_then(|v| v.as_bool()) {
                 s.pause_on_user_input = v;
+            }
+            if let Some(v) = update
+                .get("workSpeed")
+                .and_then(|v| v.as_str())
+                .and_then(crate::brain::WorkSpeed::parse)
+            {
+                s.work_speed = v;
+            }
+            if let Some(v) = update.get("clipboardSync").and_then(|v| v.as_bool()) {
+                s.clipboard_sync = v;
+            }
+            if let Some(v) = update.get("keepTimeline").and_then(|v| v.as_bool()) {
+                s.keep_timeline = v;
             }
             if let Some(v) = update.get("dryRun").and_then(|v| v.as_bool()) {
                 s.dry_run = v;
@@ -1132,6 +1303,9 @@ impl Dispatcher {
     ) -> CommandResult {
         let request = CommandRequest::new_text(goal);
         let started = Instant::now();
+        if self.asleep() {
+            return CommandResult::err(&request.id, Some("brain"), "asleep", Self::OFF_MESSAGE, None);
+        }
         // A new instruction while a task runs changes that task at
         // its next step; it never starts a second loop beside it.
         {
@@ -1247,6 +1421,10 @@ impl Dispatcher {
             *self.brain_cancel.lock().unwrap() = None;
             return result;
         }
+        let began = Instant::now();
+        if self.settings().keep_timeline {
+            self.timeline.begin(goal);
+        }
         let outcome = run_brain_loop(
             goal,
             &BrainDeps {
@@ -1262,6 +1440,19 @@ impl Dispatcher {
         )
         .await;
         *self.brain_cancel.lock().unwrap() = None;
+        let long = began.elapsed() >= TOLD_WHEN_LONGER;
+        let picture = match outcome.steps_taken > 0 && (long || self.settings().keep_timeline) {
+            true => {
+                let monitor = runtime.config.settings.monitor.capture_param();
+                screen.picture(&monitor, 720, 70).await.ok().filter(|p| !p.masked)
+            }
+            false => None,
+        };
+        let good = outcome.status.is_success();
+        self.timeline.end(good, &outcome.message, picture.as_ref());
+        if long && outcome.status != BrainStatus::Stopped {
+            self.tell_phones_it_is_done(goal, good, &outcome.message, picture.as_ref());
+        }
         let data = outcome.to_json();
         if outcome.status.is_success() {
             CommandResult::ok(&request.id, "brain", outcome.message, Some(data))
@@ -1276,6 +1467,25 @@ impl Dispatcher {
             CommandResult::err(&request.id, Some("brain"), code, outcome.message, Some(data))
         }
     }
+    /// A long job is over: a phone in the pocket shows a notification
+    /// with the last picture.
+    fn tell_phones_it_is_done(
+        &self,
+        goal: &str,
+        ok: bool,
+        message: &str,
+        picture: Option<&crate::platform::Capture>,
+    ) {
+        use base64::Engine;
+        let Some(hub) = self.hub() else { return };
+        let mut done = json!({"type": "task_done", "ok": ok, "message": message,
+                              "goal": goal.chars().take(120).collect::<String>()});
+        if let Some(picture) = picture {
+            done["image"] = json!(base64::engine::general_purpose::STANDARD.encode(&picture.bytes));
+        }
+        hub.broadcast(&done.to_string());
+    }
+
     /// Dry run: ask the brain for its plan step by step against the
     /// current screenshot, show each step, execute none of them.
     /// History tells the brain to assume each step worked, so the
@@ -1342,13 +1552,12 @@ impl Dispatcher {
                 screen_rect: (0, 0, 1000, 1000),
                 window: None,
                 notes: Vec::new(),
+                listener: None,
             };
             let step_started = Instant::now();
-            let (decision, _identity) = match runtime
-                .router
-                .plan_step_filtered(&step_request, private)
-                .await
-            {
+            let asked = runtime.router.plan_step_filtered(&step_request, private);
+            let Some(answer) = crate::brain::with_cancel(asked, cancel).await else { continue };
+            let (decision, _identity) = match answer {
                 Ok(pair) => pair,
                 Err(err) => {
                     return CommandResult::err(
@@ -1652,6 +1861,11 @@ impl Dispatcher {
         started: Instant,
     ) -> CommandResult {
         let params = request.params.clone();
+        if self.asleep() {
+            let result = CommandResult::err(&request.id, None, "asleep", Self::OFF_MESSAGE, None);
+            self.log_result(request, source, None, &params, &result, started);
+            return result;
+        }
         // A goal given at the PC shows its progress and questions there.
         let desk = if is_desk_source(source) {
             self.desk_asker.lock().unwrap().clone()
@@ -1818,6 +2032,19 @@ impl Dispatcher {
             return result;
         }
 
+        if matches!(name, "saydesk_on" | "saydesk_off") {
+            let on = name == "saydesk_on";
+            let said = self.set_power(on);
+            let result = CommandResult::ok(&request.id, name, said, Some(json!({"on": on})));
+            self.log_result(request, source, Some(name), &params, &result, started);
+            return result;
+        }
+        if self.asleep() && !matches!(name, "ping" | "help") {
+            let result = CommandResult::err(&request.id, Some(name), "asleep", Self::OFF_MESSAGE, None);
+            self.log_result(request, source, Some(name), &params, &result, started);
+            return result;
+        }
+
         if catalog::entry(name).is_none() {
             let result = CommandResult::err(
                 &request.id, Some(name), "unknown_command",
@@ -1870,7 +2097,7 @@ impl Dispatcher {
             const READ_ONLY: &[&str] = &[
                 "ping", "help", "demo", "usage_status", "timer_list", "routine_list",
                 "screenshot", "system_info", "disk_space", "battery_status",
-                "wifi_status", "clipboard_get", "unlock_info",
+                "wifi_status", "clipboard_get", "unlock_info", "list_screen",
             ];
             let show_only = name == "vision_click"
                 && (param_string(&params, "mode").as_deref() == Some("show")
@@ -2021,7 +2248,11 @@ impl Dispatcher {
             )),
             "screenshot" => self.screenshot(params).await,
             "vision_click" => self.vision_click(params).await,
+            "click_path" => self.click_path(params, cancel).await,
+            "list_screen" => self.list_screen(params).await,
+            "draw_picture" => self.draw_picture(params, cancel).await,
             "type_text" => self.type_text(params, cancel).await,
+            "mouse_click" if params.contains_key("item") => self.press_item(params, cancel).await,
             "mouse_scroll" => {
                 // Where an AI pointed, on the 0-1000 grid.
                 let mut params = params.clone();
@@ -2053,6 +2284,7 @@ impl Dispatcher {
             "timer_list" => Ok(self.timer_list()),
             "timer_cancel" => self.timer_cancel(params),
             "undo_last" => self.undo_last().await,
+            "send_file" => self.send_file(params).await,
             "screen_record" => self.screen_record(params),
             "demo" => Ok(demo_output()),
             "usage_status" => Ok(self.usage_status()),
@@ -2146,18 +2378,7 @@ impl Dispatcher {
             .platform
             .monitor_rect(&monitor)
             .unwrap_or_else(|| self.platform.virtual_screen());
-        // A bank page or a password box is never touched blindly.
-        let privacy = self.mask_toggle.privacy();
-        let private_screen = privacy.active()
-            && self.platform.foreground_info().is_some_and(|front| {
-                crate::masking::classify_privacy(&front, &privacy).masked()
-            });
-        if private_screen {
-            return Err(CmdError::new(
-                "private_screen",
-                "A private screen is open (like a bank or a password), so I did not click. Please do this one yourself.",
-            ));
-        }
+        self.refuse_private_screen()?;
         // Where an AI that sees the screen pointed, on the 0-1000 grid.
         let point = |x: &str, y: &str| -> Option<(f64, f64)> {
             let (x, y) = (params.get(x)?.as_f64()?, params.get(y)?.as_f64()?);
@@ -2166,16 +2387,42 @@ impl Dispatcher {
         let near = point("x", "y").map(|(x, y)| map_normalized(x, y, rect));
         let to = point("to_x", "to_y").map(|(x, y)| map_normalized(x, y, rect));
 
+        // A number from the list: that thing and no other.
+        let numbered = match param_int(params, "number", 0) {
+            0 => None,
+            number => {
+                let item = usize::try_from(number - 1)
+                    .ok()
+                    .and_then(|at| self.numbered.lock().unwrap().get(at).cloned())
+                    .ok_or_else(|| {
+                        CmdError::new("bad_number", format!("There is no number {number}. Ask for the list again."))
+                    })?;
+                use crate::elements::Pressed;
+                match self.platform.press_item(&item, false).await {
+                    Ok(Pressed::Done(found) | Pressed::NeedsMouse(found)) => Some(crate::elements::Found {
+                        button: item.kind == crate::elements::ElementKind::Button,
+                        ..found
+                    }),
+                    Err(why) => return Err(CmdError::new("not_found", why)),
+                }
+            }
+        };
         // First Windows itself: a thing with a name is found at once
         // and exactly. A drag starts where the AI pointed (the handle
         // of a slider has no name of its own).
-        let found = if to.is_some() && near.is_some() {
+        let found = if numbered.is_some() {
+            numbered
+        } else if to.is_some() && near.is_some() {
             None
         } else {
             self.platform.find_element(&target, near).await
         };
         // What Windows calls the place, when only the AI pointed at it.
         let mut there_name = None;
+        let by_name = found.is_some();
+        if let (None, Some(place), None, false) = (&found, near, to, show_only) {
+            self.doubt(&target, place).await?;
+        }
         let (x, y, label, is_button) = match (found, near) {
             (Some(found), _) => (found.x, found.y, found.name, found.button),
             (None, Some((x, y))) => match self.platform.element_at(x, y).await {
@@ -2246,6 +2493,28 @@ impl Dispatcher {
             ));
         }
         self.show_pointer(&label, (x, y), rect, &monitor);
+        // A thing with a name is pressed without taking the mouse away
+        // from the user. Asked for again soon after, perhaps it did not
+        // feel that, so then it gets a real click.
+        if by_name && button == "left" && !double && to.is_none() {
+            let place = (x, y, 0, 0);
+            let again = {
+                let mut last = self.quiet_press.lock().unwrap();
+                let again = last.take().is_some_and(|(name, rect, at)| {
+                    name == label && rect == place && at.elapsed() < Duration::from_secs(60)
+                });
+                if !again {
+                    *last = Some((label.clone(), place, Instant::now()));
+                }
+                again
+            };
+            if !again && self.platform.press_named(&label, (x, y)).await {
+                return Ok(HandlerOutput::with_data(
+                    format!("Clicked {label}."),
+                    json!({"clicked": true, "target": target, "description": label, "x": x, "y": y, "quiet": true}),
+                ));
+            }
+        }
         let mut click = Map::new();
         click.insert("x".into(), json!(x));
         click.insert("y".into(), json!(y));
@@ -2279,6 +2548,373 @@ impl Dispatcher {
             format!("{verb} {label}.{there}"),
             json!({"clicked": true, "target": target, "description": label, "x": x, "y": y}),
         ))
+    }
+
+    /// A bank page or a password box is never touched blindly.
+    fn refuse_private_screen(&self) -> Result<(), CmdError> {
+        let privacy = self.mask_toggle.privacy();
+        let private_screen = privacy.active()
+            && self.platform.foreground_info().is_some_and(|front| {
+                crate::masking::classify_privacy(&front, &privacy).masked()
+            });
+        if private_screen {
+            return Err(CmdError::new(
+                "private_screen",
+                "A private screen is open (like a bank or a password), so I did not click. Please do this one yourself.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The AI pointed at a place, but nothing here has the name it gave.
+    /// When that place is plainly something else, or nothing that can be
+    /// pressed, a click would hit the wrong thing: tell what is there.
+    async fn doubt(&self, target: &str, near: (i64, i64)) -> Result<(), CmdError> {
+        use crate::elements::{hits_danger, looks_different, ElementKind};
+        let sure = self.doubted.lock().unwrap().take().is_some_and(|(name, at)| {
+            name == target && at.elapsed() < Duration::from_secs(45)
+        });
+        if sure {
+            return Ok(());
+        }
+        let there = self.platform.element_at(near.0, near.1).await;
+        let wrong = there
+            .as_ref()
+            .filter(|t| looks_different(target, &t.name) || (t.button && hits_danger(target, &t.name)))
+            .map(|t| t.name.chars().take(80).collect::<String>());
+        let (items, _) = self.platform.screen_items(false).await;
+        let items = crate::elements::keep_useful(items, 400);
+        let on_a_thing = items.iter().any(|i| {
+            let (x, y, w, h) = i.rect;
+            (x..=x + w).contains(&near.0) && (y..=y + h).contains(&near.1)
+        });
+        // Only a window that names its buttons can say "nothing there".
+        let tells = items.iter().filter(|i| i.kind == ElementKind::Button).count() >= 12;
+        let is_control = {
+            let said = target.to_lowercase();
+            ["icon", "button", "tool", "shape", "option", "menu", "tab", "checkbox", "আইকন", "বাটন", "অপশন",
+             "মেনু", "টুল", "শেপ", "ট্যাব"].iter().any(|w| said.contains(w))
+        };
+        if wrong.is_none() && (on_a_thing || !tells || !is_control) {
+            return Ok(());
+        }
+        *self.doubted.lock().unwrap() = Some((target.to_string(), Instant::now()));
+        let place = match wrong {
+            Some(name) => format!("at that place is \"{name}\""),
+            None => "there is nothing to press at that place".to_string(),
+        };
+        let list = self.number(target, Some(near), items, 14);
+        Err(CmdError::new(
+            "not_that_one",
+            format!(
+                "Not clicked: {place}, and nothing here is called \"{target}\". What is near it:\n{list}\
+Call again with \"number\" for one of these, scroll to it, or open the menu it is in. If the place was right after all, call the same again."
+            ),
+        ))
+    }
+
+    /// Keep a short numbered list and write it down for the AI.
+    fn number(
+        &self,
+        about: &str,
+        near: Option<(i64, i64)>,
+        items: Vec<crate::elements::ScreenItem>,
+        most: usize,
+    ) -> String {
+        let chosen: Vec<_> = crate::elements::nearest(about, near, &items, most)
+            .into_iter()
+            .map(|i| items[i].clone())
+            .collect();
+        let text = crate::elements::describe(&chosen, self.brain_screen());
+        *self.numbered.lock().unwrap() = chosen;
+        text
+    }
+
+    /// The display the AI looks at, in pixels.
+    fn brain_screen(&self) -> (i64, i64, i64, i64) {
+        let monitor = self
+            .brain
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.config.settings.monitor.capture_param())
+            .unwrap_or_else(|| "all".to_string());
+        self.platform.monitor_rect(&monitor).unwrap_or_else(|| self.platform.virtual_screen())
+    }
+
+    async fn list_screen(&self, params: &Map<String, Value>) -> CmdResult {
+        self.refuse_private_screen()?;
+        let (items, _) = self.platform.screen_items(false).await;
+        let items = crate::elements::keep_useful(items, 400);
+        if items.is_empty() {
+            return Err(CmdError::new(
+                "nothing_listed",
+                "This window does not tell the names of its parts. Use the picture.",
+            ));
+        }
+        let many = items.len();
+        let about = param_string(params, "about").unwrap_or_default();
+        let list = self.number(&about, None, items, 90);
+        Ok(HandlerOutput::with_data(
+            format!("{many} things. Number, kind, name, place (0-1000):\n{list}"),
+            json!({"count": many}),
+        ))
+    }
+
+    /// "File > Save as > PNG picture": open one level after the other
+    /// and press the last. Each level is waited for, scrolled to, and
+    /// opened with the real mouse when the quiet press did not open it.
+    async fn click_path(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
+        let names = path_names(params.get("path"));
+        if names.is_empty() || names.len() > 8 || names.iter().any(|n| n.chars().count() > 120) {
+            return Err(CmdError::new("missing_param", "Say the names in their order, like File > Save as."));
+        }
+        self.refuse_private_screen()?;
+        let rect = self.brain_screen();
+        let button = param_string(params, "button").unwrap_or_else(|| "left".into());
+        let show_only = self.settings.lock().unwrap().annotate_only;
+        let mut opened: Vec<String> = Vec::new();
+        let mut before: Option<crate::elements::Found> = None;
+        let mut quiet = false;
+        for (index, name) in names.iter().enumerate() {
+            if cancel.cancelled() {
+                return Err(CmdError::new("cancelled", "Stopped."));
+            }
+            if index > 0 {
+                // What was just opened may be a private one.
+                self.refuse_private_screen()?;
+            }
+            let mut found = self.platform.find_element(name, None).await;
+            if let (None, Some(last)) = (&found, &before) {
+                // Two of the same name: the one beside the open menu.
+                found = self.platform.find_element(name, Some((last.x, last.y))).await;
+                // Some menus open only under a real mouse. After a real
+                // click a second one would only close it again.
+                let real_mouse: &[&str] = if quiet { &["mouse_move", "mouse_click"] } else { &["mouse_move"] };
+                for command in real_mouse {
+                    if found.is_some() || cancel.cancelled() {
+                        break;
+                    }
+                    let mut at = Map::new();
+                    at.insert("x".into(), json!(last.x));
+                    at.insert("y".into(), json!(last.y));
+                    at.insert("animate".into(), json!("fast"));
+                    at.insert("guardUserInput".into(), json!(false));
+                    self.platform.execute(command, &at, cancel.clone()).await?;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    found = self.platform.find_element(name, Some((last.x, last.y))).await;
+                }
+            }
+            if found.is_none() {
+                found = self.platform.seek_element(name).await;
+            }
+            let Some(found) = found else {
+                let (items, _) = self.platform.screen_items(false).await;
+                let list = self.number(name, before.as_ref().map(|f| (f.x, f.y)), crate::elements::keep_useful(items, 400), 25);
+                let so_far = match opened.is_empty() {
+                    true => String::new(),
+                    false => format!(" Opened so far: {}.", opened.join(" > ")),
+                };
+                return Err(CmdError::new(
+                    "not_found",
+                    format!("Nothing here is called \"{name}\".{so_far} What is here now:\n{list}"),
+                ));
+            };
+            if show_only {
+                // Marked where the user presses next, never pressed.
+                return self.vision_click(&Map::from_iter([
+                    ("target".to_string(), json!(found.name)),
+                    ("mode".to_string(), json!("show")),
+                ])).await;
+            }
+            let last = index + 1 == names.len();
+            let risky = crate::elements::risky_name(&found.name, found.button)
+                || crate::elements::risky_name(name, found.button);
+            // On the way too: "Delete > Yes" must not press Delete unasked.
+            if risky && !param_bool(params, "sure", false) {
+                *self.vision_pending.lock().unwrap() = Some(PendingVision {
+                    x: found.x,
+                    y: found.y,
+                    button: button.clone(),
+                    double: false,
+                    expires: Instant::now() + Duration::from_secs(90),
+                });
+                return Ok(HandlerOutput::with_data(
+                    format!("Found {}. Click it? Say yes or no.", found.name),
+                    json!({
+                        "needsConfirmation": true, "target": name, "description": found.name,
+                        "x": found.x, "y": found.y, "button": button, "expiresInSeconds": 90,
+                    }),
+                ));
+            }
+            self.show_pointer(&found.name, (found.x, found.y), rect, "all");
+            quiet = !(last && button != "left")
+                && self.platform.press_named(&found.name, (found.x, found.y)).await;
+            if !quiet {
+                let mut click = Map::new();
+                click.insert("x".into(), json!(found.x));
+                click.insert("y".into(), json!(found.y));
+                click.insert("button".into(), json!(if last { button.as_str() } else { "left" }));
+                click.insert("animate".into(), json!("fast"));
+                click.insert("guardUserInput".into(), json!(false));
+                self.platform.execute("mouse_click", &click, cancel.clone()).await?;
+            }
+            opened.push(found.name.clone());
+            before = Some(found);
+            if !last {
+                tokio::time::sleep(Duration::from_millis(280)).await;
+            }
+        }
+        Ok(HandlerOutput::with_data(
+            format!("Clicked {}.", opened.join(" > ")),
+            json!({"clicked": true, "path": opened}),
+        ))
+    }
+
+    /// Draw a picture made of lines: with the mouse on a canvas, or as a
+    /// drawing over the screen.
+    async fn draw_picture(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
+        let what = param_string(params, "what").unwrap_or_default();
+        let svg = param_string(params, "svg").filter(|s| !s.trim().is_empty());
+        let strokes = match (&svg, crate::sketch::known(&what, true)) {
+            // The pictures here were looked at by a person.
+            (_, Some(known)) => crate::sketch::from_svg(known),
+            (Some(svg), None) => crate::sketch::from_svg(svg),
+            (None, None) => match crate::sketch::known(&what, false) {
+                Some(near) => crate::sketch::from_svg(near),
+                None => {
+                    return Err(CmdError::new(
+                        "picture_unknown",
+                        format!(
+                            "I do not know how to draw \"{what}\" by myself. Call draw_picture again with \"svg\": 10 to 60 path, circle, ellipse, line or polygon elements on a 0-1000 grid, without transform."
+                        ),
+                    ))
+                }
+            },
+        }
+        .map_err(|why| CmdError::new("bad_picture", why))?;
+        let front = self.platform.front_window().map(|(_, program)| program.to_lowercase()).unwrap_or_default();
+        let paint_in_front = front.contains("mspaint");
+        let place = param_string(params, "where").unwrap_or_else(|| {
+            if paint_in_front { "paint".into() } else { "screen".into() }
+        });
+        // Show only: over the screen, where no mouse is needed.
+        let place = if self.settings.lock().unwrap().annotate_only { "screen".into() } else { place };
+        let name = if what.trim().is_empty() { "the picture".to_string() } else { what.trim().to_string() };
+        if place == "screen" {
+            let screen = self.brain_screen();
+            // In the middle, clear of the notch and the taskbar.
+            let (w, h) = (screen.2 * 6 / 10, screen.3 * 7 / 10);
+            let rect = (screen.0 + (screen.2 - w) / 2, screen.1 + (screen.3 - h) / 2, w, h);
+            let marks = crate::marks::sketch(&strokes, rect);
+            self.brain_control().emit(crate::brain::BrainEvent::Drawing { marks, screen });
+            return Ok(HandlerOutput::with_data(
+                format!("Drew {name} on the user's screen."),
+                json!({"drawn": true, "where": "screen", "lines": strokes.len()}),
+            ));
+        }
+        self.refuse_private_screen()?;
+        if place == "paint" && !paint_in_front {
+            let mut app = Map::new();
+            app.insert("name".into(), json!("paint"));
+            self.platform.execute("open_app", &app, cancel.clone()).await?;
+        }
+        let mut canvas = None;
+        for _ in 0..16 {
+            if cancel.cancelled() {
+                return Err(CmdError::new("cancelled", "Stopped."));
+            }
+            canvas = self.platform.canvas().await;
+            if canvas.is_some_and(|(_, named)| named || place != "paint") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        let Some(((x, y, w, h), _)) = canvas else {
+            return Err(CmdError::new("no_canvas", "I found no place to draw in this window."));
+        };
+        // The mouse must not drag things about in some other window.
+        let in_front = self.platform.front_window().map(|(_, program)| program.to_lowercase()).unwrap_or_default();
+        if place == "paint" && !in_front.contains("mspaint") {
+            return Err(CmdError::new("no_canvas", "I found no place to draw in this window."));
+        }
+        let is_paint = place == "paint" || paint_in_front;
+        let tool = |name: &'static str| {
+            let cancel = cancel.clone();
+            async move {
+                let Some(found) = self.platform.find_element(name, None).await else { return false };
+                if self.platform.press_named(&found.name, (found.x, found.y)).await {
+                    return true;
+                }
+                let mut click = Map::new();
+                click.insert("x".into(), json!(found.x));
+                click.insert("y".into(), json!(found.y));
+                click.insert("animate".into(), json!("fast"));
+                click.insert("guardUserInput".into(), json!(false));
+                self.platform.execute("mouse_click", &click, cancel).await.is_ok()
+            }
+        };
+        if is_paint {
+            tool("Pencil").await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let rect = (x + w / 14, y + h / 14, w - w / 7, h - h / 7);
+        let lines = crate::sketch::fit(&strokes, rect);
+        // All lines of one colour together, in the order of the picture.
+        let mut colors: Vec<Option<&'static str>> = Vec::new();
+        let of = |s: &crate::sketch::Stroke| s.color.as_deref().and_then(crate::sketch::paint_color);
+        for stroke in &strokes {
+            if !colors.contains(&of(stroke)) {
+                colors.push(of(stroke));
+            }
+        }
+        for color in &colors {
+            if is_paint && (color.is_some() || colors.len() > 1) {
+                tool(color.unwrap_or("Black")).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let part: Vec<Vec<(i64, i64)>> = lines
+                .iter()
+                .zip(&strokes)
+                .filter(|(_, s)| of(s) == *color)
+                .map(|(line, _)| line.clone())
+                .collect();
+            self.platform.draw_strokes(&part, cancel.clone()).await?;
+        }
+        Ok(HandlerOutput::with_data(
+            format!("Drew {name}."),
+            json!({"drawn": true, "where": place, "lines": strokes.len()}),
+        ))
+    }
+
+    /// A script of the AI (see [`crate::workshop`]). Only the brain loop
+    /// comes here, after it asked the user. There is no command for it,
+    /// so no phone, routine or phrase can send one.
+    pub(crate) async fn run_script(
+        &self,
+        script: &str,
+        seconds: u64,
+        cancel: &CancelToken,
+        tell: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<String, String> {
+        if let Some(message) = self.gui_permission_block("run_script") {
+            return Err(message);
+        }
+        let started = Instant::now();
+        let folder = crate::workshop::folder()?;
+        let result = crate::workshop::run(script, seconds, &folder, cancel, tell).await;
+        let first = |text: &str| text.lines().next().unwrap_or("").to_string();
+        let kept = result.as_ref().map(|t| first(t)).map_err(|e| first(e));
+        self.timeline.step("Working on the files", &kept);
+        let request = CommandRequest::new_text("");
+        let mut params = Map::new();
+        params.insert("script".into(), json!(script.chars().take(4_000).collect::<String>()));
+        let answer = match &kept {
+            Ok(text) => CommandResult::ok(&request.id, "run_script", text.clone(), None),
+            Err(text) => CommandResult::err(&request.id, Some("run_script"), "failed", text.clone(), None),
+        };
+        self.log_result(&request, "brain", Some("run_script"), &params, &answer, started);
+        result
     }
 
     /// Show where SayDesk is about to act, on the PC and on the phone.
@@ -2357,6 +2993,43 @@ impl Dispatcher {
         Ok((x, y, label))
     }
 
+    /// Press a thing from the list, if possible without the mouse.
+    async fn press_item(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
+        use crate::elements::{Pressed, ScreenItem};
+        let mut params = params.clone();
+        let item = params.remove("item").unwrap_or_default();
+        let item: ScreenItem = serde_json::from_value(item)
+            .map_err(|_| CmdError::new("bad_params", "That thing is not known."))?;
+        let plain = param_string(&params, "button").is_none_or(|b| b == "left")
+            && !param_bool(&params, "double", false);
+        // Pressed a moment ago and asked for again: perhaps it did not
+        // feel the quiet press, so now it gets a real click.
+        let again = {
+            let mut last = self.quiet_press.lock().unwrap();
+            let again = last.take().is_some_and(|(name, rect, at)| {
+                name == item.name && rect == item.rect && at.elapsed() < Duration::from_secs(60)
+            });
+            if plain && !again {
+                *last = Some((item.name.clone(), item.rect, Instant::now()));
+            }
+            again
+        };
+        let pressed = self.platform.press_item(&item, plain && !again).await;
+        let (found, quiet) = match pressed.map_err(|m| CmdError::new("not_found", m))? {
+            Pressed::Done(found) => (found, true),
+            Pressed::NeedsMouse(found) => (found, false),
+        };
+        params.insert("x".into(), json!(found.x));
+        params.insert("y".into(), json!(found.y));
+        if !quiet {
+            self.platform.execute("mouse_click", &params, cancel).await?;
+        }
+        Ok(HandlerOutput::with_data(
+            format!("Clicked \"{}\".", item.label()),
+            json!({"x": found.x, "y": found.y, "quiet": quiet}),
+        ))
+    }
+
     /// Type, and when asked first click the box ("in the search box")
     /// and press Enter after it: one spoken sentence, one step.
     async fn type_text(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
@@ -2377,8 +3050,26 @@ impl Dispatcher {
             let point = |key: &str| params.get(key).and_then(|v| v.as_f64());
             let screen = self.platform.virtual_screen();
             let near = point("x").zip(point("y")).map(|(x, y)| map_normalized(x, y, screen));
-            let (items, _) = self.platform.screen_items(false).await;
-            if let Some(at) = crate::elements::best_box(&into, near, &items) {
+            use crate::elements::{best_box, is_address_bar, means_address_bar};
+            let (mut items, _) = self.platform.screen_items(false).await;
+            let mut at = best_box(&into, near, &items);
+            // "Write in the search box" on a page that is scrolled down:
+            // the page's own box is meant, not the browser's address bar.
+            if at.is_some_and(|at| is_address_bar(&items[at].name))
+                && !means_address_bar(&into)
+                && self.platform.bring_box(&into).await
+            {
+                for _ in 0..8 {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let (mut now, _) = self.platform.screen_items(false).await;
+                    now.retain(|item| !is_address_bar(&item.name));
+                    if let Some(found) = best_box(&into, None, &now) {
+                        (items, at) = (now, Some(found));
+                        break;
+                    }
+                }
+            }
+            if let Some(at) = at {
                 let mut mouse = Map::new();
                 mouse.insert("animate".into(), json!("fast"));
                 mouse.insert("guardUserInput".into(), json!(false));
@@ -2429,6 +3120,14 @@ impl Dispatcher {
         self.platform
             .capture("all", "jpeg", quality, max_width, &self.mask_toggle.privacy())
             .await
+    }
+
+    /// May the phone see the screen now, and what must be covered?
+    pub fn view_privacy(&self) -> Result<crate::masking::CapturePrivacy, CmdError> {
+        match self.block_for("screen_view") {
+            Some(message) => Err(CmdError::new("permission_denied", message)),
+            None => Ok(self.mask_toggle.privacy()),
+        }
     }
 
     // ---- timers / reminders -------------------------------------------
@@ -2591,6 +3290,35 @@ impl Dispatcher {
         if let Some(action) = action {
             self.log.record_reversible(action);
         }
+    }
+
+    /// Offer a file to the phone. The phone takes it with one tap.
+    async fn send_file(&self, params: &Map<String, Value>) -> CmdResult {
+        let Some(hub) = self.hub().filter(|h| h.session_count() > 0) else {
+            return Err(CmdError::new("no_phone", "No phone is connected now."));
+        };
+        let words = param_string(params, "query").unwrap_or_default();
+        let path = match param_string(params, "path").filter(|p| !p.trim().is_empty()) {
+            Some(path) => std::path::PathBuf::from(path.trim()),
+            None if words.trim().is_empty() => {
+                return Err(CmdError::new("bad_params", "Which file?"));
+            }
+            None => {
+                let asked = words.clone();
+                let found = tokio::task::spawn_blocking(move || crate::files::find(&asked)).await;
+                found.ok().flatten().ok_or_else(|| {
+                    CmdError::new("not_found", format!("I found no file for \"{}\".", words.trim()))
+                })?
+            }
+        };
+        let offer = self.files.offer(&path)?;
+        hub.broadcast(&offer.to_string());
+        let name = offer["name"].as_str().unwrap_or_default().to_string();
+        let size = crate::files::size_in_words(offer["size"].as_u64().unwrap_or(0));
+        Ok(HandlerOutput::with_data(
+            format!("{name} ({size}) is ready on your phone. Tap Save there."),
+            json!({"name": name, "path": path.display().to_string()}),
+        ))
     }
 
     async fn undo_last(&self) -> CmdResult {
@@ -3274,6 +4002,7 @@ fn allowed_params(command: &str) -> Option<&'static [&'static str]> {
         "open_app" | "close_app" => &["name"],
         "open_folder" => &["path"],
         "search_file" => &["query", "maxResults"],
+        "send_file" => &["query", "path"],
         "screenshot" => &["format", "quality", "maxWidth", "monitor"],
         "volume" | "brightness" => &["action", "level", "amount"],
         "sleep" | "lock" | "unlock_info" | "clipboard_get" | "system_info"
@@ -3287,8 +4016,11 @@ fn allowed_params(command: &str) -> Option<&'static [&'static str]> {
         "mouse_click" => &["button", "x", "y", "double"],
         "mouse_scroll" => &["amount", "axis", "at", "at_x", "at_y"],
         "vision_click" => &[
-            "target", "button", "double", "mode", "x", "y", "to_x", "to_y", "risky",
+            "target", "number", "button", "double", "mode", "x", "y", "to_x", "to_y", "risky",
         ],
+        "click_path" => &["path", "button"],
+        "list_screen" => &["about"],
+        "draw_picture" => &["what", "where", "svg"],
         "key_press" => &["keys"],
         "media_control" | "wifi_control" | "dark_mode" => &["action"],
         "create_folder" => &["name", "parent"],
@@ -3328,17 +4060,41 @@ pub fn validate_plan(steps: &[PlanStep]) -> Result<(), String> {
     Ok(())
 }
 
+/// The names of a way through menus: a list, or "File > Save as".
+pub(crate) fn path_names(value: Option<&Value>) -> Vec<String> {
+    let list: Vec<String> = match value {
+        Some(Value::Array(list)) => list.iter().filter_map(|v| v.as_str()).map(str::to_string).collect(),
+        Some(Value::String(text)) => text.split(['>', '→', '»', '›']).map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    list.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()
+}
+
 /// Shells and script hosts an AI plan must never open: open_app +
 /// type_text + Enter is arbitrary command execution, so the shell
 /// itself is outside the planner/brain/live-voice allowlist. The
 /// user can still open a terminal themselves on the PC.
+///
+/// A loose name counts too: "Windows PowerShell ISE", or "powershel",
+/// which the app matcher would correct to PowerShell.
 pub fn is_shell_app_name(name: &str) -> bool {
-    matches!(
-        name.trim().to_lowercase().as_str(),
-        "cmd" | "command prompt" | "powershell" | "pwsh" | "terminal"
-            | "windows terminal" | "wt" | "bash" | "wsl" | "wscript"
-            | "cscript" | "mshta" | "rundll32" | "regedit"
-    )
+    fn names_a_shell(name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        name == "wt"
+            || name.contains("command prompt")
+            || name.contains("registry editor")
+            || name.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                matches!(
+                    word,
+                    "cmd" | "powershell" | "pwsh" | "terminal" | "bash" | "wsl" | "ubuntu"
+                        | "debian" | "kali" | "wscript" | "cscript" | "mshta" | "rundll32"
+                        | "regedit"
+                )
+            })
+    }
+    names_a_shell(name)
+        || crate::app_launch::resolve_known_app(name)
+            .is_some_and(|found| names_a_shell(found.app.canonical))
 }
 
 /// One plan step with the parameters the user is approving. Typed /
@@ -3352,6 +4108,7 @@ fn plan_step_summary(step: &PlanStep) -> String {
         "open_folder" | "zip_path" => format!("{} \"{}\"", step.command, s("path")),
         "rename_path" => format!("rename_path \"{}\" to \"{}\"", s("path"), s("newName")),
         "create_folder" => format!("create_folder \"{}\"", s("name")),
+        "send_file" => format!("send_file \"{}{}\"", s("query"), s("path")),
         "key_press" => format!("key_press {}", s("keys")),
         "timer_set" => format!(
             "timer_set {} seconds{}",
@@ -3390,7 +4147,7 @@ fn validate_step_safety(step: &PlanStep) -> Result<(), String> {
             }
             if name.chars().count() > 80
                 || name.starts_with('-')
-                || name.chars().any(|c| "; &|<>`$/\\:\"".contains(c) || c == '\n')
+                || name.chars().any(|c| ";&|<>`$/\\:\"".contains(c) || c == '\n')
                 || [".exe", ".bat", ".cmd", ".ps1", ".msi", ".com", ".scr"]
                     .iter().any(|ext| name.to_lowercase().ends_with(ext))
             {
@@ -3464,6 +4221,11 @@ fn validate_step_safety(step: &PlanStep) -> Result<(), String> {
                 return Err("Search query too long in plan.".into());
             }
         }
+        "send_file" => {
+            if s("query").or(s("path")).is_none_or(|q| q.trim().is_empty() || q.chars().count() > 260) {
+                return Err("send_file needs a query or a path.".into());
+            }
+        }
         "clipboard_set" | "type_text" => {
             let text = s("text").ok_or("text required")?;
             if text.chars().count() > 2000 {
@@ -3483,6 +4245,23 @@ fn validate_step_safety(step: &PlanStep) -> Result<(), String> {
                 || (has("ctrl") && has("alt") && has("delete"))
             {
                 return Err("Unsafe keys in plan.".into());
+            }
+        }
+        "click_path" => {
+            let names = path_names(p.get("path"));
+            if names.is_empty() || names.len() > 8 || names.iter().any(|n| n.chars().count() > 120) {
+                return Err("click_path needs 1-8 short names, in their order.".into());
+            }
+        }
+        "draw_picture" => {
+            if s("what").is_none_or(|w| w.trim().is_empty() || w.chars().count() > 200) {
+                return Err("draw_picture needs \"what\", in a few words.".into());
+            }
+            if s("where").is_some_and(|w| !matches!(w.as_str(), "screen" | "paint" | "app")) {
+                return Err("draw_picture: where is screen, paint or app.".into());
+            }
+            if let Some(svg) = s("svg").filter(|s| !s.trim().is_empty()) {
+                crate::sketch::from_svg(&svg)?;
             }
         }
         "vision_click" => {
@@ -3613,6 +4392,7 @@ mod tests {
             "customInstructions": "  Always use the browser.  ",
             "annotateOnly": true,
             "pauseOnUserInput": false,
+            "workSpeed": "fast",
             "unknownKey": 123,
             "dryRun": "not-a-bool",
         });
@@ -3624,6 +4404,10 @@ mod tests {
         assert_eq!(after["annotateOnly"], true);
         assert_eq!(after["pauseOnUserInput"], false);
         assert_eq!(after["dryRun"], false);
+        assert_eq!(after["workSpeed"], "fast");
+        let mut saved = AgentConfig::default();
+        dispatcher.settings().apply_to_config(&mut saved);
+        assert_eq!(DispatcherSettings::from_config(&saved).work_speed.as_str(), "fast");
         assert!(dispatcher.private_mode());
     }
 
@@ -3748,6 +4532,22 @@ mod tests {
         let err = validate_plan(&[step("notepad write assalamu alaikum")]).unwrap_err();
         assert!(err.contains("whole instruction"), "{err}");
         assert!(validate_plan(&[step("notepad")]).is_ok());
+        assert!(validate_plan(&[step("Google Chrome")]).is_ok());
+        assert!(validate_plan(&[step("Visual Studio Code")]).is_ok());
+    }
+
+    #[test]
+    fn a_shell_stays_closed_under_any_of_its_names() {
+        for name in [
+            "powershell", "Windows PowerShell", "PowerShell ISE", "powershel", "cmd", "wt",
+            "Developer Command Prompt for VS", "Git Bash", "Windows Terminal", "Ubuntu 24.04",
+            "Registry Editor",
+        ] {
+            assert!(is_shell_app_name(name), "{name}");
+        }
+        for name in ["Word", "Google Chrome", "Calculator", "Paint", "Notepad"] {
+            assert!(!is_shell_app_name(name), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -3809,5 +4609,29 @@ mod tests {
         assert_eq!(map_normalized(500.0, 500.0, (0, 0, 1920, 1080)), (960, 540));
         assert_eq!(map_normalized(0.0, 0.0, (-1920, 0, 3840, 1080)), (-1920, 0));
         assert_eq!(map_normalized(1000.0, 1000.0, (0, 0, 1920, 1080)), (1919, 1079));
+    }
+}
+
+#[cfg(test)]
+mod yes_names {
+    use super::*;
+
+    #[test]
+    fn the_yes_button_says_what_it_does() {
+        for (question, label) in [
+            ("Shut down this PC now? Open work may be lost.", "Shut down"),
+            ("Lock this PC now?", "Lock"),
+            ("Put this PC to sleep now?", "Sleep"),
+            ("Click \"Send\"?", "Click it"),
+            ("Locker rental page: go on?", "Yes, do it"),
+            ("Is this the right file?", "Yes, do it"),
+        ] {
+            assert_eq!(yes_for_question(question), label, "{question}");
+        }
+        // The questions the app itself asks are all covered.
+        for command in ["empty_recycle_bin", "restart_pc", "shutdown_pc", "lock", "sleep", "empty_temp_files", "undo_last", "close_tab", "close_app", "rename_path", "zip_path", "wifi_control", "new_folder"] {
+            let question = gate_message(command, &Map::new());
+            assert_ne!(yes_for_question(&question), "Yes, do it", "{command}: {question}");
+        }
     }
 }

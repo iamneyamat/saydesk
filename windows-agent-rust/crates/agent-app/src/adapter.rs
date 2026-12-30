@@ -4,7 +4,7 @@
 //! The GUI depends only on [`CoreAdapter`]. The default implementation
 //! is the real core (`crate::core_adapter::RealCoreAdapter`, feature
 //! `core`, on by default); `MockAdapter` is the standalone demo behind
-//! the `--mock` flag only (see INTEGRATION.md for the exact mapping).
+//! the `--mock` flag only (see `core_adapter.rs` for what each call does).
 
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +13,6 @@ pub struct StatusSnapshot {
     pub running: bool,
     pub phone_paired: bool,
     pub phone_connected: bool,
-    pub last_connected: String,
     pub relay_connected: bool,
     /// Why the relay is down, in plain words (empty = no problem).
     pub relay_problem: String,
@@ -22,7 +21,6 @@ pub struct StatusSnapshot {
     pub local_address: String,
     pub pairing_code: String,
     pub current_task: Option<String>,
-    pub active_provider: String,
     /// Brain line from the same routing the core uses; empty = the GUI
     /// falls back to its own provider pick (mock mode).
     pub brain_line: String,
@@ -43,8 +41,6 @@ pub struct StatusSnapshot {
     pub brain_running: bool,
     pub brain_paused: bool,
     pub paused_reason: String,
-    /// Latest show-me marker for the desk overlay.
-    pub annotation: Option<AnnotationItem>,
     /// Virtual screen rect (left, top, width, height) for the overlay.
     pub screen_rect: (i64, i64, i64, i64),
 }
@@ -63,8 +59,6 @@ pub struct AnnotationItem {
     pub px: Option<i64>,
     pub py: Option<i64>,
     pub label: String,
-    pub radius_px: u32,
-    pub monitor: String,
     /// About to click here, not only pointing.
     pub acting: bool,
 }
@@ -73,6 +67,9 @@ pub struct AnnotationItem {
 #[derive(Clone, Debug)]
 pub enum BrainUiEvent {
     Annotation(AnnotationItem),
+    Drawing { marks: Vec<agent_core::marks::Placed>, screen: (i64, i64, i64, i64) },
+    Started,
+    Finished,
     Paused { reason: String },
     Resumed,
     Redirected { goal: String },
@@ -95,6 +92,28 @@ pub struct LoopProgress {
     pub state: String,
     /// Clarification question waiting for the user's answer, if any.
     pub question: Option<String>,
+}
+
+/// One job of the AI, looked back at.
+#[derive(Clone, Debug, Default)]
+pub struct JobRecord {
+    pub id: String,
+    pub goal: String,
+    /// "2026-12-29 14:05"
+    pub started: String,
+    pub seconds: u64,
+    pub ok: bool,
+    pub message: String,
+    pub steps: Vec<StepRecord>,
+    pub last_picture: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StepRecord {
+    pub what: String,
+    pub note: String,
+    pub ok: bool,
+    pub picture: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +151,6 @@ pub struct SettingsSnapshot {
     pub start_with_windows: bool,
     pub hide_private_screen: bool,
     pub wake_enabled: bool,
-    pub wake_minutes: i32,
     pub wake_sleep_again: bool,
     pub close_to_tray: bool,
     /// Desk mode: speak live-voice replies out loud on the PC.
@@ -148,8 +166,8 @@ pub struct SettingsSnapshot {
     /// "ask-risky-only" | "ask-every-action" | "ask-never-except-destructive"
     pub autonomy_level: String,
     pub custom_instructions: String,
-    /// "instant" | "fast" | "slow"
-    pub mouse_speed: String,
+    /// "careful" | "normal" | "fast"
+    pub work_speed: String,
     /// "all" | "primary" | display index as text.
     pub monitor: String,
     pub monitors: Vec<MonitorItem>,
@@ -164,6 +182,10 @@ pub struct SettingsSnapshot {
     pub cloud_screen_consent: bool,
     /// Apps/windows never captured, one per line (Settings).
     pub exclude_capture_apps: String,
+    /// Copied text goes to the phone and back.
+    pub clipboard_sync: bool,
+    /// Keep the pictures of each job for History.
+    pub keep_timeline: bool,
 }
 
 impl Default for SettingsSnapshot {
@@ -172,7 +194,6 @@ impl Default for SettingsSnapshot {
             start_with_windows: false,
             hide_private_screen: true,
             wake_enabled: false,
-            wake_minutes: 5,
             wake_sleep_again: true,
             close_to_tray: true,
             speak_replies: true,
@@ -182,7 +203,7 @@ impl Default for SettingsSnapshot {
             private_mode: false,
             autonomy_level: "ask-risky-only".into(),
             custom_instructions: String::new(),
-            mouse_speed: "fast".into(),
+            work_speed: "normal".into(),
             monitor: "all".into(),
             monitors: vec![
                 MonitorItem { value: "all".into(), label: "All screens".into() },
@@ -194,6 +215,8 @@ impl Default for SettingsSnapshot {
             dry_run: false,
             cloud_screen_consent: false,
             exclude_capture_apps: String::new(),
+            clipboard_sync: false,
+            keep_timeline: true,
         }
     }
 }
@@ -244,14 +267,6 @@ pub enum GoalSourceKind {
 pub struct PhoneAudioFrame {
     pub pcm16: Vec<i16>,
     pub sample_rate: u32,
-    pub seq: u64,
-    pub timestamp_ms: u64,
-}
-
-/// Where phone audio goes. Core implements the relay side and forwards
-/// frames to the sink the GUI registers when live voice starts.
-pub trait PhoneAudioSink: Send + Sync {
-    fn push_frame(&self, frame: PhoneAudioFrame) -> Result<(), String>;
 }
 
 /// Commands that always ask the user first, in the GUI and in live voice.
@@ -337,6 +352,15 @@ pub trait CoreAdapter: Send + Sync {
     }
     fn activity(&self) -> Vec<ActivityItem>;
     fn history(&self) -> Vec<ActivityItem>;
+    /// What the AI did, newest first, with pictures.
+    fn jobs(&self) -> Vec<JobRecord> {
+        Vec::new()
+    }
+    fn forget_jobs(&self) {}
+    /// Take back the last file action; the answer in words.
+    fn undo_last_file(&self) -> String {
+        "There is no file change to undo.".into()
+    }
     fn permissions(&self) -> Vec<PermissionItem>;
     fn checklist(&self) -> Vec<ChecklistItem>;
     fn settings(&self) -> SettingsSnapshot;
@@ -349,11 +373,18 @@ pub trait CoreAdapter: Send + Sync {
     /// Exact v1 pairing payload JSON (see v1 inventory section 3).
     fn pairing_payload(&self) -> String;
     fn regenerate_pairing_code(&self) -> Result<String, String>;
+    /// Phones that use this PC, newest first.
+    fn phones(&self) -> Vec<agent_core::phones::Phone> {
+        Vec::new()
+    }
+    /// Shut one phone out; the pairing code changes.
+    fn remove_phone(&self, _id: &str) -> Result<String, String> {
+        Err("That phone was not found.".into())
+    }
     fn set_relay_url(&self, url: &str) -> Result<String, String>;
 
     fn set_permission(&self, id: &str, enabled: bool) -> Result<(), String>;
     fn set_setting(&self, key: &str, value: bool) -> Result<(), String>;
-    fn set_wake_minutes(&self, minutes: i32) -> Result<(), String>;
     /// Open the matching Windows Settings page; never changes a setting.
     fn open_checklist_item(&self, id: &str) -> Result<String, String>;
 
@@ -383,8 +414,15 @@ pub trait CoreAdapter: Send + Sync {
     fn set_setting_text(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("That setting was not found.".into())
     }
-    /// Register where phone audio frames should go (live voice session).
-    fn set_phone_audio_sink(&self, sink: Option<Arc<dyn PhoneAudioSink>>);
+    /// The user began to talk: a job may follow in a moment.
+    fn get_ready(&self) {}
+    /// Switched off by "SayDesk stop".
+    fn asleep(&self) -> bool {
+        false
+    }
+    /// Off stops everything and closes the windows; on brings them back.
+    fn set_power(&self, _on: bool) {}
+    fn set_power_sink(&self, _sink: agent_core::dispatcher::PowerSink) {}
     /// Pause / resume the running brain task.
     fn brain_pause(&self) -> Result<String, String> {
         Err("No task is running.".into())
@@ -410,6 +448,10 @@ pub trait CoreAdapter: Send + Sync {
     fn live_picture(&self) -> Option<agent_core::platform::Capture> {
         None
     }
+    /// Draw boxes, arrows and words over the screen, to explain.
+    fn draw(&self, _marks: &serde_json::Value) -> Result<String, String> {
+        Err("Drawing works only in the real app.".into())
+    }
     /// Cancel one timer by id, or all when `id` is None.
     fn cancel_timer(&self, _id: Option<u64>) -> Result<String, String> {
         Err("No timer is running.".into())
@@ -421,7 +463,7 @@ pub trait CoreAdapter: Send + Sync {
 pub fn unknown_command_message(command: &str) -> String {
     format!(
         "I do not know the command \"{command}\" yet. Built-in commands work without AI. \
-         Connect Gemini or ChatGPT on the Connect AI screen for new commands."
+         Connect Gemini or ChatGPT under AI for new commands."
     )
 }
 
@@ -436,7 +478,6 @@ struct MockState {
     settings: SettingsSnapshot,
     pending: Option<(String, CommandRequest)>,
     counter: u64,
-    phone_audio_sink: Option<Arc<dyn PhoneAudioSink>>,
     notice_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
     brain_event_sink: Option<Arc<dyn Fn(BrainUiEvent) + Send + Sync>>,
 }
@@ -459,7 +500,6 @@ impl MockAdapter {
                     running: true,
                     phone_paired: false,
                     phone_connected: false,
-                    last_connected: "Not connected yet".into(),
                     relay_connected: false,
                     relay_problem: String::new(),
                     relay_url: String::new(),
@@ -467,7 +507,6 @@ impl MockAdapter {
                     local_address: "192.168.1.10:8765".into(),
                     pairing_code: "K7PX4M9Q2W8R5T3N6V1Z".into(),
                     current_task: None,
-                    active_provider: "Built-in commands".into(),
                     brain_line: String::new(),
                     brain_note: String::new(),
                     pc_state: "awake".into(),
@@ -479,7 +518,6 @@ impl MockAdapter {
                     brain_running: false,
                     brain_paused: false,
                     paused_reason: String::new(),
-                    annotation: None,
                     screen_rect: (0, 0, 1920, 1080),
                 },
                 activity: vec![ActivityItem {
@@ -492,7 +530,6 @@ impl MockAdapter {
                 settings: SettingsSnapshot::default(),
                 pending: None,
                 counter: 0,
-                phone_audio_sink: None,
                 notice_sink: None,
                 brain_event_sink: None,
             }),
@@ -518,6 +555,8 @@ impl MockAdapter {
 pub fn default_permissions() -> Vec<PermissionItem> {
     vec![
         perm("open_apps", "Open apps and folders", "Open apps, folders and websites, search files, make folders.", true, false),
+        perm("files", "Files to and from the phone", "Send files between this PC and your phone. Files of Windows and of apps never leave.", true, false),
+        perm("scripts", "Big jobs with files", "Edit videos and sound, convert and sort files with scripts made by the AI. Asked once for each job, and again before something is deleted or installed.", true, true),
         perm("type_and_click", "Type and click", "Type text, press keys, click and scroll for you.", true, false),
         perm("screen_view", "See the screen", "Screenshots and live screen for your phone. Private screens stay hidden.", true, false),
         perm("empty_recycle_bin", "Empty the Recycle Bin", "Deletes files in the Recycle Bin for good.", true, true),
@@ -698,12 +737,6 @@ impl CoreAdapter for MockAdapter {
         Ok(())
     }
 
-    fn set_wake_minutes(&self, minutes: i32) -> Result<(), String> {
-        let mut st = self.state.lock().unwrap();
-        st.settings.wake_minutes = minutes.clamp(5, 15);
-        Ok(())
-    }
-
     fn open_checklist_item(&self, id: &str) -> Result<String, String> {
         let uri = match id {
             "sign_in_options" => "ms-settings:signinoptions",
@@ -722,6 +755,7 @@ impl CoreAdapter for MockAdapter {
             "open_app" | "open_folder" | "open_url" | "search_file"
             | "open_task_manager" | "open_settings" | "create_folder"
             | "zip_path" | "rename_path" | "show_desktop" => Some("open_apps"),
+            "send_file" => Some("files"),
             "type_text" | "key_press" | "mouse_move" | "mouse_click"
             | "mouse_scroll" | "vision_click" | "clipboard_set"
             | "clipboard_get" | "close_app" => Some("type_and_click"),
@@ -875,7 +909,7 @@ impl CoreAdapter for MockAdapter {
             "exclude_capture_apps" => {
                 st.settings.exclude_capture_apps = value.to_string()
             }
-            "mouse_speed" => st.settings.mouse_speed = value.to_string(),
+            "work_speed" => st.settings.work_speed = value.to_string(),
             "monitor" => st.settings.monitor = value.to_string(),
             _ => return Err("That setting was not found.".into()),
         }
@@ -943,9 +977,6 @@ impl CoreAdapter for MockAdapter {
         }
     }
 
-    fn set_phone_audio_sink(&self, sink: Option<Arc<dyn PhoneAudioSink>>) {
-        self.state.lock().unwrap().phone_audio_sink = sink;
-    }
 }
 
 /// Group a pairing code in fours for reading aloud, three groups on

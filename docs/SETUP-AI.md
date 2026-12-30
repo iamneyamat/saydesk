@@ -5,8 +5,7 @@ Connect one when you want to talk to SayDesk, or give it bigger jobs
 such as "open Notepad, write a short note about tomorrow, and save it
 on the Desktop".
 
-Everything below is on the **Connect AI** page, on the left side of the
-PC app. Keys and sign-ins stay on your PC, in Windows Credential
+Everything below is on the **AI** page, on the left side of the PC app. Keys and sign-ins stay on your PC, in Windows Credential
 Manager. Never paste a key into a chat, an issue, or a screenshot.
 
 ## Option 1: Gemini, free (start here)
@@ -14,9 +13,8 @@ Manager. Never paste a key into a chat, an issue, or a screenshot.
 One free key gives you both voice that talks back and bigger jobs. You need a Google
 account. You do not need a bank card.
 
-1. In SayDesk, open **Connect AI**. The first card is **Gemini ·
-   Text and live voice**.
-2. Press **Get API key**. Your browser opens
+1. In SayDesk, open **AI** and press **Gemini**.
+2. Press **Get a key**. Your browser opens
    [Google AI Studio](https://aistudio.google.com/apikey). Sign in with
    your Google account and accept Google's terms if it asks.
 3. Press **Create API key**. If Google asks for a project, choose the
@@ -25,9 +23,8 @@ account. You do not need a bank card.
    of letters and numbers.
 5. Go back to SayDesk. Click the box that says "Paste your Gemini key",
    press `Ctrl+V`, then press **Save and check**.
-6. SayDesk asks Google if the key works and shows the answer on the
-   card. A brand new key can take a minute to start working, so if the
-   first check fails, wait a minute and press **Test connection**.
+6. SayDesk asks Google if the key works and shows the answer there. A brand new key can take a minute to start working, so if the
+   first check fails, wait a minute and press **Test**.
 7. Press **Talk** at the top of the screen, or `Ctrl+Shift+Space`, and
    say "Notepad kholo" or "open Notepad".
 
@@ -51,36 +48,33 @@ leaks, delete it in AI Studio and make a new one.
 
 ## Option 2: ChatGPT, with your own account
 
-1. On **Connect AI**, find **ChatGPT: use your plan** and press
-   **Continue with ChatGPT**. OpenAI's sign-in page opens in your
+1. On **AI**, press **ChatGPT**, then **Sign in with ChatGPT**. OpenAI's sign-in page opens in your
    browser.
 2. Sign in and approve. Keep SayDesk open while you do it.
-3. Go back to SayDesk. The card shows that you are connected. Press
-   **Test connection** to be sure.
-
-4. If you like, choose the model, or leave it on automatic. Press **Use
-   first** to give ChatGPT the work before Claude Code.
+3. Go back to SayDesk. It says **Connected**. Press **Test** to be sure.
+4. If you like, choose the model, or leave it on automatic. With Claude
+   connected too, **Who works first** at the top of the page decides which
+   of them gets the work.
 
 ChatGPT sees pictures of your screen and does whole jobs, not only
 single commands. Use counts against your own ChatGPT plan. SayDesk never
 sees your password. If the sign-in or a job fails, please open an issue
 with the message you got.
 
-You can also use an **OpenAI API key** instead, on its own card. That
+You can also use an **OpenAI key** instead, further down the page. That
 is billed by OpenAI per use.
 
 ## Option 3: Claude
 
 **Claude API key (pay per use).** Create a key at
-[platform.claude.com](https://platform.claude.com), paste it on the
-**Claude API key** card, and press **Save and check**.
+[platform.claude.com](https://platform.claude.com), paste it under
+**Claude key**, and press **Save and check**.
 
 **Claude Code, if you already use it.** SayDesk can hand a job to the
 [Claude Code](https://claude.com/claude-code) program installed on your
 PC. Install it and sign in there first (`claude auth login` in a
-terminal), then press **Connect Claude Code** in SayDesk. Choose a
-model: Haiku is fast, Opus is strong. Press **Use first** to give it the
-work before ChatGPT. It sees pictures of your screen and does whole
+terminal), then press **Claude** and **Connect** in SayDesk. Choose a
+model: Haiku is fast, Opus is strong. It sees pictures of your screen and does whole
 jobs. SayDesk never sees your Claude sign-in. Read
 [Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance)
 on using a Claude plan with other software before you choose this. The
@@ -95,14 +89,14 @@ OpenRouter, DeepSeek, Groq, xAI, Mistral, and others that offer an
 OpenAI-compatible address.
 
 1. Make an account and an API key on their site.
-2. On **Connect AI**, find **Other AI service (custom)**.
-3. Fill in the **Service address**, for example
-   `https://openrouter.ai/api/v1`, and paste your **API key**.
-4. Press **List models** and choose one, or type the model name.
+2. On **AI**, press **Another service**.
+3. Fill in the service address, for example
+   `https://openrouter.ai/api/v1`, and paste your key.
+4. Press **Show models** and choose one, or type the model name.
 5. Press **Test and save**.
    Services accept different settings. If one refuses a setting,
    SayDesk leaves it out and asks again by itself.
-6. Press **Check vision**. It sends one tiny test picture to see if the
+6. Press **Can it see pictures?** It sends one tiny test picture to see if the
    model can read screenshots. A model that cannot gets the names of
    the buttons and the text on the screen instead of a picture.
 
@@ -110,19 +104,18 @@ OpenAI-compatible address.
 
 Nothing leaves your PC.
 
-1. On **Connect AI**, find **Local model (Ollama)** and press **Get
-   Ollama**. Install it from [ollama.com](https://ollama.com).
-2. Press **Check Ollama**.
-3. Press **Download recommended model**. It gets `qwen2.5vl:3b`, about
+1. On **AI**, press **On this PC, with Ollama** and **Get Ollama**. Install it from [ollama.com](https://ollama.com).
+2. Press **Look again**.
+3. Press **Download a model**. It gets `qwen2.5vl:3b`, about
    3.2 GB.
 
 Local models are slower and weaker than cloud ones, Bangla may be
 shaky, and an old PC will struggle.
 
-To block every cloud service, turn on **Private mode** in **Settings**.
+To block every cloud service, turn on **Private mode** in **Settings > Safety**.
 Then only a local model and the built-in commands work.
 
-There is also a card for Google's **Antigravity CLI** (`agy`), for
+There is also a place for Google's **Antigravity CLI** (`agy`), for
 people who already use that program.
 
 ## Voice without Gemini
@@ -131,7 +124,7 @@ A Whisper model listens on your PC. It needs no key and costs nothing.
 
 1. Connect any AI above. The model only writes down what you say; the
    connected AI does the work. Built-in commands work without one.
-2. Open **Live voice** and choose a model:
+2. Open **Voice**, choose **This PC**, and choose a model:
 
    | Model | Use it for | Download |
    | --- | --- | --- |
@@ -139,7 +132,7 @@ A Whisper model listens on your PC. It needs no key and costs nothing.
    | Whisper Base | English, fastest | 141 MiB |
    | Whisper Small | English and other languages, more exact | 465 MiB |
 
-3. Press **Get** and wait for the download.
+3. Press **Download** and wait.
 4. Press **Talk** or `Ctrl+Shift+Space`, say the job, and stop talking.
    It starts by itself. To read the words first, turn on **Show me the
    words before running**.
@@ -152,19 +145,18 @@ the PC. The phone uses Gemini, or its own speech recognition.
 
 SayDesk picks by itself, in this order: ChatGPT, Claude Code, Claude
 API key, OpenAI API key, other service, Gemini, Antigravity CLI,
-Ollama. **Use first** on the ChatGPT and Claude Code cards decides which
-of those two goes first. If one fails during a job, SayDesk tries the
+Ollama. **Who works first** decides which of the first two goes first. If one fails during a job, SayDesk tries the
 next. To stop using one, remove its key or sign out.
 
 ## If something does not work
 
 - **"The key was not accepted"**: copy the key again from the service's
   page. Take all of it, with no spaces. Make sure you pasted it on the
-  right card. A new Gemini key may need a minute.
+  right place. A new Gemini key may need a minute.
 - **"The free limit or rate limit is used up for now"**: wait for the
   reset, or connect another service.
-- **Live voice asks for a Gemini key**: Gemini Live is chosen on the
-  Live voice page. Do Option 1, or choose a Whisper model there.
+- **Live voice asks for a Gemini key**: Gemini is chosen on the
+  **Voice** page. Do Option 1, or choose **This PC** there.
 - **The job stops for a while**: ChatGPT or Claude Code may be slow to
   answer. SayDesk asks again by itself after about half a minute.
 - **Nothing happens after signing in**: finish in the browser tab that

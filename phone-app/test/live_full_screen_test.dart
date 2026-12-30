@@ -11,7 +11,38 @@ import 'package:remote_pc_agent/protocol.dart';
 import 'package:remote_pc_agent/screens/home_screen.dart';
 import 'package:remote_pc_agent/screens/live_full_screen.dart';
 import 'package:remote_pc_agent/screens/live_tab.dart';
+import 'package:remote_pc_agent/services/voice_service.dart';
 import 'package:remote_pc_agent/state/app_controller.dart';
+
+/// The phone's own speech service, with words put in by the test.
+class _Speech implements VoiceService {
+  void Function(String, bool)? words;
+  void Function()? done;
+
+  @override
+  bool isListening = false;
+
+  @override
+  Future<bool> init() async => true;
+
+  @override
+  Future<String?> start({
+    required String localeId,
+    required void Function(String words, bool isFinal) onWords,
+    required void Function() onDone,
+  }) async {
+    isListening = true;
+    words = onWords;
+    done = onDone;
+    return localeId;
+  }
+
+  @override
+  Future<void> stop() async {
+    isListening = false;
+    done?.call();
+  }
+}
 
 class _Recorder extends AppController {
   final sent = <String>[];
@@ -94,7 +125,14 @@ void main() {
         return null;
       },
     );
-    controller = _Recorder()..debugSetFrame(_png, 1920, 1080);
+    // No floating button in a test.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('remote_pc_agent/overlay'),
+      (_) async => null,
+    );
+    controller = _Recorder()
+      ..debugSetFrame(_png, 1920, 1080)
+      ..debugMarkConnected();
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(body: LiveTab(controller: controller)),
@@ -165,6 +203,74 @@ void main() {
     expect(controller.to!.dx, greaterThan(controller.from!.dx + 0.1));
   });
 
+  testWidgets('what is said while watching reaches the PC', (tester) async {
+    await open(tester);
+    final speech = controller.phoneSpeech = _Speech();
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    expect(find.text('Listening. Say what to do.'), findsOneWidget);
+    speech.words!('open paint', false);
+    await tester.pump();
+    expect(find.text('You: open paint'), findsOneWidget);
+    // Done speaking: a second tap must send the words, not lose them.
+    await tester.tap(find.text('Stop talking'));
+    await tester.pump(const Duration(seconds: 4));
+    expect(controller.sent, ['command open paint']);
+    expect(controller.talking, isFalse);
+    expect(controller.liveEnabled, isTrue, reason: 'the view stays');
+
+    // A pause ends it too, and nothing is sent twice.
+    controller.sent.clear();
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    speech.words!('scroll down', true);
+    speech.done!();
+    speech.done!();
+    await tester.pump(const Duration(seconds: 4));
+    expect(controller.sent, ['command scroll down']);
+
+    // Stop throws away what was said.
+    controller.sent.clear();
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    speech.words!('delete it', false);
+    await tester.tap(find.byTooltip('Stop everything'));
+    await tester.pump(const Duration(seconds: 4));
+    expect(controller.sent, ['stop']);
+  });
+
+  testWidgets('a yes or no is answered without leaving the view', (
+    tester,
+  ) async {
+    await open(tester);
+    controller.debugHandleEvent(
+      decodePcMessage(
+        '{"type":"result","id":"x","ok":false,"message":"Close it?",'
+        '"needsConfirmation":true}',
+      )!,
+    );
+    await tester.pump();
+    expect(find.text('Close it?'), findsOneWidget);
+    await tester.tap(find.text('Yes'));
+    await tester.pump(const Duration(seconds: 4));
+    expect(controller.sent, ['command yes']);
+  });
+
+  testWidgets('talk is on the small live view too', (tester) async {
+    await open(tester);
+    await tester.tap(find.byTooltip('Leave full screen'));
+    await tester.pumpAndSettle();
+    final speech = controller.phoneSpeech = _Speech();
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    speech.words!('open paint', false);
+    await tester.pump();
+    expect(find.text('You: open paint'), findsOneWidget);
+    await tester.tap(find.text('Stop talking'));
+    await tester.pump();
+    expect(controller.sent, ['command open paint']);
+  });
+
   testWidgets('Stop ends the work but not the view', (tester) async {
     await open(tester);
     await tester.tap(find.byTooltip('Stop everything'));
@@ -198,7 +304,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('Delete this file?'), findsOneWidget);
-    await tester.tap(find.text(controller.strings.noButton));
+    await tester.tap(find.text(controller.strings.no));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('Delete this file?'), findsNothing);

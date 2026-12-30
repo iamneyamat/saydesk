@@ -505,6 +505,125 @@ const GOOGLE_SEARCH: &str = "https://www.google.com/search?q=";
 const YOUTUBE: &[&str] = &["youtube", "ইউটিউব"];
 const GOOGLE: &[&str] = &["google", "গুগল"];
 
+/// "SayDesk, switch yourself off" / "SayDesk চালু হও": `Some(true)` =
+/// on, `Some(false)` = off. Without the name only words that can mean
+/// nobody else ("বন্ধ হও"), so "stop" still stops the job and no more.
+pub fn power(text: &str) -> Option<bool> {
+    // The small speech model hears "say desk" and "সে ডেস্ক" too.
+    let mut said = format!(" {} ", parser::fold_letters(text).to_lowercase().replace(|c: char| EDGE_PUNCT.contains(c), " "));
+    said = said.split_whitespace().map(|w| parser::token_variant(w).unwrap_or(w)).collect::<Vec<_>>().join(" ");
+    said = format!(" {said} ");
+    let mut named = false;
+    for name in ["saydesk", "say desk", "say disk", "said desk", "saydisk", "সেডেস্ক", "সে ডেস্ক", "সেইডেস্ক", "সাইডেস্ক", "সেডেক্স"] {
+        for tail in ["", "টা", "কে", "টাকে", "ke", "ta", "take"] {
+            let whole = format!(" {name}{tail} ");
+            if said.contains(&whole) {
+                named = true;
+                said = said.replacen(&whole, " ", 1);
+            }
+        }
+    }
+    let rest: Vec<&str> = said
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                *w,
+                "hey" | "hi" | "hello" | "ok" | "okay" | "please" | "প্লিজ" | "plz" | "now" | "এখন" | "ekhon" | "তুমি" | "tumi"
+                    | "এই" | "হেই" | "ভাই" | "bhai" | "the" | "app" | "অ্যাপ" | "একদম" | "পুরোপুরি" | "completely" | "fully"
+                    | "নিজে" | "নিজেই" | "নিজেকে" | "থেকে" | "nije" | "theke" | "yourself" | "itself" | "আবার" | "abar" | "again"
+                    | "তো" | "to" | "can" | "you" | "করো" | "দাও" | "করে" | "for" | "me" | "my" | "আমার" | "amar"
+            )
+        })
+        .collect();
+    let itself = said.contains(" yourself ") || said.contains(" নিজে");
+    match rest.join(" ").as_str() {
+        "বন্ধ হও" | "বন্ধ হয়ে যাও" | "বন্ধ হয়ে" | "বন্ধ how" | "বন্ধ hou" | "বন্ধ hoo" | "বন্ধ hoye যাও"
+        | "bondho how" | "bondho hou" | "bondho hoo" | "bondho hoye যাও" | "bondho hoye" => Some(false),
+        "চালু হও" | "চালু হয়ে যাও" | "চালু how" | "চালু hou" | "চালু hoo" | "chalu how" | "chalu hou" | "chalu hoo"
+        | "chalo how" | "wake up" => Some(true).filter(|_| named || !rest.contains(&"wake")),
+        "stop" | "off" | "বন্ধ" | "bondho" | "turn off" | "off turn" | "switch off" | "shut down" | "shutdown" | "quit" | "exit" | "close"
+        | "sleep" | "go sleep" | "ঘুমাও" | "ghumao" | "থামো" | "স্টপ" | "off হও" | "off how" | "stop হও" => {
+            (named || itself).then_some(false)
+        }
+        "on" | "চালু" | "chalu" | "open" | "ওপেন" | "start" | "স্টার্ট" | "launch" | "run" | "turn on" | "switch on" | "wake" | "খোলো"
+        | "kholo" | "ওঠো" | "উঠো" | "জাগো" | "on হও" | "start হও" | "open হও" => (named || itself).then_some(true),
+        _ => None,
+    }
+}
+
+/// "File > Save as > PNG picture", "click File > Save as": the names in
+/// their order.
+fn menu_path(text: &str) -> Option<ParsedCommand> {
+    if !text.contains(['>', '→', '»', '›']) || text.contains("://") {
+        return None;
+    }
+    const AROUND: &[&str] = &[
+        "click", "ক্লিক", "select", "সিলেক্ট", "choose", "press", "open", "go", "to", "on", "in", "please", "প্লিজ", "করো", "করুন", "করে",
+        "দাও", "যাও", "চাপো", "এ", "তে", "koro", "jao", "menu-তে", "মেনুতে", "থেকে", "theke", "from",
+    ];
+    let around = |w: &&str| AROUND.contains(&w.trim_matches(|c| EDGE_PUNCT.contains(c)).to_lowercase().as_str());
+    let parts: Vec<&str> = text.split(['>', '→', '»', '›']).collect();
+    let last = parts.len() - 1;
+    let mut names = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let mut words: Vec<&str> = part.split_whitespace().collect();
+        while at == 0 && words.len() > 1 && words.first().is_some_and(around) {
+            words.remove(0);
+        }
+        // "Zoom in" and "Log on" are names; only the first words may go.
+        while at == last && words.len() > 1 && words.last().is_some_and(|w| around(w) && !w.is_ascii()) {
+            words.pop();
+        }
+        let name = words.join(" ");
+        let name = name.trim_end_matches("-এ").trim_end_matches("-তে").trim_matches(['"', '\'', '।']).trim().to_string();
+        if name.is_empty() || name.chars().count() > 50 || !name.chars().any(char::is_alphabetic) {
+            return None;
+        }
+        names.push(name);
+    }
+    (2..=8).contains(&names.len()).then(|| command("click_path", &[("path", json!(names))]))
+}
+
+/// "draw a cat", "পেইন্টে একটা বিড়াল আঁকো": a picture SayDesk knows.
+/// Any other picture is thought up by the AI.
+fn drawing(text: &str, list: &[Word]) -> One {
+    let draw = |n: &str| {
+        matches!(
+            n,
+            "draw" | "sketch" | "আঁকো" | "আঁক" | "আঁকুন" | "আঁকেন" | "আঁকাও" | "আঁকা" | "এঁকে" | "আকো" | "আঁকবে" | "ako" | "aako" | "anko"
+                | "aanko" | "ake" | "eke" | "enke" | "aka"
+        )
+    };
+    if !list.iter().any(|w| draw(&w.norm)) {
+        return One::Pass;
+    }
+    let paint = |n: &str| matches!(n, "paint" | "পেইন্ট" | "পেইন্টে" | "paint-এ" | "paint-e" | "painte" | "mspaint" | "ms");
+    let screen = |n: &str| matches!(n, "screen" | "স্ক্রিন" | "স্ক্রিনে" | "স্ক্রীন" | "স্ক্রীনে" | "screen-এ" | "screene" | "স্ক্রিনের" | "স্ক্রীনের");
+    let kept: Vec<&Word> = list
+        .iter()
+        .filter(|w| {
+            let n = w.norm.as_str();
+            !(draw(n) || paint(n) || screen(n) || is_helper(n) || is_open(n)
+                || matches!(
+                    n,
+                    "in" | "on" | "at" | "over" | "with" | "এ" | "e" | "te" | "তে" | "উপর" | "উপরে" | "ওপর" | "ওপরে" | "মধ্যে" | "ভেতরে" | "ভিতরে"
+                        | "upor" | "upore" | "app" | "অ্যাপ" | "tool" | "টুল" | "টুলে" | "go" | "যাও" | "to" | "এখানে" | "here" | "my" | "আমার" | "amar"
+                ))
+        })
+        .collect();
+    let what = raw_words(text, &kept);
+    if crate::sketch::known(&what, true).is_none() {
+        return One::No;
+    }
+    let mut params = vec![("what", json!(what))];
+    if list.iter().any(|w| paint(&w.norm)) {
+        params.push(("where", json!("paint")));
+    } else if list.iter().any(|w| screen(&w.norm)) {
+        params.push(("where", json!("screen")));
+    }
+    One::Is(command("draw_picture", &params))
+}
+
 fn one(text: &str) -> One {
     let list = words(text);
     if list.is_empty() {
@@ -512,6 +631,9 @@ fn one(text: &str) -> One {
     }
     if is_negated(&list) {
         return One::No;
+    }
+    if let done @ (One::Is(_) | One::No) = drawing(text, &list) {
+        return done;
     }
     // Commands with their own free text or their own meaning of "off",
     // "start" and "close" stay with the keyword parser.
@@ -526,13 +648,42 @@ fn one(text: &str) -> One {
     if let Some(c) = short_phrase(&list) {
         return One::Is(c);
     }
-    for rule in [search, play, close, go_to, resize, open] {
+    for rule in [to_the_phone, search, play, close, go_to, resize, open] {
         match rule(text, &list) {
             One::Pass => {}
             done => return done,
         }
     }
     One::Pass
+}
+
+/// "send the latest pdf to my phone", "শেষ ছবিটা ফোনে পাঠাও".
+fn to_the_phone(text: &str, list: &[Word]) -> One {
+    let phone = |n: &str| {
+        matches!(n, "phone" | "phone-এ" | "phone-e" | "phonee" | "mobile" | "mobile-এ" | "ফোন" | "ফোনে" | "মোবাইল" | "মোবাইলে" | "fone")
+    };
+    let send = |n: &str| {
+        matches!(n, "send" | "transfer" | "share" | "পাঠাও" | "পাঠান" | "পাঠিয়ে" | "সেন্ড" | "pathao" | "pathiye" | "pathaw")
+    };
+    if !list.iter().any(|w| phone(&w.norm)) || !list.iter().any(|w| send(&w.norm)) {
+        return One::Pass;
+    }
+    // A message is no file.
+    if any(list, &["message", "sms", "text", "notification", "whatsapp", "messenger", "মেসেজ", "এসএমএস", "email", "mail"]) {
+        return One::Pass;
+    }
+    let kept: Vec<&Word> = list
+        .iter()
+        .filter(|w| {
+            let n = w.norm.as_str();
+            !(phone(n) || send(n) || is_helper(n)
+                || matches!(n, "to" | "my" | "the" | "please" | "প্লিজ" | "আমার" | "amar" | "এ" | "e" | "te" | "তে" | "একটু" | "ta" | "টা" | "টি"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return One::Pass;
+    }
+    One::Is(command("send_file", &[("query", json!(raw_words(text, &kept)))]))
 }
 
 /// Whole phrases that mean one thing.
@@ -1067,6 +1218,15 @@ fn tidy(steps: Vec<ParsedCommand>) -> Vec<ParsedCommand> {
                 step = web_search(false, &query);
             }
         }
+        // "open Paint and draw a cat": draw_picture opens it itself, and
+        // waits until it is there.
+        if step.command == "draw_picture" && !step.params.contains_key("where") {
+            let name = last.as_ref().filter(|c| c.command == "open_app").and_then(|c| c.params.get("name")).and_then(|v| v.as_str());
+            if name.and_then(resolve_known_app).is_some_and(|a| a.app.canonical.eq_ignore_ascii_case("paint")) {
+                step.params.insert("where".into(), json!("paint"));
+                out.pop();
+            }
+        }
         if step.command == "open_url" {
             if let Some(browser) = opened {
                 if !matches!(browser.as_str(), "browser" | "ব্রাউজার") {
@@ -1113,6 +1273,14 @@ fn read_one(text: &str) -> Reading {
         None => {}
     }
     let asked = polite(text);
+    // "What is open?" asks. It names nothing to open.
+    let said = words(asked);
+    let asks = said.first().is_some_and(|w| {
+        matches!(w.norm.as_str(), "what" | "whats" | "what's" | "which" | "why" | "how" | "who" | "কী" | "কি" | "কোন" | "কেন" | "কে" | "কীভাবে")
+    });
+    if asks && said.iter().any(|w| is_open(&w.norm) || matches!(w.norm.as_str(), "open" | "opened" | "খোলা")) {
+        return Reading::Unknown;
+    }
     if let Some(found) = restart_app(&words(asked)) {
         return Reading::Run(found);
     }
@@ -1144,6 +1312,12 @@ pub fn read(text: &str) -> Reading {
     if text.is_empty() {
         return Reading::Unknown;
     }
+    if let Some(on) = power(text) {
+        return Reading::Run(vec![command(if on { "saydesk_on" } else { "saydesk_off" }, &[])]);
+    }
+    if let Some(path) = menu_path(text) {
+        return Reading::Run(vec![path]);
+    }
     let parts = pieces(text);
     if parts.len() > 1 && parts.len() <= 8 && !words(text).iter().any(|w| matches!(w.norm.as_str(), "don't" | "dont" | "না")) {
         if let Some(found) = solve(text, &parts, 0, None) {
@@ -1171,5 +1345,61 @@ pub fn better_with_ai(text: &str) -> bool {
                 })
         }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runs(text: &str) -> Vec<(String, Value)> {
+        match read(text) {
+            Reading::Run(steps) => steps.into_iter().map(|s| (s.command, Value::Object(s.params))).collect(),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn saydesk_switches_itself_off_and_on() {
+        for off in [
+            "SayDesk stop", "saydesk বন্ধ হও", "SayDesk, বন্ধ হয়ে যাও।", "সেডেস্ক বন্ধ হও", "সে ডেস্ক বন্ধ করো", "বন্ধ হও", "Hey SayDesk, turn off",
+            "close SayDesk", "saydesk bondho hou", "turn yourself off", "SayDesk অফ", "তুমি নিজে থেকে পুরোপুরি বন্ধ হয়ে যাও", "say desk stop.",
+        ] {
+            assert_eq!(power(off), Some(false), "{off}");
+        }
+        for on in ["SayDesk চালু হও", "open SayDesk", "Start SayDesk!", "ওপেন SayDesk", "স্টার্ট SayDesk", "saydesk chalu hou", "SayDesk on", "চালু হও", "say desk open"] {
+            assert_eq!(power(on), Some(true), "{on}");
+        }
+        for other in [
+            "stop", "বন্ধ করো", "close chrome", "open chrome", "গান বন্ধ করো", "SayDesk", "SayDesk stop the music", "wake up", "থামো",
+            "SayDesk বন্ধ করো না", "pc বন্ধ করো", "open saydesk folder", "turn off the light", "start",
+        ] {
+            assert_eq!(power(other), None, "{other}");
+        }
+        assert_eq!(runs("SayDesk বন্ধ হও")[0].0, "saydesk_off");
+        assert_eq!(runs("stop")[0].0, "stop");
+    }
+
+    #[test]
+    fn a_path_through_menus_is_one_command() {
+        assert_eq!(runs("File > Save as > PNG picture"), [("click_path".into(), json!({"path": ["File", "Save as", "PNG picture"]}))]);
+        assert_eq!(runs("click View → Zoom → Zoom in এ ক্লিক করো")[0].1, json!({"path": ["View", "Zoom", "Zoom in"]}));
+        assert!(!matches!(read("5 > 3"), Reading::Run(s) if s[0].command == "click_path"));
+    }
+
+    #[test]
+    fn known_pictures_are_drawn_without_an_ai() {
+        for (said, place) in [
+            ("draw a cat", None), ("একটা বিড়াল আঁকো", None), ("স্ক্রিনে বিড়ালের অবয়ব আঁকো", Some("screen")),
+            ("Paint-এ একটা বিড়ালের ছবি এঁকে দাও", Some("paint")), ("open paint and draw a house", Some("paint")),
+            ("পেইন্ট খুলে একটা ফুল আঁকো", Some("paint")), ("paint e ekta biral ako", Some("paint")), ("draw a circle on the screen", Some("screen")),
+        ] {
+            let steps = runs(said);
+            assert_eq!((steps.len(), steps[0].0.as_str()), (1, "draw_picture"), "{said}: {steps:?}");
+            assert_eq!(steps[0].1["where"].as_str(), place, "{said}: {steps:?}");
+        }
+        for ai in ["draw a cat with a red hat", "একটা হাতি আঁকো", "draw a line under the title"] {
+            assert_eq!(read(ai), Reading::Unknown, "{ai}");
+        }
     }
 }

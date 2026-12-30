@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "needs a real, unlocked desktop"]
 fn screen_is_quick_and_real() {
+    see_real_pixels();
     let screens = win_screen::monitors();
     println!("displays: {screens:?}");
     assert!(!screens.is_empty());
@@ -18,6 +19,52 @@ fn screen_is_quick_and_real() {
     let first = picture.get_pixel(0, 0);
     assert!(picture.pixels().any(|p| p != first), "the picture is one flat colour");
     assert!(started.elapsed() < Duration::from_secs(1));
+    let started = Instant::now();
+    let looks = 20;
+    for _ in 0..looks {
+        win_screen::glance(screens[0].rect).unwrap();
+    }
+    println!("one quick look: {:?}", started.elapsed() / looks);
+}
+
+/// Films the desktop for three seconds and tells how long a frame takes.
+/// SAYDESK_VIDEO: a file for the result, to look at with any player.
+#[test]
+#[ignore = "needs a real, unlocked desktop"]
+fn the_screen_can_be_filmed() {
+    use agent_core::masking::CapturePrivacy;
+    use agent_core::video::{VideoEvent, VideoWanted};
+    see_real_pixels();
+    let part = win_screen::monitors()[0].rect;
+    let mut video = agent_core::win_video::open(part, VideoWanted { max_width: 1280, fps: 30 })
+        .map_err(|e| e.message)
+        .unwrap();
+    let privacy = CapturePrivacy { mask_enabled: false, exclude_apps: Vec::new() };
+    let (mut stream, mut frames, mut keys, mut slowest) = (Vec::new(), 0, 0, Duration::ZERO);
+    let mut busy = Duration::ZERO;
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        let started = Instant::now();
+        // Every frame is asked for, so the numbers are for the worst case.
+        match video.next(&privacy, frames == 0 || frames == 30).map_err(|e| e.message).unwrap() {
+            VideoEvent::Frame { key, data } => {
+                assert!(data.starts_with(&[0, 0, 0, 1]), "no start code: {:?}", &data[..8]);
+                keys += key as u32;
+                frames += 1;
+                stream.extend(data);
+                busy += started.elapsed();
+                slowest = slowest.max(started.elapsed());
+            }
+            other => assert_eq!(other, VideoEvent::Still),
+        }
+        std::thread::sleep(Duration::from_millis(33).saturating_sub(started.elapsed()));
+    }
+    println!("{:?}: {frames} frames ({keys} whole), {} KB, {:?} each, slowest {slowest:?}",
+        video.size(), stream.len() / 1024, busy / frames.max(1));
+    assert!(frames > 0 && keys > 0);
+    if let Ok(file) = std::env::var("SAYDESK_VIDEO") {
+        std::fs::write(file, stream).unwrap();
+    }
 }
 
 #[test]
@@ -53,13 +100,8 @@ impl Page {
             .arg(page)
             .spawn()
             .unwrap();
-        for _ in 0..100 {
-            std::thread::sleep(Duration::from_millis(100));
-            if win_apps::current_window().is_some_and(|w| w.title.contains("SayDesk test page")) {
-                std::thread::sleep(Duration::from_millis(800));
-                break;
-            }
-        }
+        win_apps::follow(&[], |w| w.title.contains("SayDesk test page"), Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(800));
         Page(child, profile)
     }
     /// last clicked, scroll, typed, slider
@@ -87,7 +129,15 @@ impl Drop for Page {
     }
 }
 
+/// Real pixels on a scaled screen, as in the app itself. Without it every
+/// place Windows tells is a quarter off at 125%.
+fn see_real_pixels() {
+    // SAFETY: a plain call; false means it is set already.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetProcessDPIAware() };
+}
+
 fn real_dispatcher() -> std::sync::Arc<agent_core::dispatcher::Dispatcher> {
+    see_real_pixels();
     let dir = std::env::temp_dir().join(format!("saydesk-real-{}", std::process::id()));
     agent_core::dispatcher::Dispatcher::new(
         agent_core::platform::default_platform(),
@@ -182,6 +232,46 @@ async fn a_video_page_can_be_used() {
     assert!((70..=90).contains(&slider()), "slider at {}", slider());
 }
 
+/// SayDesk is in the background when the phone or the voice asks. What
+/// it opens must still come to the front.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a folder of its own and a page in Edge, and closes them"]
+async fn what_is_opened_comes_to_the_front() {
+    use serde_json::json;
+    let pc = real_dispatcher();
+    let name = format!("saydesk-folder-{}", std::process::id());
+    let folder = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut problems = Vec::new();
+    for (command, params, title) in [
+        ("open_folder", json!({"path": folder.display().to_string()}), name.as_str()),
+        ("open_url", json!({"url": "https://example.com", "browser": "edge"}), "Example Domain"),
+    ] {
+        let began = Instant::now();
+        let r = pc.execute_structured(command, params.as_object().unwrap().clone(), "voice").await;
+        println!("{command} -> {} [{:?}]", r.message, began.elapsed());
+        let first = win_apps::current_window().map(|w| w.program).unwrap_or_default();
+        // The page still loads: its title comes a little later.
+        for _ in 0..50 {
+            if win_apps::current_window().is_some_and(|w| w.title.contains(title)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        match win_apps::current_window().filter(|w| w.title.contains(title)) {
+            Some(w) => {
+                println!("   in front: {} (at once: {first})", w.program);
+                let keys = json!({"keys": "ctrl+w"});
+                pc.execute_structured("key_press", keys.as_object().unwrap().clone(), "voice").await;
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            None => problems.push(format!("{command}: {first} is in front")),
+        }
+    }
+    let _ = std::fs::remove_dir(&folder);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
 /// Windows Settings: a click in the list on the left, a click on the
 /// page, and scrolling the page while the mouse is over the list.
 #[tokio::test(flavor = "multi_thread")]
@@ -231,6 +321,106 @@ async fn windows_settings_can_be_used() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+/// Paint, opened for this test only: a cat is drawn, the circle and the
+/// red colour are chosen by name, and a deep menu is walked. Refuses to
+/// start when a Paint is open, for that one is somebody's work.
+/// SAYDESK_SHOTS: a folder for a picture of the canvas.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens Paint and uses the mouse for half a minute"]
+async fn paint_can_be_used() {
+    use serde_json::json;
+    struct Own;
+    impl Drop for Own {
+        fn drop(&mut self) {
+            // There was none before, so every Paint is this test's own.
+            let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "mspaint.exe"]).output();
+        }
+    }
+    let paint = |w: &win_apps::AppWindow| w.program.eq_ignore_ascii_case("mspaint");
+    assert!(!win_apps::app_windows().iter().any(paint), "a Paint is open already");
+    let pc = real_dispatcher();
+    let _own = Own;
+    let run = |name: &'static str, params: serde_json::Value| {
+        let pc = pc.clone();
+        async move {
+            let began = Instant::now();
+            let r = pc.execute_structured(name, params.as_object().unwrap().clone(), "voice").await;
+            println!("{name} {params} -> ok={} {} [{:?}]", r.ok, r.message, began.elapsed());
+            std::thread::sleep(Duration::from_millis(500));
+            r
+        }
+    };
+    let front = || win_apps::current_window().map(|w| w.program.to_lowercase()).unwrap_or_default();
+    let mut problems = Vec::new();
+
+    let r = run("draw_picture", json!({"what": "cat", "where": "paint"})).await;
+    assert!(r.ok && front() == "mspaint", "{} ({} in front)", r.message, front());
+    let (canvas, named) = win_elements::canvas().unwrap();
+    println!("canvas {canvas:?}, by its name: {named}");
+    let picture = win_screen::grab(canvas).unwrap();
+    let ink = picture.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 110)).count();
+    println!("dark points: {ink}");
+    if let Ok(folder) = std::env::var("SAYDESK_SHOTS") {
+        picture.save(std::path::Path::new(&folder).join("paint.png")).unwrap();
+    }
+    if ink < 1_500 {
+        problems.push(format!("only {ink} dark points on the canvas"));
+    }
+
+    for (say, is) in [("circle icon", "Oval"), ("Red", "Red"), ("সার্কেল আইকন", "Oval")] {
+        assert_eq!(front(), "mspaint", "stopped: another window is in front");
+        let r = run("vision_click", json!({"target": say})).await;
+        let chosen = win_elements::usable(false).0;
+        let state: Vec<_> = chosen
+            .iter()
+            .filter(|i| i.name.eq_ignore_ascii_case(is) || i.name.eq_ignore_ascii_case("ellipse"))
+            .map(|i| (&i.name, i.on))
+            .collect();
+        println!("   {state:?}");
+        if !r.ok || (is == "Oval" && !state.iter().any(|(_, on)| *on == Some(true))) {
+            problems.push(format!("{say}: {} {state:?}", r.message));
+        }
+    }
+    // What counts: a drag now leaves a red circle, not a line.
+    assert_eq!(front(), "mspaint", "stopped: another window is in front");
+    let (x, y) = (canvas.0 + 30, canvas.1 + 30);
+    run("mouse_click", json!({"x": x, "y": y, "toX": x + 120, "toY": y + 120})).await;
+    let circle = win_screen::grab((x, y, 120, 120)).unwrap();
+    let red = |x: u32, y: u32| {
+        let p = circle.get_pixel(x, y).0;
+        p[0] > 180 && p[1] < 90 && p[2] < 90
+    };
+    // A quarter of the way along, clear of Paint's own little handles.
+    let around = (0..40).any(|d| red(d, d)) && (80..120).any(|d| red(d, 119 - d));
+    let across = (45..75).any(|d| red(d, d));
+    println!("red circle: {around}, a line across: {across}");
+    if !around || across {
+        problems.push("the drag drew no red circle".into());
+    }
+    if let Ok(folder) = std::env::var("SAYDESK_SHOTS") {
+        win_screen::grab(canvas).unwrap().save(std::path::Path::new(&folder).join("paint2.png")).unwrap();
+    }
+
+    assert_eq!(front(), "mspaint", "stopped: another window is in front");
+    let r = run("click_path", json!({"path": ["File", "Save as", "PNG picture"]})).await;
+    // The question for the file's name lies over Paint's own window.
+    let mut boxes = Vec::new();
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(300));
+        boxes = win_elements::usable(false).0.into_iter().map(|i| i.name).collect();
+        if boxes.iter().any(|n| n.starts_with("File name")) {
+            break;
+        }
+    }
+    if !r.ok || !boxes.iter().any(|n| n.starts_with("File name")) {
+        problems.push(format!("menu: {} {:?}", r.message, boxes.iter().take(40).collect::<Vec<_>>()));
+    }
+    if front() == "mspaint" {
+        run("key_press", json!({"keys": "escape"})).await;
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// A long text in Bangla and English arrives in Notepad exactly, and
 /// the clipboard is as it was.
 #[tokio::test(flavor = "multi_thread")]
@@ -243,12 +433,7 @@ async fn notepad_gets_the_exact_text() {
     std::fs::write(&file, "").unwrap();
     std::process::Command::new("notepad.exe").arg(&file).spawn().unwrap();
     let front = || win_apps::current_window().map(|w| w.title).unwrap_or_default();
-    for _ in 0..50 {
-        std::thread::sleep(Duration::from_millis(100));
-        if front().contains(&name) {
-            break;
-        }
-    }
+    win_apps::follow(&[], |w| w.title.contains(&name), Duration::from_secs(8));
     std::thread::sleep(Duration::from_millis(700));
     let text = "প্রিয় রহিম, কেমন আছো? আমি আগামী শুক্রবার (২৫ ডিসেম্বর) ঢাকায় আসছি। \
                 Please book two tickets, seat A1 & A2 - 50% paid already.\n\

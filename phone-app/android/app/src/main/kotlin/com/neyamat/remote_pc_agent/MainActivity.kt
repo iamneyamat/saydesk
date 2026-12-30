@@ -8,8 +8,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import com.neyamat.remote_pc_agent.overlay.OverlayBridge
 import com.neyamat.remote_pc_agent.overlay.OverlayService
@@ -35,15 +38,49 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionCode: Int = 0
+    private var video: VideoPlayer? = null
+    private var files: PhoneFiles? = null
+
+    /** False when Android brings the app back with its old intent. */
+    private var newlyOpened = true
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        newlyOpened = savedInstanceState == null &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        files?.take(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (files?.onResult(requestCode, resultCode, data) != true) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        Vault.attach(messenger)
+        video = VideoPlayer(flutterEngine.renderer, messenger)
+        files = PhoneFiles(this, messenger).also { if (newlyOpened) it.take(intent) }
+        newlyOpened = false
 
         MethodChannel(messenger, "remote_pc_agent/overlay")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getState" -> result.success(stateMap())
+                    "setLanguage" -> {
+                        Words.set(this, call.argument<Boolean>("bangla") == true)
+                        OverlayBridge.service?.languageChanged()
+                        PadWidget.refresh(this)
+                        result.success(true)
+                    }
                     "openOverlaySettings" -> result.success(openOverlaySettings())
                     "openAppSettings" -> result.success(openAppSettings())
                     "requestMicPermission" -> requestPermission(
@@ -98,6 +135,10 @@ class MainActivity : FlutterActivity() {
                         OverlayBridge.service?.stopTalk(notifyDart = false)
                         result.success(true)
                     }
+                    "setMuted" -> {
+                        OverlayBridge.service?.setMuted(call.argument<Boolean>("muted") ?: false)
+                        result.success(true)
+                    }
                     "setConnectionStatus" -> {
                         val connected =
                             call.argument<Boolean>("connected") ?: false
@@ -122,7 +163,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "voiceFailed" -> {
                         val message = call.argument<String>("message")
-                            ?: "Voice could not start."
+                            ?: Words.of(this).say("Voice could not start.", "Voice চালু হলো না।")
                         OverlayBridge.service?.onVoiceFailed(message)
                         result.success(true)
                     }
@@ -177,9 +218,15 @@ class MainActivity : FlutterActivity() {
                     }
                     "showNoticeNotification" -> {
                         val title = call.argument<String>("title")
-                            ?: "News from your PC"
+                            ?: Words.of(this).say("From your PC", "PC থেকে খবর")
                         val body = call.argument<String>("body") ?: ""
-                        result.success(showNoticeNotification(title, body))
+                        result.success(
+                            showNoticeNotification(
+                                title,
+                                body,
+                                call.argument<ByteArray>("picture"),
+                            ),
+                        )
                     }
                     else -> result.notImplemented()
                 }
@@ -221,6 +268,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        video?.close()
+        video = null
+        files?.close()
+        files = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     private fun stateMap(): Map<String, Any?> {
         val service = OverlayBridge.service
         if (service != null) return service.stateMap()
@@ -250,7 +305,11 @@ class MainActivity : FlutterActivity() {
      * has not allowed notifications; the in-app banner and log
      * still carry the news.
      */
-    private fun showNoticeNotification(title: String, body: String): Boolean {
+    private fun showNoticeNotification(
+        title: String,
+        body: String,
+        picture: ByteArray?,
+    ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !hasPermission(Manifest.permission.POST_NOTIFICATIONS)
         ) {
@@ -258,16 +317,18 @@ class MainActivity : FlutterActivity() {
         }
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            manager.getNotificationChannel(NOTICE_CHANNEL_ID) == null
-        ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Again every time: that is how the name follows the language.
+            val words = Words.of(this)
             val channel = NotificationChannel(
                 NOTICE_CHANNEL_ID,
-                "PC notices",
+                words.say("From the PC", "PC থেকে খবর"),
                 NotificationManager.IMPORTANCE_HIGH,
             )
-            channel.description =
-                "Timer and reminder news from your PC."
+            channel.description = words.say(
+                "Questions, timers and finished work.",
+                "PC-র প্রশ্ন, timer আর কাজ শেষের খবর।",
+            )
             manager.createNotificationChannel(channel)
         }
         val openIntent = PendingIntent.getActivity(
@@ -285,17 +346,39 @@ class MainActivity : FlutterActivity() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val shown = picture?.let(::notificationPicture)
+        val style = if (shown == null) {
+            Notification.BigTextStyle().bigText(body)
+        } else {
+            Notification.BigPictureStyle().bigPicture(shown).setSummaryText(body)
+        }
+        if (shown != null) builder.setLargeIcon(shown)
         val notification = builder
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setSmallIcon(R.drawable.ic_stat_saydesk)
+            .setColor(getColor(R.color.ic_launcher_background))
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setStyle(style)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .build()
         val id = 5000 + (System.currentTimeMillis() % 100000).toInt()
         manager.notify(id, notification)
         return true
+    }
+
+    /** Small enough for a notification, which travels between processes. */
+    private fun notificationPicture(jpeg: ByteArray): Bitmap? {
+        val look = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, look)
+        var part = 1
+        while (look.outWidth / part > 1024) part *= 2
+        return BitmapFactory.decodeByteArray(
+            jpeg,
+            0,
+            jpeg.size,
+            BitmapFactory.Options().apply { inSampleSize = part },
+        )
     }
 
     private fun hasPermission(permission: String): Boolean =

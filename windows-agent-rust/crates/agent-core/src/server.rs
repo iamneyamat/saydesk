@@ -10,9 +10,11 @@
 use crate::catalog;
 use crate::delivery::Begin;
 use crate::dispatcher::Dispatcher;
+use crate::files;
 use crate::protocol::*;
 use crate::secure::{self, Opener, Sealer};
 use crate::stream::{AdaptiveStream, StreamParams};
+use crate::video::{encode_frame, video_message, RateControl, VideoEvent, VideoWanted};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -52,17 +55,28 @@ fn hello_reply(dispatcher: &Dispatcher, pc_name: &str, state: PcState, encrypted
     // The phone resends unanswered commands only to a PC that knows ids.
     reply["acks"] = json!(true);
     reply["secure"] = json!(1);
+    reply["kx"] = json!(1);
+    // It can answer in Bangla (words.rs), and change that on the way.
+    reply["words"] = json!(1);
     // The router can give this PC a new address; the phone saves it.
     let port = dispatcher.lan_port();
     if let (true, Some(host)) = (port != 0, lan_ipv4()) {
         reply["lanHost"] = json!(host);
         reply["lanPort"] = json!(port);
+        // With this the phone can wake the PC at home.
+        if let Some(mac) = lan_mac() {
+            reply["lanMac"] = json!(mac);
+        }
     }
     // A phone paired on Wi-Fi learns the way in from outside too.
     if let (true, Some(url)) = (encrypted, dispatcher.relay_url()) {
         reply["relayUrl"] = json!(url);
     }
     reply.to_string()
+}
+
+fn reads_bangla(message: Option<&serde_json::Map<String, Value>>) -> bool {
+    message.and_then(|m| m.get("lang")).and_then(Value::as_str) == Some("bn")
 }
 
 #[derive(Clone)]
@@ -84,6 +98,9 @@ pub struct SessionConfig {
     pub source: &'static str,
     /// Pairing code, for the encrypted link.
     pub code: Option<String>,
+    /// Turns true when the phone has proved it knows the code. Until
+    /// then the reader takes only short messages.
+    pub let_in: Arc<AtomicBool>,
 }
 
 const NEEDS_NEW_PHONE_APP: &str =
@@ -96,6 +113,7 @@ async fn forward(
     mut from: mpsc::Receiver<Frame>,
     wire: mpsc::Sender<Frame>,
     sealer: Arc<tokio::sync::Mutex<Option<Sealer>>>,
+    bangla: Arc<AtomicBool>,
 ) {
     loop {
         let frame = tokio::select! {
@@ -104,6 +122,12 @@ async fn forward(
                 Some(frame) => frame,
                 None => break,
             },
+        };
+        let frame = match frame {
+            Frame::Text(text) if bangla.load(Ordering::Relaxed) => {
+                Frame::Text(crate::words::for_phone(text))
+            }
+            other => other,
         };
         let mut sealer = sealer.lock().await;
         let frame = match sealer.as_mut() {
@@ -133,7 +157,10 @@ pub async fn run_session(
     // brain questions, or count as a present phone.
     let (outbound, waiting) = mpsc::channel::<Frame>(OUTBOUND_CAPACITY);
     let sealer = Arc::new(tokio::sync::Mutex::new(None::<Sealer>));
-    let forwarder = tokio::spawn(forward(waiting, wire.clone(), sealer.clone()));
+    // The language the phone is set to.
+    let bangla = Arc::new(AtomicBool::new(false));
+    let forwarder =
+        tokio::spawn(forward(waiting, wire.clone(), sealer.clone(), bangla.clone()));
     let mut opener: Option<Opener> = None;
     let send = |frame: String| {
         let _ = outbound.try_send(Frame::Text(frame));
@@ -295,6 +322,7 @@ pub async fn run_session(
                     Some(frame) => {
                         if !authed {
                             authed = true;
+                            config.let_in.store(true, Ordering::SeqCst);
                             if let Some(hub) = dispatcher.hub() {
                                 if !matches!(config.auth, SessionAuth::PhoneAway) {
                                     hub.register_session(session_id, outbound.clone());
@@ -373,7 +401,14 @@ pub async fn run_session(
                     // Voice mic audio; unknown/malformed binary and
                     // frames for a stale session safe-drop (old-client
                     // compatible). Binary before auth also drops.
-                    if authed {
+                    if authed && data.starts_with(files::MAGIC) {
+                        if let Some((id, offset, bytes)) = files::read_piece(&data) {
+                            if let Some(answer) = dispatcher.files().take(id, offset, bytes) {
+                                file_news(&dispatcher, &answer);
+                                deliver(&outbound, answer.to_string()).await;
+                            }
+                        }
+                    } else if authed {
                         if let Some(vf) = crate::voice::VoiceFrame::decode(&data) {
                             if vf.kind == crate::voice::KIND_MIC
                                 && Some(vf.session_id) == voice_session
@@ -423,9 +458,14 @@ pub async fn run_session(
                         break; // one attempt per socket
                     }
                     authed = true;
+                    config.let_in.store(true, Ordering::SeqCst);
                     if let Some(hub) = dispatcher.hub() {
                         hub.register_session(session_id, outbound.clone());
                     }
+                }
+                bangla.store(reads_bangla(obj), Ordering::Relaxed);
+                if let (Some(hello), true) = (obj, opener.is_some()) {
+                    dispatcher.phones().arrived(session_id, hello, outbound.clone());
                 }
                 let state = dispatcher.platform().pc_state();
                 send(hello_reply(&dispatcher, &config.pc_name, state, opener.is_some()));
@@ -439,6 +479,7 @@ pub async fn run_session(
                 send(json!({"ok": false, "error": "unauthorized",
                             "message": "Pairing required."}).to_string());
             }
+            Some("language") => bangla.store(reads_bangla(obj), Ordering::Relaxed),
             Some("ping") => {
                 let id = obj.and_then(|o| o.get("id")).and_then(|v| v.as_str());
                 send(pong(id));
@@ -473,11 +514,18 @@ pub async fn run_session(
                     task.abort();
                 }
                 if params.enabled {
+                    let video = obj
+                        .filter(|o| o.get("video").and_then(|v| v.as_str()) == Some("h264"))
+                        .map(|o| {
+                            let number = |key| o.get(key).and_then(|v| v.as_i64());
+                            VideoWanted::clamped(number("fps"), number("maxWidth").or(number("width")))
+                        });
                     stream_task = Some(spawn_stream(
                         dispatcher.clone(),
                         outbound.clone(),
                         config.pc_name.clone(),
                         params,
+                        video,
                         voice_active_rx.clone(),
                     ));
                 }
@@ -647,6 +695,51 @@ pub async fn run_session(
                     queue(Job::Command(obj.cloned().unwrap_or_default()), ledger_id);
                 }
             }
+            Some(kind @ ("file_put" | "file_get" | "file_got" | "file_cancel")) => {
+                let Some(o) = obj else { continue };
+                let id = o.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if !dispatcher.gui_permission_enabled("files") {
+                    send(json!({"type": "file_failed", "id": id,
+                        "message": "Sending files is turned off in SayDesk on the PC."}).to_string());
+                    continue;
+                }
+                match kind {
+                    "file_put" => {
+                        send(dispatcher.files().put(o).to_string());
+                        if let Some(answer) = dispatcher.files().finish_if_empty(id) {
+                            file_news(&dispatcher, &answer);
+                            send(answer.to_string());
+                        }
+                    }
+                    "file_get" => {
+                        let offset = o.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let (dispatcher, outbound) = (dispatcher.clone(), outbound.clone());
+                        tokio::spawn(async move {
+                            let read = tokio::task::spawn_blocking(move || dispatcher.files().get(id, offset));
+                            let frame = match read.await {
+                                Ok(Ok(piece)) => Frame::Binary(piece),
+                                Ok(Err(answer)) => Frame::Text(answer.to_string()),
+                                Err(_) => return,
+                            };
+                            let _ = tokio::time::timeout(Duration::from_secs(20), outbound.send(frame)).await;
+                        });
+                    }
+                    "file_got" => dispatcher.files().got(id),
+                    _ => dispatcher.files().cancel(id),
+                }
+            }
+            Some("clipboard") => {
+                let text = obj.and_then(|o| o.get("text")).and_then(|v| v.as_str()).unwrap_or("");
+                if dispatcher.settings().clipboard_sync && dispatcher.clipboard().from_phone(text) {
+                    let mut params = Map::new();
+                    params.insert("text".into(), json!(text));
+                    let dispatcher = dispatcher.clone();
+                    tokio::spawn(async move {
+                        let stop = crate::platform::CancelToken::new();
+                        let _ = dispatcher.platform().execute("clipboard_set", &params, stop).await;
+                    });
+                }
+            }
             Some("settings_request") => {
                 send(json!({
                     "type": "settings",
@@ -728,6 +821,7 @@ pub async fn run_session(
     if let Some(hub) = dispatcher.hub() {
         hub.unregister_session(session_id);
     }
+    dispatcher.phones().left(session_id);
     if opener.is_some() {
         // The phone's next connection has new keys, so nothing more can
         // be read on this one. Results wait in the ledger instead.
@@ -742,13 +836,53 @@ pub async fn run_session(
 #[derive(Default)]
 struct Door {
     wrong: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    inside: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// One open connection; gives its place back when dropped.
+struct Place {
+    door: Arc<Door>,
+    who: IpAddr,
+    _seat: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut inside = self.door.inside.lock().unwrap();
+        if let Some(count) = inside.get_mut(&self.who) {
+            *count -= 1;
+            if *count == 0 {
+                inside.remove(&self.who);
+            }
+        }
+    }
 }
 
 const WRONG_CODES_ALLOWED: u32 = 10;
 const WAIT_AFTER_WRONG_CODES: Duration = Duration::from_secs(60);
 const MAX_OPEN_CONNECTIONS: usize = 48;
+/// A phone needs one, and a few more while it changes networks.
+const MAX_FROM_ONE_DEVICE: usize = 12;
+/// A hello is a few hundred bytes.
+const MAX_BEFORE_PAIRING: usize = 16 * 1024;
+/// For a whole HTTP request, headers and body.
+const HTTP_REQUEST_LIMIT: Duration = Duration::from_secs(15);
 
 impl Door {
+    fn enter(
+        self: &Arc<Self>,
+        who: IpAddr,
+        seats: &Arc<tokio::sync::Semaphore>,
+    ) -> Option<Place> {
+        let _seat = seats.clone().try_acquire_owned().ok()?;
+        let mut inside = self.inside.lock().unwrap();
+        let count = inside.entry(who).or_insert(0);
+        if *count >= MAX_FROM_ONE_DEVICE {
+            return None;
+        }
+        *count += 1;
+        Some(Place { door: self.clone(), who, _seat })
+    }
     fn must_wait(&self, who: IpAddr) -> bool {
         let mut wrong = self.wrong.lock().unwrap();
         wrong.retain(|_, (_, last)| last.elapsed() < WAIT_AFTER_WRONG_CODES);
@@ -779,6 +913,14 @@ fn phone_frame(result: &CommandResult) -> String {
         }
     }
     obj.to_string()
+}
+
+/// Tell the user at the PC that a file from the phone is there.
+fn file_news(dispatcher: &Dispatcher, answer: &Value) {
+    if answer["type"] == "file_saved" {
+        let word = |key: &str| answer[key].as_str().unwrap_or_default().to_string();
+        dispatcher.tell("file_from_phone", &format!("{} from your phone is in {}.", word("name"), word("folder")));
+    }
 }
 
 enum Job {
@@ -1098,15 +1240,126 @@ fn stream_params(msg_type: &str, obj: Option<&Map<String, Value>>) -> StreamPara
     )
 }
 
+/// The phone takes no taps on a picture older than 5 seconds.
+const UNCHANGED_EVERY: Duration = Duration::from_secs(2);
+
+/// The screen as video until the phone stops it. False = single
+/// pictures have to do.
+async fn send_video(
+    dispatcher: &Arc<Dispatcher>,
+    outbound: &mpsc::Sender<Frame>,
+    wanted: VideoWanted,
+    voice_active: &watch::Receiver<bool>,
+) -> bool {
+    /// The thread ends when the task that waits for it is stopped.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let _guard = StopOnDrop(stop.clone());
+    let (dispatcher, outbound) = (dispatcher.clone(), outbound.clone());
+    let voice_active = voice_active.clone();
+    let (done, ended) = tokio::sync::oneshot::channel();
+    // The encoder belongs to the thread that made it.
+    std::thread::spawn(move || {
+        let _ = done.send(film(&dispatcher, &outbound, wanted, &voice_active, &stop));
+    });
+    ended.await.unwrap_or(false)
+}
+
+fn film(
+    dispatcher: &Dispatcher,
+    outbound: &mpsc::Sender<Frame>,
+    wanted: VideoWanted,
+    voice_active: &watch::Receiver<bool>,
+    stop: &AtomicBool,
+) -> bool {
+    let Ok(mut video) = dispatcher.platform().open_video(wanted) else { return false };
+    let (width, height) = video.size();
+    let began = Instant::now();
+    let mut rate = RateControl::new(wanted.best_rate(), began);
+    let (mut sequence, mut fresh, mut told, mut hidden) = (0u32, true, false, false);
+    let mut last_sign = began;
+    while !stop.load(Ordering::SeqCst) && !outbound.is_closed() {
+        let started = Instant::now();
+        // A frame that waits would only make the picture late, and none
+        // may be left out: so nothing new is filmed meanwhile.
+        if outbound.max_capacity() - outbound.capacity() > 2 {
+            if let Some(rate) = rate.crowded(started) {
+                video.set_rate(rate);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        if let Some(rate) = rate.clear(started) {
+            video.set_rate(rate);
+        }
+        let Ok(privacy) = dispatcher.view_privacy() else { return false };
+        let mut pause = wanted.interval();
+        match video.next(&privacy, fresh) {
+            Ok(VideoEvent::Frame { key, data }) => {
+                if !told || hidden {
+                    let hello = video_message(width, height, wanted.fps);
+                    if outbound.try_send(Frame::Text(hello)).is_err() {
+                        return true;
+                    }
+                    (told, hidden) = (true, false);
+                }
+                let at = began.elapsed().as_millis() as u32;
+                let frame = encode_frame(key, sequence, at, &data);
+                sequence = sequence.wrapping_add(1);
+                // Without this frame the next ones cannot be shown.
+                fresh = outbound.try_send(Frame::Binary(frame)).is_err();
+                last_sign = started;
+            }
+            Ok(VideoEvent::Still) => {
+                if told && !hidden && last_sign.elapsed() >= UNCHANGED_EVERY {
+                    let at = began.elapsed().as_millis() as u32;
+                    let _ = outbound.try_send(Frame::Binary(encode_frame(false, sequence, at, &[])));
+                    last_sign = started;
+                }
+            }
+            Ok(VideoEvent::Hidden(reason)) => {
+                if !hidden {
+                    let _ = outbound.try_send(Frame::Text(stream_frame(
+                        width, height, wanted.fps, 0, true, Some(reason.as_str()), "",
+                    )));
+                }
+                (hidden, fresh) = (true, true);
+                pause = Duration::from_millis(300);
+            }
+            Err(_) => return false,
+        }
+        if *voice_active.borrow() {
+            // The relay carries 1800 messages a minute, and the voice
+            // needs 1500 of them.
+            pause = pause.max(Duration::from_millis(250));
+        }
+        std::thread::sleep(pause.saturating_sub(started.elapsed()));
+    }
+    true
+}
+
 fn spawn_stream(
     dispatcher: Arc<Dispatcher>,
     outbound: mpsc::Sender<Frame>,
     pc_name: String,
     params: StreamParams,
+    video: Option<VideoWanted>,
     voice_active: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use base64::Engine;
+        if let Some(wanted) = video {
+            if send_video(&dispatcher, &outbound, wanted, &voice_active).await {
+                return;
+            }
+            // No video here, or no screen to film (the PC is locked):
+            // the pictures below show it, or tell why not.
+        }
         let mut adaptive = AdaptiveStream::new(params);
         loop {
             if outbound.is_closed() {
@@ -1211,7 +1464,7 @@ pub async fn start_server(
                             if door.must_wait(peer.ip()) {
                                 continue;
                             }
-                            let Ok(place) = places.clone().try_acquire_owned() else {
+                            let Some(place) = door.enter(peer.ip(), &places) else {
                                 dispatcher.log_connection("wifi_full", "Too many open connections.");
                                 continue;
                             };
@@ -1243,7 +1496,7 @@ pub async fn start_server(
 
 /// Returns true when a wrong pairing code was used.
 async fn handle_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     dispatcher: Arc<Dispatcher>,
     token: Arc<Option<String>>,
     pc_name: Arc<String>,
@@ -1279,13 +1532,23 @@ async fn handle_connection(
         // only the hello message can carry it.
         let route = path.split('?').next().unwrap_or("/");
         if route != "/" && route != "/ws" {
-            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await;
+            refuse_upgrade(stream, n, "404 Not Found").await;
             return false;
         }
-        let ws = match tokio_tungstenite::accept_async(stream).await {
-            Ok(ws) => ws,
-            Err(_) => return false,
+        // The phone app never sends an Origin; a browser always does, so
+        // this is a web page trying to reach the PC.
+        if head.lines().any(|line| line.starts_with("origin:")) {
+            refuse_upgrade(stream, n, "403 Forbidden").await;
+            return false;
+        }
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_WS_MESSAGE_BYTES + 1024))
+            .max_frame_size(Some(MAX_WS_MESSAGE_BYTES + 1024));
+        let opening = tokio_tungstenite::accept_async_with_config(stream, Some(limits));
+        let Ok(Ok(ws)) = tokio::time::timeout(HTTP_REQUEST_LIMIT, opening).await else {
+            return false;
         };
+        let let_in = Arc::new(AtomicBool::new(false));
         let (mut sink, mut source) = ws.split();
         let (in_tx, in_rx) = mpsc::channel::<Frame>(64);
         let (out_tx, mut out_rx) = mpsc::channel::<Frame>(WIRE_CAPACITY);
@@ -1304,6 +1567,7 @@ async fn handle_connection(
                 pc_name: (*pc_name).clone(),
                 source: "phone",
                 code: (*token).clone(),
+                let_in: let_in.clone(),
             },
         ));
         let writer = tokio::spawn(async move {
@@ -1337,6 +1601,12 @@ async fn handle_connection(
                     break;
                 }
             };
+            if message.as_ref().is_ok_and(|m| m.len() > MAX_BEFORE_PAIRING)
+                && !let_in.load(Ordering::SeqCst)
+            {
+                why = "it sent far too much before pairing";
+                break;
+            }
             match message {
                 Ok(Message::Text(text)) => {
                     if in_tx.send(Frame::Text(text.to_string())).await.is_err() {
@@ -1367,39 +1637,34 @@ async fn handle_connection(
     }
 }
 
-/// Returns true when a wrong pairing code was used.
-async fn handle_http(
-    mut stream: TcpStream,
-    dispatcher: Arc<Dispatcher>,
-    token: Arc<Option<String>>,
-    pc_name: Arc<String>,
-) -> bool {
+/// Says no to an upgrade whose first `peeked` bytes were only looked at.
+/// They are read first: closing with unread bytes makes Windows reset the
+/// connection, and the other side would never see the answer.
+async fn refuse_upgrade(mut stream: TcpStream, peeked: usize, status: &str) {
+    let mut seen = vec![0u8; peeked];
+    let _ = stream.read_exact(&mut seen).await;
+    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Headers, then as much body as Content-Length says (1 MB at most).
+async fn read_http(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
-    // Read headers, then body per Content-Length (cap ~1 MB).
-    let header_end;
-    loop {
+    let header_end = loop {
         match stream.read(&mut chunk).await {
-            Ok(0) => return false,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-                    header_end = pos + 4;
-                    break;
-                }
-                if buf.len() > 64 * 1024 {
-                    return false;
-                }
-            }
-            Err(_) => return false,
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => return None,
         }
-    }
+        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+    };
     let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = headers.lines();
-    let request_line = lines.next().unwrap_or("").to_string();
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("/").to_string();
     let content_length: usize = headers
         .lines()
         .find_map(|l| {
@@ -1408,17 +1673,33 @@ async fn handle_http(
                 .then(|| v.trim().parse().ok())
                 .flatten()
         })
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(MAX_WS_MESSAGE_BYTES);
     let mut body = buf[header_end..].to_vec();
-    while body.len() < content_length && body.len() <= MAX_WS_MESSAGE_BYTES {
+    while body.len() < content_length {
         match stream.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(_) => break,
+            Ok(n) if n > 0 => body.extend_from_slice(&chunk[..n]),
+            _ => break,
         }
     }
-    body.truncate(content_length.min(MAX_WS_MESSAGE_BYTES));
+    body.truncate(content_length);
+    Some((headers, body))
+}
 
+/// Returns true when a wrong pairing code was used.
+async fn handle_http(
+    mut stream: TcpStream,
+    dispatcher: Arc<Dispatcher>,
+    token: Arc<Option<String>>,
+    pc_name: Arc<String>,
+) -> bool {
+    let request = tokio::time::timeout(HTTP_REQUEST_LIMIT, read_http(&mut stream)).await;
+    let Ok(Some((headers, body))) = request else { return false };
+    let mut lines = headers.lines();
+    let request_line = lines.next().unwrap_or("").to_string();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
     let route = path.split('?').next().unwrap_or("/");
     let mut wrong_code = false;
 

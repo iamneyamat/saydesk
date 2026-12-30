@@ -1,6 +1,6 @@
 //! Structured command catalog: the 25 v1 commands (same names/params)
 //! plus v2 housekeeping, keyboard-shortcut, timer, undo, usage,
-//! screen-record, follow-up and demo commands (73 in all).
+//! screen-record, follow-up, demo and file commands (79 in all).
 //! Served by `help` and `GET /commands`.
 //! Descriptions are English (v2 UI); examples keep the spoken forms.
 
@@ -49,7 +49,7 @@ pub const CATALOG: &[CatalogEntry] = &[
     e("open_app", "Open an app by name", "chrome খোলো / open notepad", "name"),
     e("open_folder", "Open a folder", "downloads ফোল্ডার খোলো", "path (name or full path)"),
     e("search_file", "Search files by name", "report.pdf খোঁজো", "query, maxResults?"),
-    e("screenshot", "Screenshot (base64)", "স্ক্রিনশট নাও", "format? jpeg|png, quality?, maxWidth?, monitor? all|primary"),
+    e("screenshot", "Take a picture of the screen", "স্ক্রিনশট নাও", "format? jpeg|png, quality?, maxWidth?, monitor? all|primary"),
     e("volume", "Volume up/down/mute", "শব্দ বাড়াও / volume 50", "action up|down|set|mute|unmute|get, level?, amount?"),
     gated("sleep", "Put the PC to sleep", "sleep দাও", "—"),
     gated("lock", "Lock the screen", "PC lock করো", "—"),
@@ -63,6 +63,11 @@ pub const CATALOG: &[CatalogEntry] = &[
     dangerous("mouse_click", "Click the mouse", "click 500 300", "button? left|right|middle, x?, y?, double?, toX? toY? (drag there)"),
     e("mouse_scroll", "Scroll", "scroll down / বামে scroll করো / মাঝখানে scroll করো", "amount (positive = up/right), axis? vertical|horizontal, at? center"),
     dangerous("vision_click", "Find something on screen by its name or look and click it (asks yes/no first when it deletes, sends or pays)", "Save button-এ click করো", "target, button? left|right|middle, double?"),
+    e("click_path", "Go through menus or nested options one after the other and press the last one", "File > Save as > PNG picture", "path (names in order), button? left|right for the last one"),
+    e("list_screen", "List what can be pressed or written in now, with numbers and exact names", "স্ক্রিনে কী কী আছে বলো", "about? (words to look for)"),
+    e("draw_picture", "Draw a picture made of lines, in Paint, in the open drawing app, or over the screen", "একটা বিড়াল আঁকো / draw a cat in Paint", "what, where? screen|paint|app, svg? (only lines, on a 0-1000 grid)"),
+    e("saydesk_off", "Switch SayDesk itself off: it stops everything, closes its windows and waits only to be called", "SayDesk বন্ধ হও / SayDesk stop", "—"),
+    e("saydesk_on", "Switch SayDesk on again", "SayDesk চালু হও / open SayDesk", "—"),
     e("type_text", "Type text (Bangla included)", "লেখো: আসসালামু আলাইকুম", "text, into? (the box to click first), enter? true"),
     e("key_press", "Press a key or combo", "—", "keys like ctrl+c, alt+tab, win"),
     e("routine_list", "List automatic routines", "রুটিন তালিকা", "—"),
@@ -124,6 +129,7 @@ pub const CATALOG: &[CatalogEntry] = &[
     e("screen_record", "Record the screen to a video file on this PC (needs ffmpeg; max 60 seconds)", "record 5 / ৫ সেকেন্ড record করো / stop recording", "seconds?, action? start|stop"),
     e("repeat_last", "Do the last scroll, volume or zoom again (or the other way)", "আরেকটু / a little more / আবার / less", "direction? more|less"),
     e("demo", "Try a demo: a sample plan is shown, nothing is done and no AI is used", "demo / try demo / demo দেখাও", "—"),
+    e("send_file", "Send a file from the PC to your phone", "send the latest pdf to my phone / শেষ ছবিটা ফোনে পাঠাও", "query (name, kind or \"latest\"), path?"),
 ];
 
 pub fn entry(name: &str) -> Option<&'static CatalogEntry> {
@@ -158,8 +164,8 @@ mod tests {
     fn catalog_has_v1_25_plus_housekeeping() {
         // 25 v1 + 17 housekeeping + 3 timer + 23 shortcut
         // + undo_last + usage_status + screen_record
-        // + repeat_last + demo.
-        assert_eq!(CATALOG.len(), 73);
+        // + repeat_last + demo + 3 for exact places and pictures.
+        assert_eq!(CATALOG.len(), 79);
         for name in ["vision_click", "mouse_scroll", "empty_recycle_bin",
                      "restart_pc", "shutdown_pc", "empty_temp_files",
                      "timer_set", "timer_list", "timer_cancel",

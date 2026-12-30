@@ -49,6 +49,39 @@ pub fn monitors() -> Vec<MonitorInfo> {
 /// Copy one part of the screen. Fails while the PC is locked or a
 /// Windows security prompt covers the screen.
 pub fn grab(rect: (i64, i64, i64, i64)) -> Result<image::RgbImage, CmdError> {
+    with_pixels(rect, true, |bgrx, width, height| {
+        let mut rgb = Vec::with_capacity(bgrx.len() / 4 * 3);
+        for p in bgrx.chunks_exact(4) {
+            rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+        image::RgbImage::from_raw(width, height, rgb)
+    })
+}
+
+/// A small grey copy, only for "did anything change?". It takes every
+/// second or third pixel as it is, so a thin line stays sharp.
+pub fn glance(rect: (i64, i64, i64, i64)) -> Result<image::GrayImage, CmdError> {
+    with_pixels(rect, false, |bgrx, width, height| {
+        let step = (width as usize).div_ceil(1000).max(1);
+        let (w, h) = (width as usize / step, height as usize / step);
+        let mut gray = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let line = &bgrx[y * step * width as usize * 4..][..width as usize * 4];
+            gray.extend(line.chunks_exact(4 * step).take(w).map(|p| {
+                ((p[0] as u32 * 29 + p[1] as u32 * 150 + p[2] as u32 * 77) >> 8) as u8
+            }));
+        }
+        image::GrayImage::from_raw(w as u32, h as u32, gray)
+    })
+}
+
+/// `blt_layers`: ask for see-through windows too. That makes the mouse
+/// pointer blink, so the quick look goes without.
+fn with_pixels<T>(
+    rect: (i64, i64, i64, i64),
+    blt_layers: bool,
+    read: impl FnOnce(&[u8], u32, u32) -> Option<T>,
+) -> Result<T, CmdError> {
     let failed = || {
         CmdError::new(
             "capture_failed",
@@ -59,6 +92,14 @@ pub fn grab(rect: (i64, i64, i64, i64)) -> Result<image::RgbImage, CmdError> {
     if width <= 0 || height <= 0 || width > 32_000 || height > 32_000 {
         return Err(failed());
     }
+    let mut read = Some(read);
+    let quick = crate::win_duplicate::look(rect, |bgrx, _| {
+        read.take().and_then(|read| read(bgrx, width as u32, height as u32))
+    });
+    if let Some(picture) = quick {
+        return picture.ok_or_else(failed);
+    }
+    let Some(read) = read else { return Err(failed()) };
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -85,16 +126,13 @@ pub fn grab(rect: (i64, i64, i64, i64)) -> Result<image::RgbImage, CmdError> {
         if let Ok(bitmap) = bitmap {
             let before = SelectObject(memory, HGDIOBJ(bitmap.0));
             let copied = BitBlt(
-                memory, 0, 0, width, height, Some(screen), left, top, SRCCOPY | CAPTUREBLT,
+                memory, 0, 0, width, height, Some(screen), left, top,
+                if blt_layers { SRCCOPY | CAPTUREBLT } else { SRCCOPY },
             );
             if copied.is_ok() && !bits.is_null() {
                 let count = width as usize * height as usize;
                 let bgrx = std::slice::from_raw_parts(bits as *const u8, count * 4);
-                let mut rgb = Vec::with_capacity(count * 3);
-                for p in bgrx.chunks_exact(4) {
-                    rgb.extend_from_slice(&[p[2], p[1], p[0]]);
-                }
-                picture = image::RgbImage::from_raw(width as u32, height as u32, rgb);
+                picture = read(bgrx, width as u32, height as u32);
             }
             SelectObject(memory, before);
             let _ = DeleteObject(HGDIOBJ(bitmap.0));

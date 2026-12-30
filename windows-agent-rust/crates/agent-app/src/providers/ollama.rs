@@ -29,7 +29,6 @@ pub struct OllamaStatus {
     /// The `ollama` program on this PC, if installed.
     pub binary: Option<PathBuf>,
     pub running: bool,
-    pub version: Option<String>,
     pub models: Vec<OllamaModel>,
 }
 
@@ -41,7 +40,7 @@ impl OllamaStatus {
     pub fn line(&self) -> String {
         if self.running {
             if self.models.is_empty() {
-                "Ollama is running, but no model is downloaded yet. Press Download recommended model."
+                "Ollama is running, but no model is downloaded yet. Press Download a model."
                     .to_string()
             } else {
                 let names: Vec<String> = self
@@ -58,7 +57,7 @@ impl OllamaStatus {
                 format!("Ollama is ready. Models: {}", names.join(", "))
             }
         } else if self.binary.is_some() {
-            "Ollama is installed but not running. Press Check again and SayDesk will start it."
+            "Ollama is installed but not running. Press Look again and SayDesk starts it."
                 .to_string()
         } else {
             guidance()
@@ -68,7 +67,7 @@ impl OllamaStatus {
 
 pub fn guidance() -> String {
     format!(
-        "Ollama was not found on this PC. Install it free from {} , then come back and press Check. SayDesk does not bundle a multi-GB model inside the app; Ollama downloads {} (about 3 GB) once, only when you press the button.",
+        "Ollama was not found on this PC. Install it free from {} , then come back and press Look again. SayDesk does not bundle a multi-GB model inside the app; Ollama downloads {} (about 3 GB) once, only when you press the button.",
         super::OLLAMA_URL,
         RECOMMENDED_MODEL
     )
@@ -107,13 +106,7 @@ pub fn detect(timeout: Duration) -> OllamaStatus {
         }
         None => (false, Vec::new()),
     };
-    let version = if running {
-        get_json("/api/version", timeout)
-            .and_then(|v| v["version"].as_str().map(|s| s.to_string()))
-    } else {
-        None
-    };
-    OllamaStatus { binary, running, version, models }
+    OllamaStatus { binary, running, models }
 }
 
 /// Model names when Ollama is running with at least one model.
@@ -175,7 +168,7 @@ pub fn ensure_running(on_status: &dyn Fn(&str)) -> Result<OllamaStatus, String> 
         cmd.creation_flags(0x0800_0000);
     }
     cmd.spawn()
-        .map_err(|_| "Ollama is installed but could not be started. Open Ollama yourself, then press Check again.".to_string())?;
+        .map_err(|_| "Ollama is installed but could not be started. Open Ollama yourself, then press Look again.".to_string())?;
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(500));
         let status = detect(Duration::from_millis(800));
@@ -183,7 +176,7 @@ pub fn ensure_running(on_status: &dyn Fn(&str)) -> Result<OllamaStatus, String> 
             return Ok(status);
         }
     }
-    Err("Ollama was started but did not answer within 15 seconds. Open Ollama yourself, wait a moment, then press Check again.".into())
+    Err("Ollama was started but did not answer within 15 seconds. Open Ollama yourself, wait a moment, then press Look again.".into())
 }
 
 /// Check button behavior: start Ollama if needed, then report.
@@ -262,7 +255,7 @@ pub fn pull_model(model: &str, on_progress: &dyn Fn(&str)) -> Result<String, Str
         ))
     } else {
         Err(format!(
-            "The download finished but {model} is not in Ollama's model list. Press Check to see what Ollama has, then try again."
+            "The download finished but {model} is not in Ollama's model list. Press Look again to see what Ollama has, then try again."
         ))
     }
 }
@@ -294,13 +287,12 @@ mod tests {
 
     #[test]
     fn status_lines_are_honest() {
-        let absent = OllamaStatus { binary: None, running: false, version: None, models: vec![] };
+        let absent = OllamaStatus { binary: None, running: false, models: vec![] };
         assert!(absent.line().contains("ollama.com/download"));
         assert!(absent.line().contains("only when you press"));
         let empty = OllamaStatus {
             binary: Some(PathBuf::from("ollama")),
             running: true,
-            version: Some("0.0".into()),
             models: vec![],
         };
         assert!(empty.line().contains("no model is downloaded yet"));

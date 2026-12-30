@@ -20,6 +20,12 @@ class PhoneWire {
 
   final String code;
 
+  /// Who this phone is, told to the PC inside the encrypted hello.
+  static Map<String, Object?> identity = const {};
+
+  /// The language this phone shows; the PC answers in it.
+  static String language = 'en';
+
   /// The first message for a PC that is not known to encrypt.
   final Map<String, Object?> plainHello;
 
@@ -28,7 +34,7 @@ class PhoneWire {
   final void Function(PcEvent event) emit;
 
   bool _mustEncrypt;
-  String _nonce = '';
+  LinkOffer? _offer;
   SecureLink? _link;
   int _unreadable = 0;
 
@@ -41,12 +47,19 @@ class PhoneWire {
     _link = null;
     _unreadable = 0;
     if (!_mustEncrypt) {
-      write(jsonEncode(plainHello));
+      write(jsonEncode({...plainHello, 'lang': language}));
       return;
     }
-    _nonce = newLinkNonce();
+    final offer = _offer = LinkOffer();
     // "type" must come first: the PC looks at the start of the text.
-    write(jsonEncode({'type': 'secure_hello', 'v': 1, 'n': _nonce}));
+    write(
+      jsonEncode({
+        'type': 'secure_hello',
+        'v': 1,
+        'n': offer.nonce,
+        'k': offer.publicKey,
+      }),
+    );
   }
 
   bool sendText(Map<String, Object?> message) {
@@ -65,13 +78,15 @@ class PhoneWire {
       final small = _object(raw);
       switch (small?['type']) {
         case 'secure_ready' when _mustEncrypt && _link == null:
-          _link = SecureLink.fromReady(code, _nonce, small!);
+          _link = SecureLink.fromReady(code, _offer!, small!);
           if (_link != null) {
             sendText({
               'type': 'hello',
               'app': 'remote-pc-agent',
               'role': 'phone',
               'version': appVersion,
+              'lang': language,
+              ...identity,
             });
           }
           return;
@@ -98,7 +113,8 @@ class PhoneWire {
       start();
       return;
     }
-    if (event != null) emit(event);
+    // A new code counts only when it came encrypted.
+    if (event != null && event is! CodeChanged) emit(event);
   }
 
   void onBinary(Uint8List data) {
@@ -110,6 +126,12 @@ class PhoneWire {
       case String text:
         _unreadable = 0;
         final event = decodePcMessage(text);
+        if (event is HelloAck && event.exchangesKeys && _link!.lasting) {
+          // The PC can exchange keys, yet its key never came: someone
+          // on the way took it out. Say nothing more on this link.
+          _link = null;
+          return;
+        }
         if (event != null) emit(event);
       case Uint8List audio:
         _unreadable = 0;

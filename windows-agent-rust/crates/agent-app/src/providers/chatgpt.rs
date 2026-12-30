@@ -381,6 +381,7 @@ fn callback_waits_for_storage_result() {
 }
 
 fn reply(stream: &mut std::net::TcpStream, status: u16, message: &str) {
+    let message = crate::language::say(message);
     let body = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>SayDesk</title></head>\
          <body style=\"font-family:sans-serif;padding:40px\"><h2>SayDesk</h2><p>{message}</p></body></html>"
@@ -687,7 +688,7 @@ fn fresh_record(store: &Arc<dyn SecretStore>, force: bool) -> Result<ChatGptReco
     let before = saved_record(store).map(|r| r.access_token);
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let record = saved_record(store)
-        .ok_or("ChatGPT is not connected. Press Continue with ChatGPT first.")?;
+        .ok_or("ChatGPT is not connected. Press Sign in with ChatGPT first.")?;
     if !record.plan_usage_enabled() {
         return Err("ChatGPT plan use is not turned on for this app.".into());
     }
@@ -738,7 +739,10 @@ fn read_answer(reader: impl BufRead) -> Result<String, String> {
         let Some(data) = line.strip_prefix("data:") else { continue };
         let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim()) else { continue };
         match event["type"].as_str().unwrap_or("") {
-            "response.output_text.delta" => text.push_str(event["delta"].as_str().unwrap_or("")),
+            "response.output_text.delta" => {
+                text.push_str(event["delta"].as_str().unwrap_or(""));
+                super::listen::heard(&text);
+            }
             "response.completed" => {
                 return match text.trim() {
                     "" => Err("ChatGPT gave no answer. Please try again.".into()),

@@ -32,6 +32,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.neyamat.remote_pc_agent.MainActivity
 import com.neyamat.remote_pc_agent.R
+import com.neyamat.remote_pc_agent.Words
 import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
@@ -71,6 +72,8 @@ class OverlayService : Service(), AudioEngine.Listener {
     private lateinit var windowManager: WindowManager
     private lateinit var audio: AudioEngine
 
+    private lateinit var words: Words
+
     private var mode: Mode = Mode.BUBBLE
     private var armedBeforeTalk = false
     private var connectedToPc = false
@@ -85,6 +88,11 @@ class OverlayService : Service(), AudioEngine.Listener {
     private var brainState: String = "idle"
     private var brainMessage: String? = null
 
+    // The user's voice goes out as silence until the talk ends. Not
+    // while the phone's own speech service has the microphone.
+    @Volatile private var muted = false
+    private var phoneListens = false
+
     // A question from the PC that waits for the user. Yes/no is
     // answered right here; an open one needs the app's keyboard.
     private var question: String? = null
@@ -92,7 +100,7 @@ class OverlayService : Service(), AudioEngine.Listener {
 
     // Bubble window
     private var rootView: FrameLayout? = null
-    private var bubbleView: MascotBubble? = null
+    private var bubbleView: FloatingButton? = null
     private var panelView: LinearLayout? = null
     private var panelTitle: TextView? = null
     private var panelDetail: TextView? = null
@@ -101,6 +109,7 @@ class OverlayService : Service(), AudioEngine.Listener {
     private var panelMainRow: View? = null
     private var panelTalkButton: View? = null
     private var panelStopTalkButton: View? = null
+    private var panelMuteButton: TextView? = null
     private var panelJobRow: View? = null
     private var panelPauseButton: TextView? = null
     private var panelListenButton: TextView? = null
@@ -132,6 +141,7 @@ class OverlayService : Service(), AudioEngine.Listener {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        words = Words.of(this)
         audio = AudioEngine(this)
         audio.listener = this
         // Dart may have reported the PC connection before this
@@ -182,7 +192,10 @@ class OverlayService : Service(), AudioEngine.Listener {
 
     fun showBubble() {
         if (!Settings.canDrawOverlays(this)) {
-            errorText = "Allow \"Display over other apps\" first."
+            errorText = words.say(
+                "Allow \"Display over other apps\" first.",
+                "আগে \"Display over other apps\" চালু করুন।",
+            )
             emitState("stateChanged")
             scheduleStopIfNothingToShow()
             return
@@ -199,7 +212,7 @@ class OverlayService : Service(), AudioEngine.Listener {
     fun armAlwaysListening() {
         ensureBubble()
         if (!hasMicPermission()) {
-            errorText = "Allow the microphone first."
+            errorText = words.say("Allow the microphone first.", "আগে mic-এর permission দিন।")
             updateUi()
             emitState("stateChanged")
             scheduleStopIfNothingToShow()
@@ -244,7 +257,7 @@ class OverlayService : Service(), AudioEngine.Listener {
         ensureBubble()
         if (mode == Mode.CONNECTING || mode == Mode.TALKING) return
         if (!hasMicPermission()) {
-            errorText = "Allow the microphone first."
+            errorText = words.say("Allow the microphone first.", "আগে mic-এর permission দিন।")
             expanded = true
             updateUi()
             emitState("stateChanged")
@@ -252,7 +265,7 @@ class OverlayService : Service(), AudioEngine.Listener {
             return
         }
         if (!OverlayBridge.dartConnected) {
-            errorText = "Open the app and connect to your PC first."
+            errorText = words.say("Open the app and connect to your PC first.", "আগে app খুলে PC-র সাথে connect করুন।")
             expanded = true
             updateUi()
             emitState("stateChanged")
@@ -265,6 +278,11 @@ class OverlayService : Service(), AudioEngine.Listener {
         }
         beginConnecting()
         emitState("talkRequested")
+    }
+
+    fun setMuted(on: Boolean) {
+        muted = on && !phoneListens && (mode == Mode.CONNECTING || mode == Mode.TALKING)
+        updateUi()
     }
 
     fun stopTalk(notifyDart: Boolean) {
@@ -291,6 +309,19 @@ class OverlayService : Service(), AudioEngine.Listener {
         map["mode"] = "off"
         map["event"] = "stateChanged"
         OverlayBridge.emit(map)
+    }
+
+    /** The window is built once, so it is made anew in the other language. */
+    fun languageChanged() {
+        words = Words.of(this)
+        createNotificationChannel()
+        mainHandler.post {
+            if (rootView != null) {
+                removeBubble()
+                ensureBubble()
+            }
+            updateUi()
+        }
     }
 
     fun setConnectionStatus(connected: Boolean, name: String?) {
@@ -382,6 +413,8 @@ class OverlayService : Service(), AudioEngine.Listener {
         cancelConnectTimeout()
         audio.stopCapture()
         mode = Mode.TALKING
+        muted = false
+        phoneListens = true
         pcVoiceState = "listening"
         lastTranscript = ""
         errorText = null
@@ -416,7 +449,7 @@ class OverlayService : Service(), AudioEngine.Listener {
     }
 
     fun onVoiceTranscript(role: String, text: String) {
-        lastTranscript = if (role == "assistant") "PC: $text" else "You: $text"
+        lastTranscript = if (role == "assistant") "PC: $text" else words.say("You: $text", "আপনি: $text")
         updateUi()
     }
 
@@ -450,12 +483,15 @@ class OverlayService : Service(), AudioEngine.Listener {
         "errorText" to errorText,
         "brainState" to brainState,
         "notchAvoid" to notchAvoid(),
+        "muted" to muted,
     )
 
     // --- Session plumbing ---
 
     private fun beginConnecting() {
         mode = Mode.CONNECTING
+        muted = false
+        phoneListens = false
         sessionStartedMs = System.currentTimeMillis()
         lastSpeechMs = sessionStartedMs
         pcVoiceState = null
@@ -468,9 +504,10 @@ class OverlayService : Service(), AudioEngine.Listener {
                 // Dart has its own 6 s timer; this is the backstop
                 // for when the Flutter engine is gone.
                 endSession()
-                errorText =
-                    "The PC did not start voice. Open the app, check " +
-                        "the connection, and check the Gemini key on the PC."
+                errorText = words.say(
+                    "The PC did not start voice. Check the connection and the Gemini key on the PC.",
+                    "PC-তে voice চালু হয়নি। Connection আর PC-র Gemini key ঠিক আছে কিনা দেখুন।",
+                )
                 expanded = true
                 updateUi()
                 emitState("stateChanged")
@@ -483,6 +520,8 @@ class OverlayService : Service(), AudioEngine.Listener {
     /** Back to armed (if always listening) or plain bubble. */
     private fun endSession() {
         cancelConnectTimeout()
+        muted = false
+        phoneListens = false
         audio.flushPlayback()
         audio.stopPlayback()
         audio.endCommunicationMode()
@@ -536,9 +575,10 @@ class OverlayService : Service(), AudioEngine.Listener {
             updateForeground()
         } catch (e: SecurityException) {
             mode = previousMode
-            errorText =
-                "Android blocked the microphone service. Open the app " +
-                    "and turn listening on from inside the app."
+            errorText = words.say(
+                "Android does not allow the microphone from here. Open the app and turn listening on there.",
+                "Android এখান থেকে mic চালু করতে দিচ্ছে না। App খুলে ওখান থেকে চালু করুন।",
+            )
             expanded = true
             updateUi()
             emitState("stateChanged")
@@ -556,6 +596,15 @@ class OverlayService : Service(), AudioEngine.Listener {
 
     override fun onMicChunk(pcm: ByteArray, rms: Double) {
         val now = System.currentTimeMillis()
+        if (muted) {
+            // Silence goes out, and nothing said here counts: it does
+            // not talk over the reply, and it does not end the talk.
+            bubbleView?.level = 0f
+            lastSpeechMs = now
+            bargeInChunks = 0
+            OverlayBridge.sendMicChunk(ByteArray(pcm.size))
+            return
+        }
         bubbleView?.level = (rms / 6000.0).coerceIn(0.0, 1.0).toFloat()
         when (mode) {
             Mode.BUBBLE -> Unit // capture should be off
@@ -728,7 +777,7 @@ class OverlayService : Service(), AudioEngine.Listener {
             windowManager.addView(root, params)
         } catch (e: Exception) {
             rootView = null
-            errorText = "The floating button could not be shown."
+            errorText = words.say("The floating button could not be shown.", "Button-টা দেখানো গেল না।")
             return
         }
         clampToSafeArea(snapToEdge = false)
@@ -748,9 +797,9 @@ class OverlayService : Service(), AudioEngine.Listener {
         }
     }
 
-    private fun buildBubbleView(): MascotBubble {
+    private fun buildBubbleView(): FloatingButton {
         val size = dp(BUBBLE_SIZE_DP)
-        val bubble = MascotBubble(this)
+        val bubble = FloatingButton(this)
         bubble.layoutParams = FrameLayout.LayoutParams(size, size)
         attachDrag(bubble, isBubble = true)
         return bubble
@@ -767,23 +816,23 @@ class OverlayService : Service(), AudioEngine.Listener {
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
         val face = ImageView(this)
-        face.setImageResource(R.drawable.mascot)
-        header.addView(face, LinearLayout.LayoutParams(dp(66), dp(44)))
-        val words = LinearLayout(this)
-        words.orientation = LinearLayout.VERTICAL
+        face.setImageResource(R.drawable.ic_stat_saydesk)
+        header.addView(face, LinearLayout.LayoutParams(dp(28), dp(28)))
+        val texts = LinearLayout(this)
+        texts.orientation = LinearLayout.VERTICAL
         val title = TextView(this)
         title.textSize = 16f
         title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        words.addView(title)
+        texts.addView(title)
         val detail = TextView(this)
         detail.textSize = 14f
-        detail.setTextColor(Ink.dim)
+        detail.setTextColor(Shade.dim)
         detail.maxLines = 12
         detail.ellipsize = TextUtils.TruncateAt.END
-        words.addView(detail)
+        texts.addView(detail)
         val wordsParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         wordsParams.marginStart = dp(12)
-        header.addView(words, wordsParams)
+        header.addView(texts, wordsParams)
         panel.addView(header)
         panelTitle = title
         panelDetail = detail
@@ -791,32 +840,38 @@ class OverlayService : Service(), AudioEngine.Listener {
 
         // Yes/no about a risky action. The safe answer is the easy one.
         val ask = buttonRow(panel)
-        ask.addView(panelButton(PanelButton.Kind.STOP, "Yes, do it") { answerQuestion("confirmYes") }, weighted())
-        ask.addView(panelButton(PanelButton.Kind.MAIN, "No") { answerQuestion("confirmNo") }, weighted(dp(8)))
+        ask.addView(panelButton(PanelButton.Kind.STOP, words.say("Yes, do it", "হ্যাঁ, করো")) { answerQuestion("confirmYes") }, weighted())
+        ask.addView(panelButton(PanelButton.Kind.MAIN, words.say("No", "না")) { answerQuestion("confirmNo") }, weighted(dp(8)))
         panelAskRow = ask
         // An open question needs the keyboard, which is in the app.
         val answer = buttonRow(panel)
-        answer.addView(panelButton(PanelButton.Kind.MAIN, "Answer in the app") { openApp() }, weighted())
+        answer.addView(panelButton(PanelButton.Kind.MAIN, words.say("Answer in the app", "App-এ উত্তর দিন")) { openApp() }, weighted())
         panelAnswerRow = answer
 
         val main = buttonRow(panel)
-        val talk = panelButton(PanelButton.Kind.MAIN, "Talk") { startTalk(fromTap = true) }
+        val talk = panelButton(PanelButton.Kind.MAIN, words.say("Talk", "কথা বলুন")) { startTalk(fromTap = true) }
         main.addView(talk, weighted())
         panelTalkButton = talk
-        val quiet = panelButton(PanelButton.Kind.QUIET, "Stop listening") { stopTalk(notifyDart = true) }
+        val quiet = panelButton(PanelButton.Kind.QUIET, words.say("Stop listening", "কথা শেষ")) { stopTalk(notifyDart = true) }
         main.addView(quiet, weighted())
         panelStopTalkButton = quiet
+        val mute = panelButton(PanelButton.Kind.QUIET, "") {
+            setMuted(!muted)
+            emitState("muteChanged")
+        }
+        main.addView(mute, weighted(dp(8)))
+        panelMuteButton = mute
         panelMainRow = main
 
         val job = buttonRow(panel)
-        val pause = panelButton(PanelButton.Kind.QUIET, "Pause") {
+        val pause = panelButton(PanelButton.Kind.QUIET, words.say("Pause", "একটু থামান")) {
             // Dart owns the PC connection; it sends brain_pause /
             // brain_resume and mirrors the new state back here.
             emitState(if (brainState == "paused") "resumeRequested" else "pauseRequested")
         }
         job.addView(pause, weighted())
         panelPauseButton = pause
-        job.addView(panelButton(PanelButton.Kind.STOP, "Stop") { stopTaskFromBubble() }, weighted(dp(8)))
+        job.addView(panelButton(PanelButton.Kind.STOP, words.say("Stop", "থামান")) { stopTaskFromBubble() }, weighted(dp(8)))
         panelJobRow = job
 
         val more = LinearLayout(this)
@@ -827,7 +882,7 @@ class OverlayService : Service(), AudioEngine.Listener {
         )
         moreParams.topMargin = dp(4)
         panel.addView(more, moreParams)
-        val listen = panelButton(PanelButton.Kind.TEXT, "Always listen") {
+        val listen = panelButton(PanelButton.Kind.TEXT, "") {
             if (armedBeforeTalk || mode == Mode.ARMED) {
                 disarmAlwaysListening()
                 if (mode == Mode.CONNECTING || mode == Mode.TALKING) {
@@ -839,8 +894,8 @@ class OverlayService : Service(), AudioEngine.Listener {
         }
         more.addView(listen, weighted(weight = 1.5f))
         panelListenButton = listen
-        more.addView(panelButton(PanelButton.Kind.TEXT, "Open app") { openApp() }, weighted())
-        more.addView(panelButton(PanelButton.Kind.TEXT, "Hide") { stopEverything() }, weighted(weight = 0.7f))
+        more.addView(panelButton(PanelButton.Kind.TEXT, words.say("Open app", "App খুলুন")) { openApp() }, weighted())
+        more.addView(panelButton(PanelButton.Kind.TEXT, words.say("Hide", "সরান")) { stopEverything() }, weighted(weight = 0.7f))
         return panel
     }
 
@@ -997,10 +1052,20 @@ class OverlayService : Service(), AudioEngine.Listener {
             show(panelMainRow, !asking)
             show(panelTalkButton, !talking)
             show(panelStopTalkButton, talking)
+            show(panelMuteButton, talking && !phoneListens)
+            panelMuteButton?.text = if (muted) "Unmute" else "Mute"
             show(panelJobRow, !asking && brainState != "idle")
-            panelPauseButton?.text = if (brainState == "paused") "Resume" else "Pause"
+            panelPauseButton?.text = if (brainState == "paused") {
+                words.say("Resume", "আবার চালান")
+            } else {
+                words.say("Pause", "একটু থামান")
+            }
             panelListenButton?.text =
-                if (armedBeforeTalk || mode == Mode.ARMED) "Always listen: on" else "Always listen: off"
+                if (armedBeforeTalk || mode == Mode.ARMED) {
+                    words.say("Always listen: on", "সবসময় শোনা: চালু")
+                } else {
+                    words.say("Always listen: off", "সবসময় শোনা: বন্ধ")
+                }
             // Keep the notification text in step with the mode.
             try {
                 val manager =
@@ -1031,49 +1096,63 @@ class OverlayService : Service(), AudioEngine.Listener {
     }
 
     private fun title(mood: Mood): String = when (mood) {
-        Mood.CONFIRM -> if (questionIsYesNo) "Is this OK?" else "One question"
-        Mood.OFFLINE -> "PC not connected"
-        Mood.PAUSED -> "Paused"
-        Mood.WORKING -> "Working"
+        Mood.CONFIRM -> if (questionIsYesNo) words.say("Go ahead?", "করব?") else words.say("One question", "একটা কথা জানার ছিল")
+        Mood.OFFLINE -> words.say("Not connected", "Connect নেই")
+        Mood.PAUSED -> words.say("Paused", "থেমে আছে")
+        Mood.WORKING -> words.say("Working", "কাজ চলছে")
         Mood.THINKING ->
-            if (mode == Mode.CONNECTING && brainState == "idle") "Connecting" else "Thinking"
-        Mood.LISTENING -> if (pcVoiceState == "speaking") "Speaking" else "Listening"
-        Mood.IDLE -> "Ready"
+            if (mode == Mode.CONNECTING && brainState == "idle") {
+                words.say("Connecting", "Connect হচ্ছে")
+            } else {
+                words.say("Thinking", "ভাবছি")
+            }
+        Mood.LISTENING -> when {
+            pcVoiceState == "speaking" -> words.say("Speaking", "বলছি")
+            muted -> words.say("Muted", "Mute করা আছে")
+            else -> words.say("Listening", "শুনছি")
+        }
+        Mood.IDLE -> words.say("Ready", "বলুন")
     }
 
     private fun detail(mood: Mood): String {
         question?.let { return it }
         errorText?.let { return it }
         return when (mood) {
-            Mood.OFFLINE -> "Open the app to connect. Your PC must be on."
-            Mood.PAUSED -> brainMessage?.takeIf { it.isNotBlank() } ?: "Press Resume to go on."
-            Mood.WORKING -> brainMessage?.takeIf { it.isNotBlank() } ?: "Working on it"
+            Mood.OFFLINE -> words.say("Open the app to connect. Your PC must be on.", "App খুলে connect করুন। PC চালু থাকতে হবে।")
+            Mood.PAUSED -> brainMessage?.takeIf { it.isNotBlank() } ?: words.say("Press Resume to go on.", "কাজটা চালাতে \"আবার চালান\" চাপুন।")
+            Mood.WORKING -> brainMessage?.takeIf { it.isNotBlank() } ?: words.say("Working on it", "কাজটা করছি")
             Mood.THINKING ->
-                if (mode == Mode.CONNECTING) "Getting ready to listen."
-                else brainMessage?.takeIf { it.isNotBlank() } ?: "One moment."
+                if (mode == Mode.CONNECTING) words.say("Getting ready to listen.", "শোনার জন্য ready হচ্ছি।")
+                else brainMessage?.takeIf { it.isNotBlank() } ?: words.say("One moment.", "এক মিনিট।")
             Mood.LISTENING -> when {
-                mode == Mode.ARMED -> "Always listening. Just start talking."
+                muted && pcVoiceState != "speaking" ->
+                    words.say("SayDesk hears nothing until you press Unmute.", "Unmute চাপার আগে SayDesk কিছু শুনবে না।")
+                mode == Mode.ARMED -> words.say("Always listening. Just start talking.", "সবসময় শুনছি। কথা বললেই শুরু হবে।")
                 lastTranscript.isNotEmpty() -> lastTranscript
-                pcVoiceState == "speaking" -> "You can talk over me."
-                else -> "Say what you want done."
+                pcVoiceState == "speaking" -> words.say("You can talk over me.", "মাঝখানেও কথা বলতে পারেন।")
+                else -> words.say("Say what you want done.", "কী করতে হবে বলুন।")
             }
-            else -> lastTranscript.ifEmpty { "Tap Talk and say a command." }
+            else -> lastTranscript.ifEmpty { words.say("Tap Talk and say a command.", "\"কথা বলুন\" চেপে বলে দিন কী করতে হবে।") }
         }
     }
 
     private fun bubbleDescription(mood: Mood): String = when (mood) {
-        Mood.CONFIRM -> "SayDesk: your PC has a question. Tap to answer."
-        else -> "SayDesk: ${title(mood)}. Tap to talk, hold to stop."
+        Mood.CONFIRM -> words.say("SayDesk: your PC has a question. Tap to answer.", "SayDesk: PC কিছু জানতে চায়। উত্তর দিতে চাপুন।")
+        else -> words.say(
+            "SayDesk: ${title(mood)}. Tap to talk, hold to stop.",
+            "SayDesk: ${title(mood)}। কথা বলতে চাপুন, থামাতে ধরে রাখুন।",
+        )
     }
 
     private fun statusText(): String {
         val pc = when {
-            connectedToPc && !pcName.isNullOrBlank() -> "Connected to $pcName"
-            connectedToPc -> "Connected to PC"
-            else -> "Not connected to PC"
+            connectedToPc && !pcName.isNullOrBlank() -> words.say("Connected to $pcName", "$pcName-এর সাথে connect আছে")
+            connectedToPc -> words.say("Connected to the PC", "PC-র সাথে connect আছে")
+            else -> words.say("Not connected to the PC", "PC-র সাথে connect নেই")
         }
         val now = mood()
-        return if (now == Mood.OFFLINE) "$pc. ${detail(now)}" else "$pc. ${title(now)}: ${detail(now)}"
+        val stop = words.say(".", "।")
+        return if (now == Mood.OFFLINE) "$pc$stop ${detail(now)}" else "$pc$stop ${title(now)}: ${detail(now)}"
     }
 
     // --- Safe area / position ---
@@ -1180,14 +1259,16 @@ class OverlayService : Service(), AudioEngine.Listener {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Voice button",
+            words.say("Floating button", "ভাসমান button"),
             NotificationManager.IMPORTANCE_LOW,
         )
         channel.description =
-            "Shows when the floating voice button is on or listening."
+            words.say(
+                "While the floating button is on or listening.",
+                "ভাসমান button চালু থাকলে বা কথা শুনলে।",
+            )
         channel.setShowBadge(false)
         manager.createNotificationChannel(channel)
     }
@@ -1212,13 +1293,12 @@ class OverlayService : Service(), AudioEngine.Listener {
         )
         val title = when {
             question != null -> title(Mood.CONFIRM)
-            brainState == "paused" -> "PC task paused"
-            brainState == "working" -> "PC is working"
-            brainState == "thinking" -> "PC is thinking"
-            mode == Mode.BUBBLE -> "Voice button is showing"
-            mode == Mode.ARMED -> "Always listening — mic on"
-            mode == Mode.CONNECTING -> "Starting voice…"
-            else -> "Talking to your PC — mic on"
+            brainState == "paused" -> words.say("The PC has paused", "PC থেমে আছে")
+            brainState != "idle" -> words.say("The PC is working", "PC কাজ করছে")
+            mode == Mode.BUBBLE -> words.say("The button is on", "Button চালু আছে")
+            mode == Mode.ARMED -> words.say("Always listening, mic on", "সবসময় শুনছি, mic চালু")
+            mode == Mode.CONNECTING -> words.say("Starting voice…", "Voice চালু হচ্ছে…")
+            else -> words.say("Talking to the PC, mic on", "PC-র সাথে কথা চলছে, mic চালু")
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -1236,12 +1316,12 @@ class OverlayService : Service(), AudioEngine.Listener {
             .addAction(
                 Notification.Action.Builder(
                     null,
-                    if (mode == Mode.BUBBLE) "Hide" else "Stop",
+                    if (mode == Mode.BUBBLE) words.say("Hide", "সরান") else words.say("Stop", "থামান"),
                     stopIntent,
                 ).build(),
             )
             .addAction(
-                Notification.Action.Builder(null, "Open app", openIntent)
+                Notification.Action.Builder(null, words.say("Open app", "App খুলুন"), openIntent)
                     .build(),
             )
             .build()
@@ -1300,7 +1380,7 @@ class OverlayService : Service(), AudioEngine.Listener {
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(24).toFloat()
-            setColor(Color.BLACK)
+            setColor(Shade.ground)
             val quiet = mood == Mood.IDLE || mood == Mood.OFFLINE
             setStroke(dp(if (quiet) 1 else 2), mood.color)
         }

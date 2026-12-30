@@ -3,6 +3,8 @@
 //   shot <outdir>   (env SHOT_W, SHOT_H, SHOT_SCALE, SHOT_WIZARD)
 // Pages render with representative sample data by default; set
 // SHOT_EMPTY=1 to render the empty states instead.
+// SHOT_ALPHA=1 writes RGBA .pam files, see-through where the window is.
+// SHOT_PICTURES=<dir> with a.png, b.png, c.png: what the jobs show.
 use std::cell::RefCell;
 use std::rc::Rc;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -11,8 +13,9 @@ use slint::{ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
 
-#[path = "../src/mascot.rs"]
-mod mascot;
+#[path = "../src/look.rs"]
+#[allow(dead_code)]
+mod look;
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -39,6 +42,19 @@ fn render(path: &str, w: u32, h: u32) {
         win.draw_if_needed(|renderer| {
             renderer.render(&mut buf, w as usize);
         });
+        if std::env::var_os("SHOT_ALPHA").is_some() {
+            let head = format!("P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+            let mut out = head.into_bytes();
+            for p in &buf {
+                let a = p.alpha.max(1) as u16;
+                out.extend([p.red, p.green, p.blue].map(|c| (c as u16 * 255 / a).min(255) as u8));
+                out.push(p.alpha);
+            }
+            let path = path.replace(".ppm", ".pam");
+            std::fs::write(&path, out).unwrap();
+            println!("wrote {path}");
+            return;
+        }
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in &buf {
             let rest = 255 - p.alpha as u16;
@@ -49,6 +65,14 @@ fn render(path: &str, w: u32, h: u32) {
         std::fs::write(path, out).unwrap();
         println!("wrote {path}");
     });
+}
+
+/// SHOT_LANG=bn: the windows in Bangla.
+fn speak(words: &Words) {
+    let language = std::env::var("SHOT_LANG").unwrap_or_else(|_| "en".into());
+    words.on_translate(|text, language| agent_core::words::say(&text, language == "bn").into());
+    words.set_lang(language.as_str().into());
+    slint::select_bundled_translation(&language).expect("the language is in the program");
 }
 
 fn activity(time: &str, title: &str, detail: &str, state: &str) -> ActivityItem {
@@ -94,10 +118,10 @@ fn qr_image(payload: &str) -> Option<slint::Image> {
 
 fn sample_data(app: &AppWindow) {
     let items = vec![
-        activity("10:42", "Open Chrome", "Done from your phone", "done"),
-        activity("10:40", "Volume up", "Done at this PC", "done"),
-        activity("10:31", "Empty the Recycle Bin", "Waiting for your yes", "running"),
-        activity("09:58", "Open Spotify", "App was not found", "failed"),
+        activity("10:42", "Opened Chrome.", "From your phone", "done"),
+        activity("10:40", "Volume set to 40%.", "On this PC", "done"),
+        activity("10:31", "Took a picture of the screen.", "By voice", "done"),
+        activity("09:58", "I could not find an app named \"Spotify\".", "From your phone  \u{b7}  2.4 s", "failed"),
     ];
     app.set_activity(ModelRc::new(VecModel::from(items.clone())));
     app.set_history(ModelRc::new(VecModel::from(items)));
@@ -108,6 +132,10 @@ fn sample_data(app: &AppWindow) {
     ) {
         app.set_qr_image(img);
     }
+    app.set_phones(ModelRc::new(VecModel::from(vec![
+        PhoneItem { id: "a".into(), name: "Galaxy A54".into(), when: "Connected now".into(), connected: true },
+        PhoneItem { id: "b".into(), name: "Redmi Note 12".into(), when: "Last here 21 Dec, 18:40".into(), connected: false },
+    ])));
     app.set_permissions(ModelRc::new(VecModel::from(vec![
         PermissionItem { id: "open_apps".into(), title: "Open apps and folders".into(), detail: "Open apps, folders and websites, search files, make folders.".into(), enabled: true, asks_first: false },
         PermissionItem { id: "type_and_click".into(), title: "Type and click".into(), detail: "Type text, press keys, click and scroll for you.".into(), enabled: true, asks_first: false },
@@ -117,10 +145,9 @@ fn sample_data(app: &AppWindow) {
         PermissionItem { id: "lock".into(), title: "Lock or sleep".into(), detail: "Lock the PC or put it to sleep.".into(), enabled: true, asks_first: true },
     ])));
     app.set_checklist(ModelRc::new(VecModel::from(vec![
-        ChecklistItem { id: "sign_in_options".into(), title: "Ask for password after sleep".into(), detail: "So only you can open the PC when it wakes up.".into(), done: false },
-        ChecklistItem { id: "screen_timeout".into(), title: "Screen turns off, PC stays awake".into(), detail: "Set the screen to turn off, but keep the PC awake while you are away.".into(), done: false },
-        ChecklistItem { id: "sleep_timeout".into(), title: "PC does not sleep too soon".into(), detail: "If the PC sleeps, your phone cannot reach it until it wakes.".into(), done: false },
-        ChecklistItem { id: "relay".into(), title: "Use away from home is on".into(), detail: "Switch it on in Pair phone to use the app outside your home Wi-Fi.".into(), done: false },
+        ChecklistItem { id: "sign_in_options".into(), title: "Ask for the password after sleep".into(), detail: "So nobody else can open the PC while you are out.".into(), done: false },
+        ChecklistItem { id: "screen_timeout".into(), title: "Let the screen go dark".into(), detail: "The PC keeps working with the screen off.".into(), done: false },
+        ChecklistItem { id: "sleep_timeout".into(), title: "Never sleep while plugged in".into(), detail: "A sleeping PC cannot be reached from outside.".into(), done: false },
     ])));
     app.set_usage_line("Today: 14 commands, 2 live sessions.".into());
     app.set_timers(ModelRc::new(VecModel::from(vec![
@@ -146,10 +173,10 @@ fn sample_data(app: &AppWindow) {
         SharedString::from("qwen/qwen3-vl-32b-instruct"),
     ])));
     app.set_ollama_note("Qwen2.5-VL 3B: a small model that can also see the screen. About 3 GB to download once, then it works offline and free. It is weaker than ChatGPT/Claude/Gemini, and Bangla may be shaky.".into());
-    app.set_ollama_status("Ollama is running, but no model is downloaded yet. Press Download recommended model.".into());
+    app.set_ollama_status("Ollama is running, but no model is downloaded yet. Press Download a model.".into());
     app.set_transcript(ModelRc::new(VecModel::from(vec![
-        TranscriptItem { who: "You".into(), text: "Open Chrome and search for train times".into() },
-        TranscriptItem { who: "SayDesk".into(), text: "Done. Chrome is open with the search results.".into() },
+        TranscriptItem { who: "You".into(), text: "Open Chrome and search for train times".into(), mine: true },
+        TranscriptItem { who: "SayDesk".into(), text: "Done. Chrome is open with the search results.".into(), mine: false },
     ])));
     let _ = SharedString::default();
 }
@@ -162,39 +189,18 @@ fn main() {
     let scale: f32 = std::env::var("SHOT_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let app = AppWindow::new().unwrap();
     app.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
-    {
-        let ui = app.global::<MascotArt>();
-        let art = ui.get_art();
-        if let Some(image) = mascot::for_scale(&art, ui.get_small_width(), ui.get_small_height(), scale) {
-            ui.set_small(image);
-        }
-        if let Some(image) = mascot::for_scale(&art, ui.get_large_width(), ui.get_large_height(), scale) {
-            ui.set_large(image);
-        }
-    }
     app.set_gemini_status("Gemini works. Model gemini-3.5-flash-lite answered: OK".into());
     app.set_gemini_connected(true);
     app.set_gemini_saved(true);
-    app.set_brain_line("AI: Gemini".into());
-    app.set_active_provider("Gemini".into());
+    app.set_brain_line("Gemini".into());
+    app.set_brain_ready(true);
     app.set_phone_connected(true);
     app.set_phone_line("Phone connected".into());
-    if std::env::var("SHOT_THEME").as_deref() == Ok("light") {
-        // Mirror apply_theme("Light") in main.rs for QA renders.
-        let t = app.global::<Theme>();
-        let c = |hex: u32| slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-        t.set_dark(false);
-        t.set_bg(c(0xf8fafc)); t.set_rail(c(0xeef2f7));
-        t.set_card(c(0xffffff)); t.set_border(c(0xd7dee8));
-        t.set_text(c(0x0f172a)); t.set_text_2(c(0x1e293b));
-        t.set_dim(c(0x475569)); t.set_faint(c(0x5b6b82));
-        t.set_ghost(c(0xeef2f7)); t.set_ghost_hover(c(0xe2e8f0));
-        t.set_success(c(0x15803d)); t.set_warning(c(0xb45309));
-        t.set_danger_text(c(0xb91c1c));
-        t.set_accent(c(0x7c3aed)); t.set_accent_hover(c(0x5b21b6));
-        t.set_accent_soft(c(0x6d28d9));
-        app.set_theme_name("Light".into());
-    }
+    // SHOT_THEME: Dark, Light, Blue or Clay, the same colours as the app.
+    let theme = std::env::var("SHOT_THEME").unwrap_or_else(|_| "Dark".into());
+    look::apply(&app.global::<Theme>(), &theme);
+    app.set_theme_name(look::known(&theme).into());
+    speak(&app.global::<Words>());
     if std::env::var("SHOT_LIVE").is_ok() {
         app.set_live_on(true);
         app.set_live_state("Listening".into());
@@ -215,11 +221,12 @@ fn main() {
         render(&format!("{outdir}/dictation.ppm"), w, 980);
         drop(app);
         let bar = FloatingBar::new().unwrap();
+    speak(&bar.global::<Words>());
         bar.set_style_name("Minimal".into());
         bar.set_still(true);
         bar.invoke_collapse();
         assert!(!bar.get_open());
-        render(&format!("{outdir}/minimal.ppm"), 520, 360);
+        render(&format!("{outdir}/minimal.ppm"), 500, 360);
         use slint::platform::{WindowEvent, PointerEventButton};
         use std::cell::Cell;
         let mic = Rc::new(Cell::new(0));
@@ -232,7 +239,7 @@ fn main() {
         let d = drag.clone();
         bar.on_drag_by(move |x, _| d.set(x > 3.0));
         let tap = |offset: f32, distance: f32| {
-            let x = (520.0 - bar.get_shape_width()) * 0.5 + offset;
+            let x = (500.0 - bar.get_shape_width()) * 0.5 + offset;
             let position = slint::LogicalPosition::new(x, 22.0);
             let button = PointerEventButton::Left;
             bar.window().dispatch_event(WindowEvent::PointerMoved { position });
@@ -248,24 +255,60 @@ fn main() {
         assert_eq!((mic.get(), pen.get()), (1,1), "minimal controls did not dispatch");
         tap(129.0, 0.0);
         assert!(bar.get_open(), "expand button");
-        render(&format!("{outdir}/minimal-open.ppm"), 520, 360);
+        render(&format!("{outdir}/minimal-open.ppm"), 500, 360);
         println!("PASS drag, talk, pen, expand");
         return;
     }
-    let names = ["home","pair","connect","live","permissions","history","away","settings"];
-    for (i, name) in names.iter().enumerate() {
-        app.set_page(i as i32);
+    for (page, name) in [(0, "home"), (1, "phone"), (2, "ai"), (3, "voice"), (5, "history")] {
+        app.set_page(page);
         render(&format!("{outdir}/{name}.ppm"), w, h);
+        render(&format!("{outdir}/{name}-tall.ppm"), w, 1700);
     }
-    // Tall renders so the long Connect AI / Settings pages can be
-    // checked below the fold for clipping.
-    app.set_page(2);
-    render(&format!("{outdir}/connect-tall.ppm"), w, 2600);
     app.set_page(7);
-    render(&format!("{outdir}/settings-tall.ppm"), w, 2600);
+    for (tab, name) in ["general", "safety", "work", "look"].iter().enumerate() {
+        app.set_settings_tab(tab as i32);
+        render(&format!("{outdir}/settings-{name}.ppm"), w, if tab == 1 { 1500 } else { h.max(760) });
+    }
     app.set_set_speak_replies(true);
-    render(&format!("{outdir}/settings-voice.ppm"), w, 1500);
-    app.set_set_speak_replies(false);
+    app.set_voice_engine("Whisper Bengali".into());
+    app.set_local_status("The model is on this PC and ready.".into());
+    app.set_page(3);
+    render(&format!("{outdir}/voice-local.ppm"), w, 1700);
+    app.set_voice_engine("Gemini Live".into());
+    // One job, looked back at.
+    let shot = |name: &str, r: u8, g: u8, b: u8| {
+        if let Some(dir) = std::env::var_os("SHOT_PICTURES") {
+            return slint::Image::load_from_path(&std::path::Path::new(&dir).join(name)).unwrap();
+        }
+        let mut p = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(720, 405);
+        for (i, px) in p.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i % 720, i / 720);
+            *px = if y < 26 || (x > 240 && x < 480 && y > 150 && y < 240) { slint::Rgb8Pixel { r: 236, g: 238, b: 240 } } else { slint::Rgb8Pixel { r, g, b } };
+        }
+        slint::Image::from_rgb8(p)
+    };
+    let job = |goal: &str, facts: &str, ok: bool, c: (&str, u8, u8, u8)| JobItem {
+        id: goal.into(), goal: goal.into(), facts: facts.into(), ok, message: "The list is on the Desktop, in tasks.txt.".into(),
+        picture: shot(c.0, c.1, c.2, c.3), has_picture: true,
+    };
+    app.set_jobs(ModelRc::new(VecModel::from(vec![
+        job("Write today's tasks in Notepad and save them on the Desktop", "Today 14:05  ·  42 s  ·  6 steps", true, ("a.png", 38, 70, 104)),
+        job("Find the cheapest train to Chattogram on Friday", "Today 11:20  ·  1 min 12 s  ·  11 steps", false, ("b.png", 92, 60, 48)),
+        job("Rename the holiday photos by date", "28 Dec, 21:40  ·  58 s  ·  9 steps", true, ("c.png", 44, 88, 70)),
+    ])));
+    app.set_page(5);
+    render(&format!("{outdir}/history-jobs.ppm"), w, h);
+    let step = |what: &str, note: &str, ok: bool| StepItem { what: what.into(), note: note.into(), ok, has_picture: true };
+    app.set_job_steps(ModelRc::new(VecModel::from(vec![
+        step("Opening Notepad", "", true), step("Writing the list", "", true),
+        step("Clicking Save", "The button was not there.", false), step("Pressing Ctrl+S", "", true),
+    ])));
+    app.set_step_picture(shot("a.png", 38, 70, 104));
+    app.set_has_step_picture(true);
+    app.set_job_step(2);
+    app.set_open_job(job("Write today's tasks in Notepad and save them on the Desktop", "Today 14:05  ·  42 s  ·  6 steps", true, ("a.png", 38, 70, 104)));
+    render(&format!("{outdir}/history-job.ppm"), w, h.max(860));
+    app.set_open_job(JobItem::default());
     // Consent banner + paused loop bar on Home.
     app.set_page(0);
     app.set_consent_needed(true);
@@ -274,16 +317,38 @@ fn main() {
     app.set_loop_step("Paused: you took the mouse, so I stopped instead of clicking.".into());
     app.global::<BrainUi>().set_running(true);
     app.global::<BrainUi>().set_paused(true);
-    app.global::<BrainUi>().set_paused_reason("You took the mouse.".into());
+    app.global::<BrainUi>().set_paused_reason("You moved the mouse, so I paused.".into());
     render(&format!("{outdir}/home-consent-paused.ppm"), w, h);
     app.set_consent_needed(false);
+    // Talking while a job runs: Mute stands beside Stop.
+    app.set_live_on(true);
+    app.set_live_state("Listening".into());
+    app.set_live_level(0.72);
+    app.set_live_status("Listening. Say a command, for example: open Chrome.".into());
+    render(&format!("{outdir}/home-live.ppm"), w, h);
+    app.set_live_muted(true);
+    app.set_page(3);
+    render(&format!("{outdir}/voice-muted.ppm"), w, h);
+    app.set_page(1);
+    render(&format!("{outdir}/phone-live-job.ppm"), w, h);
+    app.set_live_muted(false);
+    app.set_live_on(false);
     app.set_loop_active(false);
     app.global::<BrainUi>().set_running(false);
     app.global::<BrainUi>().set_paused(false);
-    if std::env::var("SHOT_WIZARD").is_ok() {
+    app.set_loop_active(true);
+    app.set_loop_step("Step 3 of 30 · Opening Downloads".into());
+    app.set_confirm_prompt("Shut down this PC now? Open work may be lost.".into());
+    app.set_confirm_label("Shut down".into());
+    app.set_page(1);
+    render(&format!("{outdir}/bars.ppm"), w, h);
+    app.set_page(0);
+    app.set_confirm_prompt("".into());
+    app.set_loop_active(false);
+    {
         app.set_practice_status("Reminder set for 1 minute from now: Practice timer".into());
         app.set_wizard_open(true);
-        for step in 0..7 {
+        for step in 0..5 {
             app.set_wizard_step(step);
             render(&format!("{outdir}/wizard{step}.ppm"), w, h);
         }
@@ -298,14 +363,12 @@ fn main() {
     // The notch: resting in every state, then the panel. The window is
     // always 560 x 360; a light backdrop shows what is see-through.
     let bar = FloatingBar::new().unwrap();
+    speak(&bar.global::<Words>());
     bar.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
-    if let Some(image) = mascot::for_scale(&bar.get_mascot_art(), bar.get_mascot_width(), bar.get_mascot_height(), scale) {
-        bar.set_mascot(image);
-    }
     bar.set_still(std::env::var("SHOT_MOVING").is_err());
     let (nw, nh) = ((560.0 * scale) as u32, (360.0 * scale) as u32);
     for (mood, title) in [
-        ("idle", "Ready"), ("listening", "Listening"), ("thinking", "Thinking"),
+        ("idle", "Ready"), ("error", "Needs attention"), ("listening", "Listening"), ("thinking", "Thinking"),
         ("working", "Working"), ("paused", "Paused"), ("confirm", "Is this OK?"),
     ] {
         bar.set_mood(mood.into());
@@ -326,13 +389,14 @@ fn main() {
     assert!(bar.get_open(), "hover opens the notch");
     open("idle", "idle", "Ready", "Say or type a command.");
     bar.set_running(true);
-    open("working", "working", "Working", "Step 3 of 30 · Opening the Downloads folder · 1.2 s");
+    open("working", "working", "Working", "Step 2 of 30 · Writing the list · 1.2 s");
     open("thinking", "thinking", "Thinking", "Step 4 of 30 · Looking at the screen");
     bar.set_paused(true);
-    open("paused", "paused", "Paused", "You took the mouse, so I stopped instead of clicking. Press Resume to go on.");
+    open("paused", "paused", "Paused", "You moved the mouse, so I paused. Press Resume to go on.");
     bar.set_question("Which file do you mean, report.pdf or report-final.pdf?".into());
     open("question", "confirm", "One question", "");
     bar.set_question("".into());
+    bar.set_yes_label("Shut down".into());
     bar.set_prompt("Shut down this PC now? Open work may be lost.".into());
     open("confirm", "confirm", "Is this OK?", "");
     bar.set_prompt("".into());
@@ -341,6 +405,9 @@ fn main() {
     bar.set_live(true);
     bar.set_level(0.72);
     open("listening", "listening", "Listening", "Say what you want done.");
+    bar.set_muted(true);
+    open("muted", "paused", "Muted", "SayDesk hears nothing until you press Unmute.");
+    bar.set_muted(false);
     bar.set_pointer_inside(false);
     slint::platform::update_timers_and_animations();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -372,11 +439,11 @@ fn main() {
     bar.set_style_name("Minimal".into());
     bar.invoke_collapse();
     assert!(!bar.get_open());
-    render(&format!("{outdir}/minimal.ppm"), (520.0 * scale) as u32, nh);
+    render(&format!("{outdir}/minimal.ppm"), (500.0 * scale) as u32, nh);
     bar.invoke_peek();
-    render(&format!("{outdir}/minimal-open.ppm"), (520.0 * scale) as u32, nh);
+    render(&format!("{outdir}/minimal-open.ppm"), (500.0 * scale) as u32, nh);
     bar.set_style_name("Floating bar".into());
-    render(&format!("{outdir}/bar-floating.ppm"), (520.0 * scale) as u32, (bar.get_target_height() * scale) as u32);
+    render(&format!("{outdir}/bar-floating.ppm"), (500.0 * scale) as u32, (bar.get_target_height() * scale) as u32);
     drop(bar);
     // Annotation overlay: marker over a demo desktop, then paused.
     let overlay = AnnotationOverlay::new().unwrap();
@@ -397,6 +464,25 @@ fn main() {
     overlay.set_caption("".into());
     overlay.set_caption_window(false);
     overlay.set_paused(true);
-    overlay.set_paused_reason("You took the mouse, so I paused instead of clicking.".into());
+    overlay.set_paused_reason("You moved the mouse, so I paused.".into());
     render(&format!("{outdir}/overlay-paused.ppm"), ow, oh);
+    drop(overlay);
+    // A drawing that explains, over a demo desktop.
+    let drawing = DrawingOverlay::new().unwrap();
+    drawing.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    let mark = |shape: &str, x: f32, y: f32, width: f32, height: f32, line: &str, text: &str, text_x: f32, text_y: f32| DrawMark {
+        shape: shape.into(), x, y, width, height, line: line.into(), text: text.into(), text_x, text_y,
+        ..Default::default()
+    };
+    drawing.set_marks(ModelRc::new(VecModel::from(vec![
+        mark("box", 60.0, 50.0, 180.0, 40.0, "", "1. Open File", 60.0, 98.0),
+        mark("circle", 420.0, 40.0, 90.0, 90.0, "", "2. ছবিটা বেছে নিন", 400.0, 138.0),
+        mark("arrow", 0.0, 0.0, 0.0, 0.0, "M 300 320 L 470 240 M 448.7 237.5 L 470 240 L 459.0 254.8", "3. Then press Save", 220.0, 326.0),
+        mark("text", 0.0, 0.0, 0.0, 0.0, "", "Every change is kept as a copy, so the first picture stays as it was.", 330.0, 380.0),
+    ])));
+    render(&format!("{outdir}/drawing.ppm"), (700.0 * scale) as u32, (460.0 * scale) as u32);
+    drop(drawing);
+    let chip = DrawingChip::new().unwrap();
+    chip.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    render(&format!("{outdir}/drawing-chip.ppm"), (168.0 * scale) as u32, (44.0 * scale) as u32);
 }

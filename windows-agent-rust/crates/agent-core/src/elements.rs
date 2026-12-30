@@ -49,6 +49,14 @@ pub struct ScreenItem {
     pub window: i64,
 }
 
+/// What became of a press without the mouse.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pressed {
+    Done(Found),
+    /// It is there, but only a real click works on it.
+    NeedsMouse(Found),
+}
+
 impl ScreenItem {
     pub fn center(&self) -> (i64, i64) {
         let (x, y, w, h) = self.rect;
@@ -280,6 +288,24 @@ pub fn best_box(into: &str, near: Option<(i64, i64)>, items: &[ScreenItem]) -> O
     })
 }
 
+/// The browser's own box for web addresses. It is called "Address and
+/// search bar", so "search" fits it too, although a page's own search
+/// box is meant.
+pub fn is_address_bar(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["address and search bar", "enter address", "address bar", "address field"]
+        .iter()
+        .any(|n| name.contains(n))
+}
+
+/// Did the user ask for that one?
+pub fn means_address_bar(into: &str) -> bool {
+    let into = into.to_lowercase();
+    ["address", "url", "browser", "omnibox", "ঠিকানা", "অ্যাড্রেস", "এড্রেস", "ব্রাউজার"]
+        .iter()
+        .any(|n| into.contains(n))
+}
+
 /// Did the text arrive? Programs change blanks and line ends, and a
 /// long text may be cut in what they tell.
 pub fn text_arrived(wanted: &str, shown: &str) -> bool {
@@ -369,6 +395,18 @@ const KIND_WORDS: &[(&str, Option<ElementKind>)] = &[
     ("অপশন", None),
     ("menu", None),
     ("মেনু", None),
+    ("shape", None),
+    ("শেপ", None),
+    ("আকৃতি", None),
+    ("tool", None),
+    ("টুল", None),
+    ("color", None),
+    ("colour", None),
+    ("কালার", None),
+    ("রং", None),
+    ("রঙ", None),
+    ("symbol", None),
+    ("sign", None),
     ("item", None),
     ("the", None),
     ("a", None),
@@ -387,16 +425,172 @@ const KIND_WORDS: &[(&str, Option<ElementKind>)] = &[
     ("ক্লিক", None),
 ];
 
+/// One thing, many names: what a person says on the left or right may be
+/// written the other way on the screen. Paint calls its circle "Oval".
+const SAME_THING: &[&[&str]] = &[
+    &["circle", "oval", "ellipse", "round", "সার্কেল", "সার্কল", "বৃত্ত", "গোল", "ওভাল"],
+    &["square", "rectangle", "rect", "স্কয়ার", "স্কোয়ার", "রেক্টেঙ্গেল", "রেক্ট্যাঙ্গেল", "আয়তক্ষেত্র", "বর্গ", "চারকোনা", "চতুর্ভুজ"],
+    &["triangle", "ট্রায়াঙ্গেল", "ত্রিভুজ", "তিনকোনা"],
+    &["line", "লাইন", "দাগ", "রেখা"],
+    &["arrow", "অ্যারো", "তীর"],
+    &["star", "স্টার", "তারা"],
+    &["heart", "হার্ট", "হৃদয়"],
+    &["pencil", "পেন্সিল"],
+    &["pen", "পেন", "কলম"],
+    &["brush", "brushes", "ব্রাশ", "তুলি"],
+    &["eraser", "rubber", "ইরেজার", "রাবার"],
+    &["fill", "bucket", "paintbucket", "ফিল", "বাকেট"],
+    &["text", "type", "টেক্সট", "লেখা"],
+    &["crop", "ক্রপ"],
+    &["select", "selection", "marquee", "সিলেক্ট", "সিলেকশন"],
+    &["picker", "eyedropper", "dropper"],
+    &["search", "find", "magnifier", "magnifying", "সার্চ", "খোঁজ"],
+    &["settings", "preferences", "options", "gear", "cog", "cogwheel", "সেটিংস", "সেটিং"],
+    &["more", "overflow", "ellipsis", "kebab", "মোর", "আরও"],
+    &["navigation", "hamburger", "sidebar"],
+    &["close", "cross", "x", "dismiss", "ক্লোজ", "বন্ধ"],
+    &["delete", "remove", "trash", "bin", "garbage", "ডিলিট", "মুছে"],
+    &["add", "new", "plus", "create", "নতুন", "যোগ", "প্লাস"],
+    &["edit", "modify", "এডিট"],
+    &["save", "সেভ", "সংরক্ষণ"],
+    &["open", "ওপেন", "খোলা"],
+    &["file", "ফাইল"],
+    &["home", "হোম"],
+    &["view", "ভিউ"],
+    &["insert", "ইনসার্ট"],
+    &["image", "picture", "photo", "ছবি", "ইমেজ"],
+    &["undo", "আনডু"],
+    &["redo", "রিডু"],
+    &["copy", "কপি"],
+    &["paste", "পেস্ট"],
+    &["cut", "scissors", "কাট"],
+    &["share", "শেয়ার"],
+    &["send", "সেন্ড", "পাঠাও"],
+    &["download", "ডাউনলোড"],
+    &["upload", "আপলোড"],
+    &["refresh", "reload", "রিফ্রেশ"],
+    &["back", "previous", "ব্যাক", "পেছনে", "আগের"],
+    &["next", "forward", "নেক্সট", "পরের"],
+    &["play", "প্লে", "চালাও"],
+    &["pause", "পজ"],
+    &["mute", "unmute", "sound", "volume", "speaker", "মিউট", "সাউন্ড", "ভলিউম"],
+    &["microphone", "mic", "মাইক", "মাইক্রোফোন"],
+    &["like", "heart", "thumbs", "লাইক"],
+    &["comment", "comments", "reply", "কমেন্ট"],
+    &["notifications", "notification", "bell", "alerts", "নোটিফিকেশন"],
+    &["profile", "account", "avatar", "প্রোফাইল", "অ্যাকাউন্ট"],
+    &["cart", "basket", "bag", "কার্ট"],
+    &["fullscreen", "expand", "ফুলস্ক্রিন"],
+    &["minimize", "minimise", "মিনিমাইজ"],
+    &["maximize", "maximise", "restore", "ম্যাক্সিমাইজ"],
+    &["color", "colour", "কালার", "রং", "রঙ"],
+    &["black", "কালো"],
+    &["white", "সাদা"],
+    &["red", "লাল"],
+    &["green", "সবুজ"],
+    &["blue", "নীল"],
+    &["yellow", "হলুদ"],
+    &["orange", "কমলা"],
+    &["purple", "violet", "বেগুনি"],
+    &["pink", "rose", "গোলাপি"],
+    &["brown", "বাদামি", "খয়েরি"],
+    &["gray", "grey", "ধূসর", "ছাই"],
+    &["layers", "layer", "লেয়ার"],
+    &["zoom", "জুম"],
+    &["rotate", "রোটেট", "ঘোরাও"],
+    &["resize", "রিসাইজ"],
+    &["bold", "বোল্ড"],
+    &["italic", "ইটালিক"],
+    &["underline", "আন্ডারলাইন"],
+    &["left", "বাম", "বামে"],
+    &["right", "ডান", "ডানে"],
+    &["up", "উপর", "উপরে"],
+    &["down", "নিচ", "নিচে"],
+];
+
+/// Said in several words, written in one.
+const SAID_AS: &[(&str, &str)] = &[
+    ("three dots", "more"),
+    ("3 dots", "more"),
+    ("three dot", "more"),
+    ("তিন ডট", "more"),
+    ("তিনটা ডট", "more"),
+    ("three lines", "hamburger"),
+    ("eye dropper", "eyedropper"),
+    ("paint bucket", "bucket"),
+    ("magnifying glass", "magnifier"),
+    ("full screen", "fullscreen"),
+    ("line drawing", "line"),
+];
+
 fn words(text: &str) -> Vec<String> {
+    // Windows' own Bangla letters come in two spellings.
     text.to_lowercase()
+        .replace("\u{09AF}\u{09BC}", "\u{09DF}")
+        .replace("\u{09A1}\u{09BC}", "\u{09DC}")
+        .replace("\u{09A2}\u{09BC}", "\u{09DD}")
         .split(|c: char| !(c.is_alphanumeric() || ('\u{0980}'..='\u{09FF}').contains(&c)))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
 }
 
+/// A Bangla word without its ending: "সার্কেলটাতে" is "সার্কেল".
+fn bare(word: &str) -> &str {
+    if !word.starts_with(|c| ('\u{0980}'..='\u{09FF}').contains(&c)) {
+        return word;
+    }
+    for ending in ["টাতে", "টিতে", "টাকে", "টিকে", "টার", "টির", "টায়", "গুলো", "টা", "টি", "এর", "তে", "কে", "ের", "ে"] {
+        if let Some(stem) = word.strip_suffix(ending) {
+            if stem.chars().count() >= 3 {
+                return stem;
+            }
+        }
+    }
+    word
+}
+
+/// Two words for one thing.
+fn same_thing(a: &str, b: &str) -> bool {
+    use std::collections::HashMap;
+    // Every word on a page is asked about, so the lists are read once.
+    static GROUPS: std::sync::OnceLock<HashMap<String, Vec<usize>>> = std::sync::OnceLock::new();
+    let groups = GROUPS.get_or_init(|| {
+        let mut all: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, group) in SAME_THING.iter().enumerate() {
+            // Written by hand, so brought to one spelling here.
+            for word in group.iter().flat_map(|w| words(w)) {
+                all.entry(word).or_default().push(index);
+            }
+        }
+        all
+    });
+    let of = |word: &str| groups.get(word).or_else(|| groups.get(bare(word)));
+    match (of(a), of(b)) {
+        (Some(a), Some(b)) => a.iter().any(|group| b.contains(group)),
+        _ => false,
+    }
+}
+
+/// The words of a request, with the usual phrases put into one word.
+fn said_words(target: &str) -> Vec<String> {
+    let mut text = format!(" {} ", words(target).join(" "));
+    for (phrase, word) in SAID_AS {
+        text = text.replace(&format!(" {phrase} "), &format!(" {word} "));
+    }
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+fn is_kind_word(word: &str) -> bool {
+    KIND_WORDS.iter().any(|(k, _)| words(k).first().is_some_and(|k| k == word || k == bare(word)))
+}
+
+fn alike(said: &str, name: &str) -> bool {
+    same_word(said, name) || same_thing(said, name)
+}
+
 fn same_word(said: &str, name: &str) -> bool {
-    if said == name {
+    if said == name || bare(said) == bare(name) {
         return true;
     }
     let (a, b) = (said.chars().count(), name.chars().count());
@@ -418,8 +612,8 @@ pub fn hits_danger(target: &str, there: &str) -> bool {
     if !risky_name(there, true) {
         return false;
     }
-    let (said, name) = (words(target), words(there));
-    !said.iter().any(|s| name.iter().any(|n| same_word(s, n)))
+    let (said, name) = (said_words(target), words(there));
+    !said.iter().any(|s| name.iter().any(|n| alike(s, n)))
 }
 
 /// 0 (nothing alike) to 1 (the same name).
@@ -430,7 +624,19 @@ fn likeness(said: &[String], name: &[String]) -> f64 {
     if said.concat() == name.concat() {
         return 1.0;
     }
-    let hit = said.iter().filter(|s| name.iter().any(|n| same_word(s, n))).count();
+    // The word itself counts a little more than another word for it.
+    let worth = |s: &String| {
+        if name.iter().any(|n| same_word(s, n)) {
+            1.0
+        } else if name.iter().any(|n| same_thing(s, n)) {
+            0.94
+        } else {
+            0.0
+        }
+    };
+    let hits: Vec<f64> = said.iter().map(worth).filter(|w| *w > 0.0).collect();
+    let hit = hits.len();
+    let sure = hits.iter().sum::<f64>() / hit.max(1) as f64;
     let covered = hit as f64 / said.len() as f64;
     let needed = if said.len() >= 4 { 0.75 } else { 1.0 };
     if covered < needed {
@@ -438,7 +644,7 @@ fn likeness(said: &[String], name: &[String]) -> f64 {
     }
     // Long names hold many words by chance; a short match in one of
     // those says little.
-    covered * (0.6 + 0.35 * (hit as f64 / name.len() as f64).min(1.0))
+    sure * covered * (0.64 + 0.31 * (hit as f64 / name.len() as f64).min(1.0))
 }
 
 /// The one element the words mean, or none when nothing fits or two
@@ -448,26 +654,28 @@ pub fn best_match<'a>(
     near: Option<(i64, i64)>,
     elements: &'a [Element],
 ) -> Option<&'a Element> {
-    let all = words(target);
-    let kind = all
-        .iter()
-        .find_map(|w| KIND_WORDS.iter().find(|(k, _)| k == w).and_then(|(_, kind)| *kind));
-    let mut said: Vec<String> = all
-        .iter()
-        .filter(|w| !KIND_WORDS.iter().any(|(k, _)| k == *w))
-        .cloned()
-        .collect();
+    let all = said_words(target);
+    let kind = all.iter().find_map(|w| {
+        KIND_WORDS.iter().find(|(k, _)| k == w || *k == bare(w)).and_then(|(_, kind)| *kind)
+    });
+    let mut said: Vec<String> = all.iter().filter(|w| !is_kind_word(w)).cloned().collect();
     if said.is_empty() {
-        said = all;
+        said = all.clone();
     }
     let mut scored: Vec<(f64, &Element)> = elements
         .iter()
         .filter(|e| e.kind != ElementKind::Frame && e.rect.2 >= 4 && e.rect.3 >= 4)
         .filter_map(|e| {
-            let mut score = likeness(&said, &words(&e.name));
+            let name = words(&e.name);
+            // "Shape outline" and "Color picker" have such words in
+            // their names, so all that was said is tried too.
+            let whole = likeness(&all, &name);
+            let part = if said.len() < all.len() { 0.96 } else { 1.0 };
+            let mut score = (likeness(&said, &name) * part).max(whole);
             if score == 0.0 {
                 return None;
             }
+            let exact = score >= 0.96;
             if kind == Some(e.kind) {
                 score += 0.05;
             } else if matches!(e.kind, ElementKind::Other) {
@@ -476,7 +684,13 @@ pub fn best_match<'a>(
             }
             if let Some(point) = near {
                 let away = e.distance(point);
-                score += if away <= 24.0 { 0.35 } else { -(away / 800.0) };
+                score += match exact {
+                    _ if away <= 24.0 => 0.35,
+                    // The very name a little way off is meant rather
+                    // than half a name right there.
+                    true => (0.35 - away / 1_000.0).max(-(away / 800.0)),
+                    false => -(away / 800.0),
+                };
             }
             Some((score, e))
         })
@@ -497,16 +711,66 @@ pub fn best_match<'a>(
 /// in common: probably not the same thing. A one-word name says little
 /// ("heart icon" is called "Like").
 pub fn looks_different(target: &str, name: &str) -> bool {
-    let said: Vec<String> = words(target)
-        .into_iter()
-        .filter(|w| !KIND_WORDS.iter().any(|(k, _)| k == w))
-        .collect();
+    let said: Vec<String> =
+        said_words(target).into_iter().filter(|w| !is_kind_word(w)).collect();
     let name = words(name);
     let latin = |list: &[String]| list.iter().any(|w| w.is_ascii());
     said.len() >= 2
         && name.len() >= 2
         && latin(&said) == latin(&name)
-        && !said.iter().any(|s| name.iter().any(|n| same_word(s, n)))
+        && !said.iter().any(|s| name.iter().any(|n| alike(s, n)))
+}
+
+/// Things worth naming when the wanted one was not found: those that
+/// share a word with it first, then small ones near the place.
+pub fn nearest(
+    target: &str,
+    near: Option<(i64, i64)>,
+    items: &[ScreenItem],
+    most: usize,
+) -> Vec<usize> {
+    let said: Vec<String> =
+        said_words(target).into_iter().filter(|w| !is_kind_word(w)).collect();
+    let mut order: Vec<(i64, usize)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !i.name.trim().is_empty() && !i.off)
+        .map(|(index, item)| {
+            let name = words(&item.name);
+            let shared = said.iter().any(|s| name.iter().any(|n| alike(s, n)));
+            let away = near.map_or(index as i64, |(x, y)| {
+                let (cx, cy) = item.center();
+                (cx - x).abs() + (cy - y).abs()
+            });
+            (if shared { away - 100_000 } else { away }, index)
+        })
+        .collect();
+    order.sort_unstable();
+    order.into_iter().take(most).map(|(_, index)| index).collect()
+}
+
+/// A program's own name for a part, as words: "btnOvalShape" is "oval
+/// shape". Only used for a button that has no other name.
+pub fn words_of_id(id: &str) -> String {
+    let mut out = String::new();
+    let mut before = ' ';
+    for c in id.chars() {
+        if !c.is_alphabetic() {
+            out.push(' ');
+        } else {
+            if c.is_uppercase() && before.is_lowercase() {
+                out.push(' ');
+            }
+            out.extend(c.to_lowercase());
+        }
+        before = c;
+    }
+    let part = ["btn", "button", "cmd", "img", "ico", "icon", "ctrl", "control", "id", "root", "container"];
+    let left: Vec<&str> = out
+        .split_whitespace()
+        .filter(|w| w.len() >= 3 && !part.contains(w))
+        .collect();
+    if left.len() > 4 { String::new() } else { left.join(" ") }
 }
 
 /// Words that make a click worth a question first. Whole words only:
@@ -613,6 +877,16 @@ mod tests {
     }
 
     #[test]
+    fn the_address_bar_is_known_from_a_page_s_search_box() {
+        assert!(is_address_bar("Address and search bar"));
+        assert!(is_address_bar("Search with Google or enter address"));
+        assert!(!is_address_bar("Search"));
+        assert!(!is_address_bar("Delivery address"));
+        assert!(means_address_bar("the address bar"));
+        assert!(!means_address_bar("search box"));
+    }
+
+    #[test]
     fn arrived_text_is_recognised() {
         assert!(text_arrived("hello world", "x\r\nhello  world"));
         assert!(text_arrived("দুধ, ডিম", "বাজার: দুধ, ডিম"));
@@ -663,6 +937,63 @@ mod tests {
         assert_eq!(name("গান শুনুন বাটন"), Some("গান শুনুন"));
         assert_eq!(name("YouTube"), None, "never the whole page");
         assert_eq!(name("Downloads"), None);
+    }
+
+    /// The names are those of Paint on Windows 11.
+    #[test]
+    fn small_icons_are_found_by_what_people_call_them() {
+        let paint: Vec<Element> = [
+            "Line", "Curve", "Oval", "Rectangle", "Rounded rectangle", "Polygon", "Triangle",
+            "Right triangle", "Five-point star", "Six-point star", "Heart", "Pencil", "Fill", "Text",
+            "Eraser", "Color picker", "Magnifier", "Brushes", "Shape outline", "Shape fill", "Red",
+            "Dark red", "Undo", "Redo", "Edit colors", "Rotate", "Crop",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Element {
+            name: name.to_string(),
+            rect: (300 + (i as i64 % 9) * 26, 60 + (i as i64 / 9) * 26, 22, 22),
+            kind: ElementKind::Button,
+        })
+        .collect();
+        let name = |t: &str| best_match(t, None, &paint).map(|e| e.name.as_str());
+        for (said, there) in [
+            ("circle", "Oval"), ("the circle icon", "Oval"), ("Oval shape", "Oval"),
+            ("circle shape tool", "Oval"), ("সার্কেল আইকন", "Oval"), ("সার্কেল আইকনটাতে", "Oval"),
+            ("গোল শেপটা", "Oval"), ("rectangle shape", "Rectangle"), ("square", "Rectangle"),
+            ("rounded square", "Rounded rectangle"), ("triangle", "Triangle"),
+            ("rubber", "Eraser"), ("ইরেজারটা", "Eraser"), ("paint bucket", "Fill"),
+            ("pencil tool", "Pencil"), ("পেন্সিল", "Pencil"), ("shape fill", "Shape fill"),
+            ("shape outline", "Shape outline"), ("color picker", "Color picker"),
+            ("eyedropper", "Color picker"), ("red color", "Red"), ("লাল রং", "Red"),
+            ("magnifying glass", "Magnifier"), ("heart shape", "Heart"),
+        ] {
+            assert_eq!(name(said), Some(there), "{said}");
+        }
+        assert_eq!(name("star"), None, "there are two");
+        // The AI points a few icons off: the name decides.
+        let oval = best_match("circle", Some((420, 70)), &paint).unwrap();
+        assert_eq!(oval.name, "Oval");
+    }
+
+    #[test]
+    fn the_whole_name_wins_over_half_a_name_next_to_the_place() {
+        let menu = [at("Save", ElementKind::Item, 0, 100), at("Save as", ElementKind::Item, 0, 140)];
+        assert_eq!(best_match("Save", Some((60, 146)), &menu).unwrap().name, "Save");
+        assert_eq!(best_match("Save as", Some((60, 116)), &menu).unwrap().name, "Save as");
+    }
+
+    #[test]
+    fn what_is_there_is_told_when_the_wanted_thing_is_not() {
+        let items = [
+            item("Pencil", ElementKind::Button, 0),
+            item("Rounded rectangle", ElementKind::Button, 900),
+            item("Polygon", ElementKind::Button, 40),
+        ];
+        assert_eq!(nearest("rectangle with a hole", Some((200, 0)), &items, 2), [1, 0]);
+        assert_eq!(words_of_id("btnOvalShape"), "oval shape");
+        assert_eq!(words_of_id("PencilTool"), "pencil tool");
+        assert_eq!(words_of_id("x1_42"), "");
     }
 
     #[test]

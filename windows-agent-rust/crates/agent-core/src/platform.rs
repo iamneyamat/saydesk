@@ -200,6 +200,22 @@ pub trait Platform: Send + Sync {
         privacy: &'a CapturePrivacy,
     ) -> BoxFuture<'a, Result<Capture, CmdError>>;
 
+    /// A small grey copy of one display, only to see whether something
+    /// changed. It is not masked, so it must never leave this PC or be
+    /// stored. `None` = not possible here.
+    fn glance<'a>(&'a self, _monitor: &'a str) -> BoxFuture<'a, Option<image::GrayImage>> {
+        Box::pin(async { None })
+    }
+
+    /// The whole desktop as video, for this thread only. An error means
+    /// the caller sends single pictures instead.
+    fn open_video(
+        &self,
+        _wanted: crate::video::VideoWanted,
+    ) -> Result<Box<dyn crate::video::ScreenVideo>, CmdError> {
+        Err(CmdError::new("video_unavailable", "This PC cannot make video of the screen."))
+    }
+
     /// Foreground window facts (process, title, rect) for the
     /// never-capture check and recipe expect verification.
     /// `None` = cannot tell on this platform.
@@ -248,6 +264,28 @@ pub trait Platform: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The same for long lists that make their rows while they are
+    /// scrolled: page through them until the name turns up.
+    fn seek_element<'a>(&'a self, _target: &'a str) -> BoxFuture<'a, Option<crate::elements::Found>> {
+        Box::pin(async { None })
+    }
+
+    /// Where one can draw in the window in front, in pixels, and
+    /// whether the window itself calls it a canvas.
+    fn canvas<'a>(&'a self) -> BoxFuture<'a, Option<((i64, i64, i64, i64), bool)>> {
+        Box::pin(async { None })
+    }
+
+    /// Draw these lines with the mouse, in pixels: press at the first
+    /// point, follow the others, let go at the last.
+    fn draw_strokes<'a>(
+        &'a self,
+        _strokes: &'a [Vec<(i64, i64)>],
+        _cancel: CancelToken,
+    ) -> BoxFuture<'a, Result<(), CmdError>> {
+        Box::pin(async { Err(CmdError::new("not_supported", "This PC cannot draw with the mouse.")) })
+    }
+
     /// What is at this point of the screen, if it has a name.
     fn element_at<'a>(&'a self, _x: i64, _y: i64) -> BoxFuture<'a, Option<crate::elements::Found>> {
         Box::pin(async { None })
@@ -255,6 +293,12 @@ pub trait Platform: Send + Sync {
 
     /// The user's window in front: its number and its program.
     fn front_window(&self) -> Option<(i64, String)> {
+        None
+    }
+
+    /// The number of the last copy, and its text if it is newer than
+    /// `seen` and may leave this PC.
+    fn copied(&self, _seen: Option<u32>) -> Option<(u32, Option<String>)> {
         None
     }
 
@@ -267,12 +311,26 @@ pub trait Platform: Send + Sync {
         Box::pin(async { (Vec::new(), Vec::new()) })
     }
 
-    /// Where a listed thing is this moment, checked to be reachable.
-    /// The error says in plain words why it must not be clicked.
-    fn find_item<'a>(
+    /// Scroll a page to its own box with this name, when it has one that
+    /// cannot be seen now.
+    fn bring_box<'a>(&'a self, _into: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
+    /// Press the thing with this name at this place without the mouse.
+    /// `false` = it does not let us, so it needs a real click.
+    fn press_named<'a>(&'a self, _name: &'a str, _at: (i64, i64)) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
+    /// Find a listed thing again, check that it can be reached, and
+    /// with `quiet` press it without the mouse if it lets us. The error
+    /// says in plain words why it must not be clicked.
+    fn press_item<'a>(
         &'a self,
         _item: &'a crate::elements::ScreenItem,
-    ) -> BoxFuture<'a, Result<crate::elements::Found, String>> {
+        _quiet: bool,
+    ) -> BoxFuture<'a, Result<crate::elements::Pressed, String>> {
         Box::pin(async { Err("This PC cannot find things by number.".to_string()) })
     }
 

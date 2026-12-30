@@ -16,25 +16,25 @@
 library;
 
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../protocol.dart' show DrawMark;
 import '../state/app_controller.dart';
-import '../theme/app_theme.dart';
+
+/// Bright enough on every screen; the dark edge does the rest.
+const _markColour = Color(0xFF35C2BA);
 
 class LivePicture extends StatefulWidget {
   const LivePicture({
     super.key,
     required this.controller,
-    required this.frame,
     required this.onSent,
     this.dragMode = false,
     this.showButtons = true,
   });
 
   final AppController controller;
-  final Uint8List frame;
 
   /// Told after every touch whether it went out to the PC.
   final ValueChanged<bool> onSent;
@@ -267,105 +267,44 @@ class _LivePictureState extends State<LivePicture> {
     });
   }
 
-  /// The "show me where" marker on the picture: a ring at the
-  /// exact spot plus its label. Position follows the same
-  /// contain-rect + zoom transform the tap handling uses, so it
-  /// stays on the right place while zooming or panning.
-  Widget _annotationMarker(Size box) {
+  /// Everything SayDesk marked, over the picture. It follows the zoom
+  /// the same way a tap does, so it stays on its place.
+  List<Widget> _marks(Size box) {
     final controller = widget.controller;
-    final annotation = controller.annotation!;
     final rect = _imageRect(box, controller.frameWidth, controller.frameHeight);
-    if (rect == null) return const SizedBox.shrink();
-    final scene = Offset(
-      rect.left + annotation.x * rect.width,
-      rect.top + annotation.y * rect.height,
-    );
-    final point = MatrixUtils.transformPoint(_matrix, scene);
-    const ring = 54.0;
-    final label = annotation.label;
-    final labelAbove = point.dy > 90;
-    return Positioned(
-      left: (point.dx - ring / 2).clamp(0.0, box.width - ring),
-      top: (point.dy - ring / 2).clamp(0.0, box.height - ring),
-      child: IgnorePointer(
+    if (rect == null) return const [];
+    final one = controller.annotation;
+    final marks = [
+      ...controller.drawing,
+      if (one != null)
+        DrawMark(
+          shape: 'spot',
+          box: Rect.fromLTWH(one.x, one.y, 0, 0),
+          text: one.label,
+        ),
+    ];
+    if (marks.isEmpty) return const [];
+    final s = controller.strings;
+    return [
+      IgnorePointer(
         child: Semantics(
-          label: label.isEmpty ? 'Marked place' : 'Marked: $label',
-          child: SizedBox(
-            width: ring,
-            height: ring,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Container(
-                  width: ring,
-                  height: ring,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: SayDeskColors.cyan, width: 3),
-                    boxShadow: [
-                      BoxShadow(
-                        color: SayDeskColors.cyan.withValues(alpha: 0.55),
-                        blurRadius: 14,
-                      ),
-                    ],
-                  ),
-                ),
-                Center(
-                  child: Container(
-                    width: 10,
-                    height: 10,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: SayDeskColors.cyan,
-                    ),
-                  ),
-                ),
-                if (label.isNotEmpty)
-                  Positioned(
-                    left: -70,
-                    right: -70,
-                    top: labelAbove ? null : ring + 6,
-                    bottom: labelAbove ? ring + 6 : null,
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: SayDeskColors.navySurface.withValues(
-                            alpha: 0.92,
-                          ),
-                          borderRadius: BorderRadius.circular(
-                            SayDeskRadius.pill,
-                          ),
-                          border: Border.all(color: SayDeskColors.cyan),
-                        ),
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+          label: [for (final m in marks) s.marked(m.text)].join(', '),
+          child: CustomPaint(
+            painter: _MarksPainter(
+              marks,
+              rect,
+              _matrix,
+              DefaultTextStyle.of(context).style,
             ),
           ),
         ),
       ),
-    );
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final frame = widget.frame;
     return LayoutBuilder(
       builder: (context, constraints) {
         final box = Size(constraints.maxWidth, constraints.maxHeight);
@@ -384,14 +323,7 @@ class _LivePictureState extends State<LivePicture> {
               onScaleStart: _onScaleStart,
               onScaleUpdate: (details) => _onScaleUpdate(details, box),
               onScaleEnd: (details) => _onScaleEnd(details, box),
-              child: Transform(
-                transform: _matrix,
-                child: Image.memory(
-                  frame,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                ),
-              ),
+              child: Transform(transform: _matrix, child: _screen(controller)),
             ),
             if (_tapMark != null)
               Positioned(
@@ -403,13 +335,7 @@ class _LivePictureState extends State<LivePicture> {
                     height: 36,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      border: Border.all(color: SayDeskColors.cyan, width: 3),
-                      boxShadow: [
-                        BoxShadow(
-                          color: SayDeskColors.cyan.withValues(alpha: 0.5),
-                          blurRadius: 12,
-                        ),
-                      ],
+                      border: Border.all(color: _markColour, width: 3),
                     ),
                   ),
                 ),
@@ -418,7 +344,7 @@ class _LivePictureState extends State<LivePicture> {
               IgnorePointer(
                 child: CustomPaint(painter: _DragLine(_dragFrom!, _dragTo!)),
               ),
-            if (controller.annotation != null) _annotationMarker(box),
+            ..._marks(box),
             if (widget.showButtons || _zoomed)
               Positioned(
                 right: 8,
@@ -431,7 +357,7 @@ class _LivePictureState extends State<LivePicture> {
                       if (widget.showButtons) ...[
                         _overlayButton(
                           icon: Icons.keyboard_arrow_up,
-                          tooltip: 'Scroll up',
+                          tooltip: controller.strings.scrollUp,
                           onPressed: () {
                             if (!controller.sendScroll(3)) {
                               widget.onSent(false);
@@ -441,7 +367,7 @@ class _LivePictureState extends State<LivePicture> {
                         const SizedBox(height: 8),
                         _overlayButton(
                           icon: Icons.keyboard_arrow_down,
-                          tooltip: 'Scroll down',
+                          tooltip: controller.strings.scrollDown,
                           onPressed: () {
                             if (!controller.sendScroll(-3)) {
                               widget.onSent(false);
@@ -453,7 +379,7 @@ class _LivePictureState extends State<LivePicture> {
                         const SizedBox(height: 8),
                         _overlayButton(
                           icon: Icons.fit_screen_outlined,
-                          tooltip: 'Reset zoom',
+                          tooltip: controller.strings.resetZoom,
                           onPressed: _resetZoom,
                         ),
                       ],
@@ -467,29 +393,51 @@ class _LivePictureState extends State<LivePicture> {
     );
   }
 
+  Widget _screen(AppController controller) {
+    final texture = controller.videoTexture;
+    if (texture != null) {
+      return FittedBox(
+        child: SizedBox(
+          width: controller.frameWidth.toDouble(),
+          height: controller.frameHeight.toDouble(),
+          child: Texture(
+            textureId: texture,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      );
+    }
+    final picture = controller.frameBytes;
+    if (picture != null) {
+      return Image.memory(picture, fit: BoxFit.contain, gaplessPlayback: true);
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          controller.strings.screenHidden,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white, fontSize: 16),
+        ),
+      ),
+    );
+  }
+
   Widget _overlayButton({
     required IconData icon,
     required String tooltip,
     required VoidCallback onPressed,
   }) {
-    return Container(
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: SayDeskColors.navySurface.withValues(alpha: 0.85),
-        border: Border.all(color: SayDeskColors.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+    // Over the PC's picture, so it does not follow the phone's theme.
+    return IconButton(
+      style: IconButton.styleFrom(
+        backgroundColor: const Color(0xCC131415),
+        foregroundColor: Colors.white,
+        minimumSize: const Size(48, 48),
       ),
-      child: IconButton(
-        icon: Icon(icon, color: SayDeskColors.cyan),
-        tooltip: tooltip,
-        onPressed: onPressed,
-      ),
+      icon: Icon(icon),
+      tooltip: tooltip,
+      onPressed: onPressed,
     );
   }
 }
@@ -504,7 +452,7 @@ class _DragLine extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = SayDeskColors.cyan
+      ..color = _markColour
       ..strokeWidth = 3;
     canvas
       ..drawLine(from, to, paint)
@@ -514,4 +462,128 @@ class _DragLine extends CustomPainter {
 
   @override
   bool shouldRepaint(_DragLine old) => old.from != from || old.to != to;
+}
+
+/// Boxes, circles, arrows and words, as SayDesk draws them on the PC.
+class _MarksPainter extends CustomPainter {
+  _MarksPainter(this.marks, this.picture, Matrix4 zoom, this.letters)
+    : zoom = zoom.clone();
+
+  final List<DrawMark> marks;
+  final Rect picture;
+  final Matrix4 zoom;
+  final TextStyle letters;
+
+  Offset _at(Offset part) => MatrixUtils.transformPoint(
+    zoom,
+    Offset(
+      picture.left + part.dx * picture.width,
+      picture.top + part.dy * picture.height,
+    ),
+  );
+
+  static Paint _pen(Color color, double width) => Paint()
+    ..color = color
+    ..strokeWidth = width
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final mark in marks) {
+      if (mark.lines.isNotEmpty) {
+        for (final line in mark.lines) {
+          if (line.points.length < 2) continue;
+          final path = Path()
+            ..addPolygon([for (final p in line.points) _at(p)], false);
+          canvas
+            ..drawPath(path, _pen(const Color(0x99FFFFFF), 4))
+            ..drawPath(path, _pen(line.color ?? _markColour, 2));
+        }
+        continue;
+      }
+      final box = Rect.fromPoints(
+        _at(mark.box.topLeft),
+        _at(mark.box.bottomRight),
+      );
+      final path = Path();
+      var words = box;
+      switch (mark.shape) {
+        case 'spot':
+          words = Rect.fromCircle(center: box.topLeft, radius: 22);
+          path
+            ..addOval(words)
+            ..addOval(Rect.fromCircle(center: box.topLeft, radius: 2));
+        case 'circle':
+          path.addOval(box);
+        case 'underline':
+          path
+            ..moveTo(box.left, box.bottom)
+            ..lineTo(box.right, box.bottom);
+        case 'arrow':
+          final from = _at(mark.from ?? mark.box.topLeft);
+          final to = _at(mark.to ?? mark.box.bottomRight);
+          final back = (from - to).direction;
+          path
+            ..moveTo(from.dx, from.dy)
+            ..lineTo(to.dx, to.dy)
+            ..moveTo(to.dx, to.dy)
+            ..relativeLineTo(
+              14 * math.cos(back + 0.5),
+              14 * math.sin(back + 0.5),
+            )
+            ..moveTo(to.dx, to.dy)
+            ..relativeLineTo(
+              14 * math.cos(back - 0.5),
+              14 * math.sin(back - 0.5),
+            );
+          words = Rect.fromCenter(center: from, width: 8, height: 8);
+        case 'text':
+          break;
+        default:
+          path.addRRect(RRect.fromRectAndRadius(box, const Radius.circular(4)));
+      }
+      canvas
+        ..drawPath(path, _pen(const Color(0x99000000), 6))
+        ..drawPath(path, _pen(_markColour, 3));
+      if (mark.text.isNotEmpty) _write(canvas, size, mark.text, words);
+    }
+  }
+
+  void _write(Canvas canvas, Size size, String text, Rect near) {
+    final words = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: letters.copyWith(
+          color: Colors.white,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      maxLines: 2,
+      ellipsis: '…',
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: math.max(40, math.min(220, size.width - 24)));
+    final back = Size(words.width + 16, words.height + 8);
+    // Above the mark; under it when there is no room.
+    final top = near.top - back.height - 6 >= 0
+        ? near.top - back.height - 6
+        : near.bottom + 6;
+    final left = (near.center.dx - back.width / 2)
+        .clamp(4.0, math.max(4.0, size.width - back.width - 4))
+        .toDouble();
+    final place = Offset(left, top);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(place & back, const Radius.circular(6)),
+      Paint()..color = const Color(0xE6131415),
+    );
+    words
+      ..paint(canvas, place + const Offset(8, 4))
+      ..dispose();
+  }
+
+  @override
+  bool shouldRepaint(_MarksPainter old) =>
+      old.marks != marks || old.picture != picture || old.zoom != zoom;
 }

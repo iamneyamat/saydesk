@@ -6,19 +6,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../connection/direct_ws_connection.dart';
 import '../connection/pc_connection.dart';
+import '../connection/phone_wire.dart';
 import '../connection/relay_connection.dart';
 import '../l10n/strings.dart';
 import '../services/overlay_service.dart';
+import '../services/phone_files.dart';
+import '../services/pc_video.dart';
+import '../services/vault.dart';
 import '../services/voice_service.dart';
+import '../services/wake.dart';
 import '../protocol.dart';
 import 'command_delivery.dart';
+import 'file_transfers.dart';
+import 'own_buttons.dart';
 
 export 'command_delivery.dart' show SendResult;
 
@@ -34,6 +41,7 @@ class LogEntry {
     required this.text,
     this.suggestions = const [],
     this.needsConfirmation = false,
+    this.picture,
   });
 
   final DateTime time;
@@ -46,6 +54,9 @@ class LogEntry {
   /// Vision click জিনিসটা খুঁজে পেয়েছে, click-এর আগে হ্যাঁ/না লাগবে।
   /// সবচেয়ে নতুন entry-তে হলে command tab হ্যাঁ/না button দেখায়।
   final bool needsConfirmation;
+
+  /// How the PC's screen looked when the job was over.
+  final Uint8List? picture;
 }
 
 /// Pairing চেষ্টার ফল। ব্যর্থ হলে কেন ব্যর্থ, সেটাও থাকে।
@@ -82,9 +93,8 @@ enum SettingsSync {
 }
 
 class AppController extends ChangeNotifier {
-  /// UI is English only (simple, easy English). Voice commands can
-  /// still be Bangla, Banglish or English — see [voiceLocaleId].
-  final AppLanguage _language = AppLanguage.english;
+  /// What the person chose. Null: the same as the phone.
+  AppLanguage? _chosenLanguage;
 
   /// Language for the in-app dictation mic: 'bn_BD' or 'en_US'.
   String _voiceLocaleId = 'en_US';
@@ -98,6 +108,17 @@ class AppController extends ChangeNotifier {
   int _frameHeight = 0;
   DateTime? _frameAt;
   bool _masked = false;
+
+  final PcVideo _video = PcVideo();
+  bool _videoOn = false;
+  int? _videoTexture;
+
+  /// How often this phone could not play the video.
+  int _videoFailures = 0;
+
+  /// The live view waits while the app is in the background.
+  bool _livePaused = false;
+
   bool get canPoint {
     final at = _frameAt;
     if (at == null || _masked || _frameWidth <= 0 || _frameHeight <= 0) {
@@ -108,7 +129,7 @@ class AppController extends ChangeNotifier {
   }
 
   bool _liveEnabled = false;
-  int _liveFps = 2;
+  int _liveFps = 15;
 
   /// Live ছবি সর্বোচ্চ কত pixel চওড়া চাই। Live tab তার box-এর
   /// আসল pixel মাপ থেকে এটা বসায়, যাতে ছোট screen-এ অকারণে বড়
@@ -138,6 +159,11 @@ class AppController extends ChangeNotifier {
   String? _brainPauseReason;
   String? _brainRedirectedGoal;
   final List<BrainStep> _brainSteps = [];
+
+  /// The PC says when its AI begins and ends a job.
+  bool _brainOn = false;
+
+  List<DrawMark> _drawing = const [];
 
   AnnotationReceived? _annotation;
   DateTime? _annotationAt;
@@ -227,6 +253,25 @@ class AppController extends ChangeNotifier {
   final Map<String, String> _silentKinds = {};
   bool _disposed = false;
 
+  // --- Files, clipboard, own buttons ---
+  final PhoneFiles _files = PhoneFiles();
+  late final FileTransfers _transfers = FileTransfers(
+    files: _files,
+    send: (message) => _connection?.send(message) ?? false,
+    sendBinary: (frame) => _connection?.sendBinary(frame) ?? false,
+    slowly: () => _viaRelay,
+    onChange: _notify,
+    onOver: _onFileOver,
+  );
+  PhoneFile? _sharedFile;
+  String? _sharedText;
+  String? _lastCopied;
+  List<OwnButton> _buttons = const [];
+  ButtonRun? _run;
+
+  /// The tab a tap on the home-screen widget asks for.
+  String? _openTab;
+
   // --- Floating bubble + voice session (v2) ---
   final OverlayService _overlay = OverlayService();
   StreamSubscription<OverlayAction>? _overlayActionSub;
@@ -245,6 +290,11 @@ class AppController extends ChangeNotifier {
   VoiceService phoneSpeech = SpeechVoiceService();
   bool _phoneSpeechOn = false;
 
+  /// Heard by the phone's own speech service and not sent yet.
+  String _phoneWords = '';
+  bool _voiceMuted = false;
+  String? _lastVoiceTrouble;
+
   /// Mic chunks captured while waiting for voice_ready (the first
   /// words must not be lost). Capped at about 3 seconds.
   final List<Uint8List> _micBuffer = [];
@@ -260,10 +310,54 @@ class AppController extends ChangeNotifier {
 
   OverlayState get overlayState => _overlay.state;
   bool get voiceActive => _voiceSessionId != null;
+
+  /// A talk runs or is just starting.
+  bool get talking =>
+      voiceActive ||
+      overlayState.mode == OverlayMode.talking ||
+      overlayState.mode == OverlayMode.connecting;
+
+  bool get voiceMuted => _voiceMuted;
+
+  /// The phone's own speech service has the microphone to itself.
+  bool get canMute => voiceActive && !_phoneSpeechOn;
+
+  /// While a talk runs: the last words of either side, or what to do.
+  String? get talkLine {
+    if (!talking) return null;
+    if (_voiceMuted) return strings.mutedNow;
+    return liveWords ??
+        (_voiceReady || _phoneSpeechOn
+            ? strings.listening
+            : strings.gettingReady);
+  }
+
   bool get voiceReady => _voiceReady;
 
-  AppLanguage get language => _language;
-  AppStrings get strings => AppStrings.of(_language);
+  /// Null: the same as the phone.
+  AppLanguage? get chosenLanguage => _chosenLanguage;
+  AppLanguage get language =>
+      _chosenLanguage ??
+      AppLanguage.fromCode(PlatformDispatcher.instance.locale.languageCode) ??
+      AppLanguage.english;
+  AppStrings get strings => AppStrings.of(language);
+
+  Future<void> setLanguage(AppLanguage? language) async {
+    _chosenLanguage = language;
+    PhoneWire.language = this.language.code;
+    if (_pcHasWords) _send(PhoneMessages.language(this.language.code));
+    _notify();
+    unawaited(
+      _overlay.setLanguage(bangla: this.language == AppLanguage.bangla),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    if (language == null) {
+      await prefs.remove('language');
+    } else {
+      await prefs.setString('language', language.code);
+    }
+  }
+
   String get voiceLocaleId => _voiceLocaleId;
   PairingInfo? get pairing => _pairing;
   bool get hasPairing => _pairing != null;
@@ -274,7 +368,7 @@ class AppController extends ChangeNotifier {
 
   /// Which way the current connection goes, in plain words.
   String? get routeLabel =>
-      isConnected ? (_viaRelay ? strings.routeRelay : strings.routeWifi) : null;
+      isConnected ? (_viaRelay ? strings.overRelay : strings.overWifi) : null;
 
   Uint8List? get frameBytes => _frameBytes;
   int get frameWidth => _frameWidth;
@@ -284,6 +378,15 @@ class AppController extends ChangeNotifier {
   bool get liveEnabled => _liveEnabled;
   int get liveFps => _liveFps;
   int get liveWidth => _liveWidth;
+
+  /// The PC's video, to show with a [Texture].
+  int? get videoTexture => _videoTexture;
+
+  /// The PC hides its screen now (bank, password).
+  bool get screenHidden => _masked;
+
+  bool get hasPicture =>
+      _videoTexture != null || _frameBytes != null || _masked;
 
   List<LogEntry> get log => List.unmodifiable(_log);
 
@@ -311,7 +414,28 @@ class AppController extends ChangeNotifier {
   List<BrainStep> get brainSteps => List.unmodifiable(_brainSteps);
 
   /// A brain task is running (or paused mid-task).
-  bool get brainWorking => _brainProgress != null || _brainPaused;
+  bool get brainWorking => _brainOn || _brainProgress != null || _brainPaused;
+
+  /// Anything Stop would end.
+  bool get running => brainWorking || voiceActive || _run != null;
+
+  /// What SayDesk drew on the PC's screen.
+  List<DrawMark> get drawing => _drawing;
+
+  List<FileMove> get fileMoves => _transfers.moves;
+
+  /// Shared to SayDesk from another app; goes out only after a yes.
+  PhoneFile? get sharedFile => _sharedFile;
+
+  List<OwnButton> get ownButtons => _buttons;
+
+  /// The own button that runs now.
+  OwnButton? get runningButton => _run?.button;
+
+  bool get canWakePc =>
+      !isConnected &&
+      (_pairing?.lanMac ?? '').isNotEmpty &&
+      (_pairing?.hasLan ?? false);
 
   AnnotationReceived? get annotation => _annotation;
   DateTime? get annotationAt => _annotationAt;
@@ -330,6 +454,8 @@ class AppController extends ChangeNotifier {
     _voiceLocaleId = prefs.getString('voiceLocale') == 'bn_BD'
         ? 'bn_BD'
         : 'en_US';
+    _chosenLanguage = AppLanguage.fromCode(prefs.getString('language'));
+    _buttons = OwnButton.listFrom(prefs.getString('ownButtons'));
     _quietVoice = prefs.getBool('quietVoice') ?? false;
     final savedSettings = prefs.getString('pcSettings');
     if (savedSettings != null) {
@@ -340,25 +466,24 @@ class AppController extends ChangeNotifier {
         // A broken save falls back to defaults; never blocks start.
       }
     }
-    final savedPairing = prefs.getString('pairing');
-    if (savedPairing != null) {
-      try {
-        final decoded = jsonDecode(savedPairing);
-        if (decoded is Map<String, dynamic>) {
-          _pairing = PairingInfo.fromJson(decoded);
-        }
-      } on FormatException {
-        _pairing = null;
-      }
-    }
+    PhoneWire.identity = await Vault.identity();
+    PhoneWire.language = language.code;
+    _pairing = await Vault.loadPairing();
     _notify();
     if (_pairing != null) {
       unawaited(_attemptConnect(first: true));
     }
+    _video
+      ..onFailed = _onVideoFailed
+      ..onLost = _onVideoLost;
     _overlayActionSub = _overlay.actions.listen(_onOverlayAction);
     _micAudioSub = _overlay.micAudio.listen(_onMicAudio);
+    _files.onOpened = _onOpened;
+    unawaited(_files.init());
+    _showButtonsOnWidget();
     unawaited(
       _overlay.init().then((_) {
+        _overlay.setLanguage(bangla: language == AppLanguage.bangla);
         _pushOverlayConnection();
         _notify();
       }),
@@ -379,8 +504,7 @@ class AppController extends ChangeNotifier {
     await prefs.setBool('quietVoice', quiet);
   }
 
-  /// Dictation language for the in-app mic button. The UI stays
-  /// English; this only changes what language the mic listens for.
+  /// What language the phone's own dictation listens for.
   Future<void> setVoiceLocale(String localeId) async {
     _voiceLocaleId = localeId;
     _notify();
@@ -486,7 +610,7 @@ class AppController extends ChangeNotifier {
     if (!started) {
       if (_lastStartFailure == PairResult.relayNotReady) {
         _linkState = LinkState.disconnected;
-        _addLog(LogKind.fail, strings.relayNote);
+        _addLog(LogKind.fail, strings.noRelay);
         _notify();
         return;
       }
@@ -574,11 +698,13 @@ class AppController extends ChangeNotifier {
       case CommandKept():
         if (_keptCommands > 0) {
           _keptCommands--;
-          _addLog(LogKind.info, strings.commandKept);
+          _addLog(LogKind.info, strings.keptForPc);
           _notify();
         }
       case AckReceived(:final id):
         _delivery.onAck(id);
+      case CodeChanged(:final code):
+        _takeNewCode(code);
       case HelloAck(:final pcName, :final state, :final settings):
         _helloTimer?.cancel();
         _pcName = pcName ?? _pcName;
@@ -587,8 +713,10 @@ class AppController extends ChangeNotifier {
         _linkState = LinkState.connected;
         _reconnectDelaySeconds = 1;
         _authFailed = false;
+        _pcHasWords = event.words;
         _rememberPc(event);
         _delivery.connected(pcConfirms: event.acks);
+        _transfers.connected();
         _startPingWatchdog();
         // Banner যেন পুরনো অবস্থা (যেমন আগের Lock) দেখিয়ে না রাখে:
         // connect হলেই PC-র এখনকার অবস্থা আবার জেনে নেওয়া হয়।
@@ -601,13 +729,11 @@ class AppController extends ChangeNotifier {
         requestCatalog();
         requestPcSettings();
         requestUsage();
-        if (_liveEnabled) {
-          _connection?.send(_streamMessage(enabled: true));
-        }
+        _askForLive();
         if (_pairCompleter != null && !_pairCompleter!.isCompleted) {
           _pairCompleter!.complete(PairResult.ok);
         }
-        if (!wasConnected) _addLog(LogKind.info, strings.statusConnected);
+        if (!wasConnected) _addLog(LogKind.info, strings.connected);
         _pushOverlayConnection();
         _notify();
       case AuthError()
@@ -624,7 +750,7 @@ class AppController extends ChangeNotifier {
           _pairCompleter!.complete(PairResult.authFailed);
         } else {
           _linkState = LinkState.disconnected;
-          _addLog(LogKind.fail, strings.authFailed);
+          _addLog(LogKind.fail, strings.wrongCode);
           _notify();
         }
       case StatusChanged(:final state, :final pcName, :final settings):
@@ -635,11 +761,8 @@ class AppController extends ChangeNotifier {
         // PC unlock হলে agent live stream বন্ধ করে দিয়েছিল (lock
         // screen-এর ছবি নেওয়া যায় না)। Live switch এখনো চালু থাকলে
         // stream আবার শুরু করা হয়, ব্যবহারকারীকে আবার চাপতে হয় না।
-        if (state == PcState.awake &&
-            wasState != PcState.awake &&
-            _liveEnabled &&
-            isConnected) {
-          _connection?.send(_streamMessage(enabled: true));
+        if (state == PcState.awake && wasState != PcState.awake) {
+          _askForLive();
         }
         _notify();
       case FrameReceived(
@@ -647,17 +770,29 @@ class AppController extends ChangeNotifier {
         :final width,
         :final height,
         :final masked,
+        :final live,
       ):
+        // The video already shows more than a single picture.
+        if (_videoOn && !live) break;
+        _closeVideo();
         if (masked ||
             (_frameAt != null &&
                 (width != _frameWidth || height != _frameHeight))) {
           _clearAnnotation();
         }
         _masked = masked;
-        _frameBytes = bytes;
+        _frameBytes = bytes.isEmpty ? null : bytes;
         _frameWidth = width;
         _frameHeight = height;
         _frameAt = DateTime.now();
+        _notify();
+      case VideoStarted(:final width, :final height):
+        if (!_liveEnabled || _livePaused) break;
+        if (width != _frameWidth || height != _frameHeight) _clearAnnotation();
+        _masked = false;
+        _frameWidth = width;
+        _frameHeight = height;
+        unawaited(_openVideo(width, height));
         _notify();
       case ResultReceived(
         :final id,
@@ -672,6 +807,17 @@ class AppController extends ChangeNotifier {
         :final annotation,
       ):
         _delivery.onResult(id);
+        if (_run case final run? when id != null && id == run.commandId) {
+          if (ok) {
+            _sendNextLine();
+          } else {
+            _run = null;
+            _addLog(
+              LogKind.fail,
+              strings.buttonStopped(run.button.name, run.current ?? ''),
+            );
+          }
+        }
         if (id != null && _statusRequestIds.remove(id)) {
           break; // status_request-এর জবাব/ভুল log-এ যাবে না
         }
@@ -688,6 +834,7 @@ class AppController extends ChangeNotifier {
           _notify();
           break;
         }
+        _brainOn = false;
         _brainProgress = null;
         _brainPaused = false;
         _brainPauseReason = null;
@@ -703,7 +850,7 @@ class AppController extends ChangeNotifier {
               : (error == 'need_answer' ? LogKind.info : LogKind.fail),
           (message != null && message.isNotEmpty)
               ? message
-              : (ok ? strings.doneOk : strings.doneFail),
+              : (ok ? strings.done : strings.didNotWork),
           suggestions: suggestions,
           needsConfirmation: needsConfirmation,
         );
@@ -725,9 +872,7 @@ class AppController extends ChangeNotifier {
             _overlay.showNoticeNotification(
               title:
                   event.title ??
-                  (event.isTimer
-                      ? strings.timerNoticeTitle
-                      : strings.noticeTitle),
+                  (event.isTimer ? strings.timerNotice : strings.newsNotice),
               body: message,
             ),
           );
@@ -736,6 +881,31 @@ class AppController extends ChangeNotifier {
       case AnnotationReceived():
         _showAnnotation(event);
         _notify();
+      case BrainRunning(:final on):
+        _brainOn = on;
+        if (on) {
+          _brainSteps.clear();
+          _brainRedirectedGoal = null;
+        } else {
+          _brainProgress = null;
+          _brainPaused = false;
+          _brainPauseReason = null;
+          _finishLastStep();
+        }
+        _pushBrainStateToBubble();
+        _notify();
+      case DrawingReceived(:final marks):
+        _drawing = marks;
+        _notify();
+      case TaskDone():
+        _onTaskDone(event);
+      case ClipboardReceived(:final text):
+        if (_pcSettings.clipboardSync ?? false) {
+          _lastCopied = text;
+          unawaited(_files.copyText(text));
+        }
+      case FileNews():
+        _transfers.onNews(event);
       case BrainPaused(:final reason):
         _brainPaused = true;
         _brainPauseReason = (reason != null && reason.trim().isNotEmpty)
@@ -772,7 +942,7 @@ class AppController extends ChangeNotifier {
         _routineQueue.add(event);
         _notify();
       case BrainProgress(:final message, :final duration):
-        final isNewTask = _brainProgress == null && !_brainPaused;
+        final isNewTask = _brainProgress == null && !_brainPaused && !_brainOn;
         if (isNewTask) {
           _brainSteps.clear();
           _brainRedirectedGoal = null;
@@ -822,14 +992,14 @@ class AppController extends ChangeNotifier {
           }
           _micBuffer.clear();
           unawaited(_overlay.voiceReady());
-          _addLog(LogKind.info, 'Voice connected. Speak now.');
+          _addLog(LogKind.info, strings.voiceReady);
           _notify();
         }
       case VoiceError(:final sessionId, :final message):
         if (_currentVoice(sessionId)) {
           final reason = (message != null && message.isNotEmpty)
               ? message
-              : 'Voice could not start on the PC.';
+              : strings.voiceNotStarted;
           if (_voiceSessionId != null && !_voiceReady) {
             unawaited(_talkWithPhoneSpeech(reason));
           } else {
@@ -851,7 +1021,7 @@ class AppController extends ChangeNotifier {
         :final isFinal,
       ):
         if (_currentVoice(sessionId) && isFinal) {
-          _liveWords = role == 'assistant' ? text : 'You said: $text';
+          _liveWords = role == 'assistant' ? text : strings.youSaid(text);
           _addLog(role == 'assistant' ? LogKind.ok : LogKind.sent, text);
           unawaited(_overlay.voiceTranscript(role, text));
           _notify();
@@ -859,6 +1029,16 @@ class AppController extends ChangeNotifier {
       case VoiceFlush(:final sessionId):
         if (_currentVoice(sessionId)) unawaited(_overlay.flushPlayback());
       case VoiceAudioReceived(:final frame):
+        final picture = decodeVideoFrame(frame);
+        if (picture != null) {
+          _onVideoFrame(picture);
+          break;
+        }
+        final piece = FilePiece.decode(frame);
+        if (piece != null) {
+          _transfers.onPiece(piece);
+          break;
+        }
         final decoded = decodeVoiceFrame(frame);
         if (decoded != null &&
             decoded.kind == VoiceFrame.kindReply &&
@@ -874,7 +1054,56 @@ class AppController extends ChangeNotifier {
   bool _currentVoice(int? id) =>
       voiceActive && !_phoneSpeechOn && (id == null || id == _voiceSessionId);
 
+  Future<void> _openVideo(int width, int height) async {
+    _videoOn = true;
+    final texture = await _video.open(width, height);
+    if (_disposed || !_videoOn) return;
+    if (texture == null) {
+      _onVideoFailed();
+      return;
+    }
+    _videoTexture = texture;
+    _frameBytes = null;
+    _notify();
+  }
+
+  void _onVideoFrame(VideoFrame frame) {
+    if (!_videoOn) return;
+    final couldPoint = canPoint;
+    _frameAt = DateTime.now();
+    if (frame.data.isNotEmpty) _video.push(frame.atMs, frame.data);
+    // The texture draws itself; the screens need no rebuild for it.
+    if (!couldPoint) _notify();
+  }
+
+  void _onVideoFailed() {
+    _videoFailures++;
+    _closeVideo();
+    _askForLive();
+    _notify();
+  }
+
+  /// Android took the picture away; ask for a new start of the video.
+  void _onVideoLost() {
+    _closeVideo();
+    _askForLive();
+    _notify();
+  }
+
+  void _closeVideo() {
+    if (!_videoOn && _videoTexture == null) return;
+    _videoOn = false;
+    _videoTexture = null;
+    unawaited(_video.close());
+  }
+
+  void _askForLive() {
+    if (!_liveEnabled || _livePaused || !isConnected) return;
+    _connection?.send(_streamMessage(enabled: true));
+  }
+
   void _clearPicture() {
+    _closeVideo();
     _clearAnnotation();
     _frameBytes = null;
     _frameWidth = _frameHeight = 0;
@@ -889,13 +1118,15 @@ class AppController extends ChangeNotifier {
     _pingTimer?.cancel();
     _delivery.disconnected();
     if (_voiceSessionId != null) {
-      _endVoiceSession(error: 'Connection to the PC was lost.');
+      _endVoiceSession(error: strings.voiceLost);
     } else {
       unawaited(phoneSpeech.stop());
     }
     _confirmQueue.clear();
     _routineQueue.clear();
     _brainQuestionQueue.clear();
+    _run = null;
+    _brainOn = false;
     _brainProgress = null;
     _brainLine = null;
     _brainPaused = false;
@@ -916,11 +1147,27 @@ class AppController extends ChangeNotifier {
       host: hello.lanHost,
       port: hello.lanPort,
       relayUrl: hello.relayUrl,
+      lanMac: hello.lanMac,
     );
     if (_pairing != null && _pairing!.code == learned.code) {
       _pairing = learned;
       unawaited(_savePairing());
     }
+  }
+
+  /// Another phone was removed on the PC, so the pairing code changed.
+  /// This phone stays paired; it only has to come back with the new one.
+  void _takeNewCode(String code) {
+    final old = _pairing;
+    if (old == null || code == old.code) return;
+    final connection = _connection;
+    _pairing = old.copyWith(code: code);
+    unawaited(_savePairing());
+    // The PC restarts its connections now. Through the relay this
+    // phone would keep waiting in the old room.
+    Timer(const Duration(seconds: 3), () {
+      if (!_disposed && identical(connection, _connection)) _dropAndRetry();
+    });
   }
 
   /// Permission চাওয়ার জবাব PC-তে পাঠানো। Dialog থেকে হ্যাঁ/না এলে ডাকা হয়।
@@ -962,7 +1209,7 @@ class AppController extends ChangeNotifier {
     _silentKinds[id] = 'brain_pause';
     _send(PhoneMessages.brainPause(id));
     _brainPaused = true;
-    _brainPauseReason = strings.pausedTitle;
+    _brainPauseReason = strings.pausedByYou;
     _pushBrainStateToBubble();
     _notify();
     return true;
@@ -990,7 +1237,7 @@ class AppController extends ChangeNotifier {
     _brainRedirectedGoal = trimmed;
     _brainPaused = false;
     _brainPauseReason = null;
-    _addLog(LogKind.sent, strings.redirected(trimmed));
+    _addLog(LogKind.sent, strings.taskChanged(trimmed));
     _pushBrainStateToBubble();
     _notify();
     return true;
@@ -1029,6 +1276,7 @@ class AppController extends ChangeNotifier {
     _annotationTimer?.cancel();
     _annotation = null;
     _annotationAt = null;
+    _drawing = const [];
   }
 
   void dismissNotice() {
@@ -1087,6 +1335,8 @@ class AppController extends ChangeNotifier {
     String? customInstructions,
     bool? annotateOnly,
     bool? pauseOnUserInput,
+    bool? clipboardSync,
+    String? workSpeed,
   }) {
     _pcSettings = _pcSettings.merge(
       PcSettings(
@@ -1096,6 +1346,8 @@ class AppController extends ChangeNotifier {
         customInstructions: customInstructions,
         annotateOnly: annotateOnly,
         pauseOnUserInput: pauseOnUserInput,
+        clipboardSync: clipboardSync,
+        workSpeed: workSpeed,
       ),
     );
     unawaited(_savePcSettings());
@@ -1111,6 +1363,8 @@ class AppController extends ChangeNotifier {
           customInstructions: customInstructions,
           annotateOnly: annotateOnly,
           pauseOnUserInput: pauseOnUserInput,
+          clipboardSync: clipboardSync,
+          workSpeed: workSpeed,
         ),
       );
       _settingsSync = SettingsSync.sent;
@@ -1138,7 +1392,7 @@ class AppController extends ChangeNotifier {
         }
       case 'settings_update':
         _settingsSync = SettingsSync.phoneOnly;
-        _addLog(LogKind.fail, strings.settingsNotAccepted);
+        _addLog(LogKind.fail, strings.settingNotTaken);
       case 'brain_pause':
         if (unknown) {
           _brainPaused = false;
@@ -1170,7 +1424,8 @@ class AppController extends ChangeNotifier {
         ? BubbleBrainState.paused
         : (_brainProgress == null
               ? BubbleBrainState.idle
-              : _brainProgress!.contains('Looking at the screen')
+              : _brainProgress!.contains('Looking at the screen') ||
+                    _brainProgress!.contains('Screen দেখছি')
               ? BubbleBrainState.thinking
               : BubbleBrainState.working);
     unawaited(
@@ -1202,7 +1457,7 @@ class AppController extends ChangeNotifier {
     if (text != null && !appInFront) {
       unawaited(
         _overlay.showNoticeNotification(
-          title: strings.questionNoticeTitle,
+          title: strings.questionNotice,
           body: text,
         ),
       );
@@ -1259,7 +1514,21 @@ class AppController extends ChangeNotifier {
     // The user may have just changed "Display over other apps" or
     // mic permission in Android Settings; re-check every resume.
     unawaited(_overlay.refreshState().then((_) => _notify()));
+    if (_livePaused) {
+      _livePaused = false;
+      _askForLive();
+    }
     recheckLink();
+    unawaited(_shareCopiedText());
+  }
+
+  /// Nobody looks at the live view now, so the PC need not send it.
+  void onAppHidden() {
+    if (!_liveEnabled || _livePaused) return;
+    _livePaused = true;
+    if (isConnected) _connection?.send(_streamMessage(enabled: false));
+    _clearPicture();
+    _notify();
   }
 
   /// The app came to the front or the phone changed network: find out
@@ -1293,6 +1562,9 @@ class AppController extends ChangeNotifier {
     if (isConnected && _viaRelay && !busy) _dropAndRetry();
   }
 
+  /// The PC can switch the language of its answers.
+  bool _pcHasWords = false;
+
   bool _send(Map<String, Object?> message) {
     if (!isConnected) return false;
     return _connection?.send(message) ?? false;
@@ -1322,7 +1594,7 @@ class AppController extends ChangeNotifier {
     if (result == SendResult.kept) _keptCommands++;
     if (result != SendResult.notConnected) _addLog(LogKind.sent, trimmed);
     if (result == SendResult.waiting) {
-      _addLog(LogKind.info, strings.commandWaiting);
+      _addLog(LogKind.info, strings.waitingToSend);
     }
     _notify();
     return result;
@@ -1416,16 +1688,19 @@ class AppController extends ChangeNotifier {
 
   /// Stream চালু/বন্ধের message। width জানালে PC সেই মাপের বেশি
   /// বড় ছবি পাঠায় না; quality PC নিজে link বুঝে কমায়-বাড়ায়।
-  Map<String, Object?> _streamMessage({required bool enabled}) => {
-    'type': 'stream',
-    'enabled': enabled,
-    'fps': _liveFps,
-    'width': _liveWidth,
-  };
+  Map<String, Object?> _streamMessage({required bool enabled}) =>
+      PhoneMessages.stream(
+        enabled: enabled,
+        // The relay carries 30 messages a second for everything.
+        fps: _viaRelay ? min(_liveFps, 12) : _liveFps,
+        width: _liveWidth,
+        video: _video.supported && _videoFailures < 2,
+      );
 
   void setLive({required bool enabled, int? fps, int? width}) {
     _liveEnabled = enabled;
-    if (fps != null) _liveFps = fps.clamp(1, 10);
+    if (!enabled) _clearPicture();
+    if (fps != null) _liveFps = fps.clamp(1, 30);
     if (width != null) _liveWidth = width.clamp(320, 2560);
     if (isConnected) {
       _connection?.send(_streamMessage(enabled: enabled));
@@ -1433,10 +1708,12 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  /// বড় Stop button: PC-কে সব কাজ বন্ধ করতে বলা, live-ও বন্ধ।
+  /// বড় Stop button: PC-কে সব কাজ বন্ধ করতে বলা। Live ছবি থাকে, যাতে
+  /// দেখা যায় PC সত্যিই থেমেছে।
   /// Connected না থাকলে false ফেরত দেয়, ভুয়া সফল দেখায় না।
   bool stopAll() {
-    _clearPicture();
+    // An old picture goes; a live one stays, without its mark.
+    _liveEnabled ? _clearAnnotation() : _clearPicture();
     if (!_phoneSpeechOn) unawaited(phoneSpeech.stop());
     if (_voiceSessionId != null) {
       _send(PhoneMessages.voiceStop(_voiceSessionId!));
@@ -1444,20 +1721,18 @@ class AppController extends ChangeNotifier {
       unawaited(_overlay.stopTalk());
     }
     // Nothing that is still waiting may start after Stop.
+    _run = null;
     _delivery.clear();
     final sent =
         isConnected &&
-        _deliver(PhoneMessages.action(_nextId(), 'stop'), 'STOP');
+        _deliver(PhoneMessages.action(_nextId(), 'stop'), strings.stop);
+    _brainOn = false;
     _brainPaused = false;
     _brainPauseReason = null;
     _brainProgress = null;
     _finishLastStep();
     _pushBrainStateToBubble();
-    if (_liveEnabled) {
-      _liveEnabled = false;
-      _connection?.send(_streamMessage(enabled: false));
-    }
-    if (sent) _addLog(LogKind.sent, 'STOP');
+    if (sent) _addLog(LogKind.sent, strings.stop);
     _notify();
     return sent;
   }
@@ -1496,12 +1771,12 @@ class AppController extends ChangeNotifier {
 
   /// এই PC বাদ দেওয়া: pairing তথ্য মুছে ফেলা।
   Future<void> unpair() async {
+    _transfers.clear();
     await disconnect();
     _pairing = null;
     _pcName = null;
     _pcState = PcState.unknown;
-    _frameBytes = null;
-    _frameAt = null;
+    _clearPicture();
     _liveEnabled = false;
     _brainProgress = null;
     _brainLine = null;
@@ -1511,16 +1786,13 @@ class AppController extends ChangeNotifier {
     _catalog = fallbackCatalog;
     _catalogFromPc = false;
     _log.clear();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('pairing');
+    await Vault.forgetPairing();
     _notify();
   }
 
   Future<void> _savePairing() async {
     final info = _pairing;
-    if (info == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('pairing', jsonEncode(info.toJson()));
+    if (info != null) await Vault.savePairing(info);
   }
 
   Future<void> _teardownConnection() async {
@@ -1539,6 +1811,7 @@ class AppController extends ChangeNotifier {
     String text, {
     List<String> suggestions = const [],
     bool needsConfirmation = false,
+    Uint8List? picture,
   }) {
     _log.insert(
       0,
@@ -1548,6 +1821,7 @@ class AppController extends ChangeNotifier {
         text: text,
         suggestions: suggestions,
         needsConfirmation: needsConfirmation,
+        picture: picture,
       ),
     );
     if (_log.length > 50) _log.removeRange(50, _log.length);
@@ -1557,6 +1831,222 @@ class AppController extends ChangeNotifier {
     if (_disposed) return;
     _pushQuestionToBubble();
     notifyListeners();
+  }
+
+  // --- Files, clipboard, own buttons, waking ---
+
+  /// A longer job is over. Its words are in the list already; the
+  /// picture joins them, and it becomes news when another app is open.
+  void _onTaskDone(TaskDone event) {
+    final at = _log.indexWhere(
+      (e) => e.kind != LogKind.sent && e.text == event.message,
+    );
+    if (at >= 0 && at < 6 && event.picture != null) {
+      final old = _log[at];
+      _log[at] = LogEntry(
+        time: old.time,
+        kind: old.kind,
+        text: old.text,
+        suggestions: old.suggestions,
+        needsConfirmation: old.needsConfirmation,
+        picture: event.picture,
+      );
+    } else if (at < 0 && event.message.isNotEmpty) {
+      _addLog(
+        event.ok ? LogKind.ok : LogKind.fail,
+        event.message,
+        picture: event.picture,
+      );
+    }
+    // Pictures are large; the older ones go.
+    var pictures = 0;
+    for (var i = 0; i < _log.length; i++) {
+      final e = _log[i];
+      if (e.picture != null && ++pictures > 5) {
+        _log[i] = LogEntry(
+          time: e.time,
+          kind: e.kind,
+          text: e.text,
+          suggestions: e.suggestions,
+        );
+      }
+    }
+    if (!appInFront) {
+      unawaited(
+        _overlay.showNoticeNotification(
+          title: event.ok ? strings.taskDoneTitle : strings.taskFailedTitle,
+          body: event.message.isEmpty ? event.goal : event.message,
+          picture: event.picture,
+        ),
+      );
+    }
+    _notify();
+  }
+
+  void _onFileOver(FileMove move) {
+    final ok = move.state == MoveState.done;
+    final text = !ok
+        ? [
+            strings.fileFailed(move.name),
+            if (move.message.isNotEmpty) move.message,
+          ].join(' ')
+        : move.toPc
+        ? strings.fileOnPc(move.name)
+        : strings.fileOnPhone(move.name);
+    _addLog(ok ? LogKind.ok : LogKind.fail, text);
+    if (!appInFront) {
+      unawaited(
+        _overlay.showNoticeNotification(title: strings.newsNotice, body: text),
+      );
+    }
+  }
+
+  /// Let the person pick a file, then send it. Null = nothing picked,
+  /// or it is on its way; otherwise what is wrong.
+  Future<String?> pickAndSendFile() async {
+    if (!isConnected) return strings.connectFirst;
+    final file = await _files.pick();
+    return file == null ? null : _sendFile(file);
+  }
+
+  String? _sendFile(PhoneFile file) {
+    if (!isConnected) return strings.connectFirst;
+    return _transfers.sendFile(file) ? null : strings.fileTooLarge;
+  }
+
+  /// The answer to "send this file?" for a shared one.
+  String? answerSharedFile({required bool send}) {
+    final file = _sharedFile;
+    if (file == null) return null;
+    if (send && !isConnected) return strings.connectFirst;
+    _sharedFile = null;
+    _notify();
+    if (send) return _sendFile(file);
+    unawaited(_files.letGo(file.uri));
+    return null;
+  }
+
+  Future<void> acceptFile(FileMove move) => _transfers.accept(move);
+  void cancelFile(FileMove move) => _transfers.cancel(move);
+  void dismissFile(FileMove move) => _transfers.dismiss(move);
+  Future<bool> openFile(FileMove move) async =>
+      move.uri != null && await _files.open(move.uri!);
+
+  void _onOpened(Opened opened) {
+    if (opened.file != null) _sharedFile = opened.file;
+    if (opened.text != null) {
+      _sharedText = opened.text;
+      _openTab = 'talk';
+    }
+    if (opened.open != null) _openTab = opened.open;
+    if (opened.open == 'talk') _whenConnected(startTalkFromApp);
+    if (opened.open == 'screen') {
+      _whenConnected(() => setLive(enabled: true));
+    }
+    for (final button in _buttons) {
+      if (button.id == opened.button) _whenConnected(() => runButton(button));
+    }
+    _notify();
+  }
+
+  /// A tap on the widget starts the app; the connection takes a moment.
+  void _whenConnected(void Function() then) {
+    var waited = 0;
+    Timer.periodic(const Duration(milliseconds: 200), (timer) {
+      if (_disposed || ++waited > 60) {
+        timer.cancel();
+      } else if (isConnected) {
+        timer.cancel();
+        then();
+      }
+    });
+  }
+
+  /// Text shared to the app, for the text box. Given out once.
+  String? takeSharedText() {
+    final text = _sharedText;
+    _sharedText = null;
+    return text;
+  }
+
+  /// "talk" or "screen", asked for by the widget. Given out once.
+  String? takeOpenTab() {
+    final tab = _openTab;
+    _openTab = null;
+    return tab;
+  }
+
+  /// Android lets an app read the clipboard only while it is open, so
+  /// what was copied elsewhere goes over when the person comes here.
+  Future<void> _shareCopiedText() async {
+    if (!isConnected || !(_pcSettings.clipboardSync ?? false)) return;
+    final text = await _files.copiedText();
+    if (text == null || text.isEmpty || text == _lastCopied) return;
+    _lastCopied = text;
+    if (text.length <= 100000) _send(PhoneMessages.clipboard(text));
+  }
+
+  Future<void> saveButton(OwnButton button) async {
+    final at = _buttons.indexWhere((b) => b.id == button.id);
+    _buttons = [
+      for (final (i, old) in _buttons.indexed) i == at ? button : old,
+      if (at < 0) button,
+    ];
+    await _keepButtons();
+  }
+
+  Future<void> deleteButton(OwnButton button) async {
+    _buttons = [
+      for (final old in _buttons)
+        if (old.id != button.id) old,
+    ];
+    await _keepButtons();
+  }
+
+  Future<void> _keepButtons() async {
+    _notify();
+    _showButtonsOnWidget();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'ownButtons',
+      jsonEncode([for (final b in _buttons) b.toJson()]),
+    );
+  }
+
+  void _showButtonsOnWidget() => unawaited(
+    _files.showButtons([
+      for (final b in _buttons.take(3)) (id: b.id, name: b.name),
+    ]),
+  );
+
+  bool runButton(OwnButton button) {
+    if (!isConnected || _run != null) return false;
+    _run = ButtonRun(button);
+    _addLog(LogKind.sent, button.name);
+    _sendNextLine();
+    _notify();
+    return true;
+  }
+
+  void _sendNextLine() {
+    final run = _run;
+    final line = run?.take();
+    if (run == null || line == null) {
+      _run = null;
+      return;
+    }
+    final id = run.commandId = _nextId();
+    if (!_deliver(PhoneMessages.command(id, line), line)) _run = null;
+  }
+
+  /// Null when the signal went out, otherwise why not.
+  Future<String?> wakePc() async {
+    final pairing = _pairing;
+    final mac = pairing?.lanMac;
+    if (pairing == null || mac == null) return strings.wakeOnlyWifi;
+    if (!await sendWake(mac, pairing.host)) return strings.wakeOnlyWifi;
+    _reconnectDelaySeconds = 1;
+    return null;
   }
 
   // --- Floating bubble + voice: public controls for the UI ---
@@ -1622,12 +2112,50 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> stopTalkFromApp() async {
-    if (_voiceSessionId != null) {
-      _send(PhoneMessages.voiceStop(_voiceSessionId!));
-      _endVoiceSession();
-    }
+    _finishTalk();
     await _overlay.stopTalk();
     await refreshOverlay();
+  }
+
+  /// The user is done speaking. Words the phone wrote down itself are
+  /// sent now; only Stop throws them away.
+  void _finishTalk() {
+    if (_phoneSpeechOn) return _sendPhoneWords(asked: true);
+    final sessionId = _voiceSessionId;
+    if (sessionId == null) return;
+    _send(PhoneMessages.voiceStop(sessionId));
+    _endVoiceSession();
+  }
+
+  /// The one talk button of every screen: starts a talk with the PC, or
+  /// ends the one that runs. Returns what is in the way, or null.
+  Future<String?> toggleTalk() async {
+    if (talking) {
+      await stopTalkFromApp();
+      return null;
+    }
+    if (!isConnected) return strings.connectFirst;
+    if (!overlayState.supported) {
+      // No service for live sound here: the phone writes the words down.
+      _voiceSessionId = _newVoiceSession();
+      _liveWords = null;
+      await _talkWithPhoneSpeech(strings.voiceUnavailable);
+      return null;
+    }
+    if (!overlayState.micPermission && !await requestMicPermission()) {
+      await refreshOverlay();
+      if (!overlayState.micPermission) return strings.voiceUnavailable;
+    }
+    await startTalkFromApp();
+    return null;
+  }
+
+  /// Mute: the talk goes on, but the PC gets silence from here.
+  void setVoiceMuted(bool muted) {
+    if (muted == _voiceMuted || (muted && !canMute)) return;
+    _voiceMuted = muted;
+    unawaited(_overlay.setMuted(muted));
+    _notify();
   }
 
   void _pushOverlayConnection() {
@@ -1641,10 +2169,9 @@ class AppController extends ChangeNotifier {
       case OverlayAction.talkRequested:
         _startVoiceSession();
       case OverlayAction.stopRequested:
-        if (_voiceSessionId != null) {
-          _send(PhoneMessages.voiceStop(_voiceSessionId!));
-          _endVoiceSession();
-        }
+        _finishTalk();
+      case OverlayAction.muteChanged:
+        _voiceMuted = canMute && _overlay.state.muted;
       case OverlayAction.interrupt:
         final sessionId = _voiceSessionId;
         if (sessionId != null && _voiceReady) {
@@ -1663,9 +2190,20 @@ class AppController extends ChangeNotifier {
       case OverlayAction.networkChanged:
         recheckLink();
       case OverlayAction.stateChanged:
-        break;
+        _tellVoiceTrouble();
     }
     _notify();
+  }
+
+  /// The microphone's own trouble was only on the floating button. Who
+  /// talks from a screen of the app must read it too.
+  void _tellVoiceTrouble() {
+    final trouble = _overlay.state.errorText;
+    if (trouble == _lastVoiceTrouble) return;
+    _lastVoiceTrouble = trouble;
+    if (trouble == null || trouble.isEmpty) return;
+    if (_log.isNotEmpty && _log.first.text == trouble) return;
+    _addLog(LogKind.fail, trouble);
   }
 
   /// Bubble tap or speech detected: ask the PC to open a Gemini
@@ -1675,16 +2213,12 @@ class AppController extends ChangeNotifier {
   void _startVoiceSession() {
     if (_voiceSessionId != null) return;
     if (!isConnected) {
-      unawaited(
-        _overlay.voiceFailed(
-          'Not connected to the PC. Open the app and connect first.',
-        ),
-      );
+      unawaited(_overlay.voiceFailed(strings.connectFirst));
       return;
     }
-    var sessionId = DateTime.now().millisecondsSinceEpoch & 0x7fffffff;
-    if (sessionId == 0) sessionId = 1; // contract: positive 31-bit
+    final sessionId = _newVoiceSession();
     _voiceSessionId = sessionId;
+    _voiceMuted = false;
     _sessionQuiet = _quietVoice;
     _liveWords = null;
     _voiceReady = false;
@@ -1701,22 +2235,22 @@ class AppController extends ChangeNotifier {
       PhoneMessages.voiceStart(_nextId(), sessionId, quiet: _sessionQuiet),
     );
     if (!sent) {
-      _endVoiceSession(error: 'Not connected to the PC.');
+      _endVoiceSession(error: strings.connectFirst);
       return;
     }
     _voiceStartTimer?.cancel();
     _voiceStartTimer = Timer(const Duration(seconds: 6), () {
       if (_voiceSessionId == sessionId && !_voiceReady) {
         _send(PhoneMessages.voiceStop(sessionId));
-        unawaited(
-          _talkWithPhoneSpeech(
-            'The PC did not start voice. Update the PC app, and '
-            'check the Gemini key in the PC window.',
-          ),
-        );
+        unawaited(_talkWithPhoneSpeech(strings.voiceNotStarted));
       }
     });
     _notify();
+  }
+
+  static int _newVoiceSession() {
+    final id = DateTime.now().millisecondsSinceEpoch & 0x7fffffff;
+    return id == 0 ? 1 : id; // contract: positive 31-bit
   }
 
   /// Live voice needs a Gemini key on the PC. Without it Talk still
@@ -1728,21 +2262,12 @@ class AppController extends ChangeNotifier {
     _voiceStartTimer?.cancel();
     _micBuffer.clear();
     _phoneSpeechOn = true;
+    // The phone's own speech service cannot be muted.
+    _voiceMuted = false;
+    _phoneWords = '';
+    var sure = false;
     bool mine() => !_disposed && _phoneSpeechOn && _voiceSessionId == sessionId;
-    var words = '';
-    void finish() {
-      if (!mine()) return;
-      final text = words.trim();
-      _endVoiceSession(
-        error: text.isEmpty
-            ? 'I did not hear any words. Tap Talk again.'
-            : null,
-      );
-      if (text.isEmpty) return;
-      unawaited(_overlay.voiceTranscript('user', text));
-      sendCommand(text);
-    }
-
+    _notify();
     try {
       if (!await phoneSpeech.init()) {
         if (mine()) _endVoiceSession(error: reason);
@@ -1751,19 +2276,49 @@ class AppController extends ChangeNotifier {
       if (!mine()) return;
       await _overlay.phoneSpeech();
       if (!mine()) return;
-      await phoneSpeech.start(
+      final used = await phoneSpeech.start(
         localeId: _voiceLocaleId,
         onWords: (heard, isFinal) {
-          if (!mine()) return;
-          if (isFinal) words = heard;
-          if (heard.isNotEmpty) {
-            unawaited(_overlay.voiceTranscript('user', heard));
-          }
+          if (!mine() || heard.isEmpty) return;
+          _phoneWords = heard;
+          sure = isFinal;
+          _liveWords = strings.youSaid(heard);
+          unawaited(_overlay.voiceTranscript('user', heard));
+          _notify();
         },
-        onDone: finish,
+        onDone: () {
+          if (mine()) _sendPhoneWords(sure: sure);
+        },
       );
+      if (mine() && used == null && _voiceLocaleId.startsWith('bn')) {
+        _addLog(LogKind.info, strings.noBanglaSpeech);
+        _notify();
+      }
     } catch (_) {
       if (mine()) _endVoiceSession(error: reason);
+    }
+  }
+
+  /// What the phone wrote down goes out as a command: when the phone is
+  /// [sure] of every word, or when the user [asked] for it with a tap.
+  /// Half a sentence never runs by itself.
+  void _sendPhoneWords({bool sure = false, bool asked = false}) {
+    final text = _phoneWords.trim();
+    _phoneWords = '';
+    final send = text.isNotEmpty && (sure || asked);
+    _endVoiceSession(
+      error: send || asked
+          ? null
+          : text.isEmpty
+          ? strings.heardNothing
+          : strings.heardPart(text),
+    );
+    if (!send) return;
+    unawaited(_overlay.voiceTranscript('user', text));
+    final result = sendCommand(text);
+    if (result == SendResult.notConnected) {
+      _addLog(LogKind.fail, strings.sendResult(result));
+      _notify();
     }
   }
 
@@ -1775,6 +2330,7 @@ class AppController extends ChangeNotifier {
     }
     _voiceSessionId = null;
     _voiceReady = false;
+    _voiceMuted = false;
     _micBuffer.clear();
     _recentMic.clear();
     _recentMicAt = null;
@@ -1787,7 +2343,9 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  void _onMicAudio(Uint8List pcm) {
+  void _onMicAudio(Uint8List sound) {
+    // Silence, not nothing: the PC still hears that the line is open.
+    final pcm = _voiceMuted ? Uint8List(sound.length) : sound;
     if (_voiceSessionId == null) {
       _recentMic.add(pcm);
       _recentMicAt = DateTime.now();
@@ -1828,6 +2386,15 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  /// Test only: a live talk that has just heard [words].
+  @visibleForTesting
+  void debugTalk(String words) {
+    _voiceSessionId = 1;
+    _voiceReady = true;
+    _liveWords = strings.youSaid(words);
+    _notify();
+  }
+
   @visibleForTesting
   void debugSetFrame(Uint8List bytes, int width, int height) {
     _frameBytes = bytes;
@@ -1849,6 +2416,7 @@ class AppController extends ChangeNotifier {
     unawaited(_overlayActionSub?.cancel());
     unawaited(_micAudioSub?.cancel());
     unawaited(_overlay.dispose());
+    _closeVideo();
     _attempt++;
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();

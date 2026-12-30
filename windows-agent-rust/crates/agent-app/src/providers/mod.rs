@@ -6,6 +6,7 @@
 
 pub mod chatgpt;
 pub mod claude_code;
+pub mod listen;
 pub mod ollama;
 pub mod openai_compat;
 pub mod planner;
@@ -180,7 +181,7 @@ fn explain_http(_provider: &str, code: u16) -> (&'static str, &'static str) {
         // Almost never the key: something in the request itself.
         400 | 422 => (
             "This model did not accept the request.",
-            "Try again, or pick another model in Connect AI.",
+            "Try again, or pick another model under AI.",
         ),
         402 => (
             "This account has no credit left.",
@@ -225,7 +226,7 @@ pub fn plan_problem(code: &str) -> Option<&'static str> {
             "ChatGPT is busy right now. Try again in a minute."
         }
         "subscription_sharing_unsupported_capability" => {
-            "This ChatGPT model does not accept this request. Pick another model in Connect AI."
+            "This ChatGPT model does not accept this request. Pick another model under AI."
         }
         _ => return None,
     })
@@ -391,7 +392,7 @@ where
 pub fn test_gemini_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, String> {
     let key = key.trim();
     if key.is_empty() {
-        return Err("Enter a Gemini API key or select Get API key.".into());
+        return Err("Paste your Gemini key first. Get a key opens the page for it.".into());
     }
     let mut last_err = String::new();
     for (i, model) in [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL].iter().enumerate() {
@@ -654,7 +655,7 @@ pub fn check_claude_code() -> CliStatus {
                 detail: if found {
                     "Connected. Claude Code sees the screen and does the work on your Claude plan.".into()
                 } else {
-                    "Claude Code is installed but signed out. Run claude auth login in a terminal, then press Connect again.".into()
+                    "Claude Code is installed but signed out. Run claude auth login in a terminal, then press Connect.".into()
                 },
             }
         }

@@ -100,6 +100,42 @@ fn shell_run(target: &str, args: Option<&str>) -> Result<(), CmdError> {
     })
 }
 
+/// Open something and bring its window to the front.
+fn open_in_front(
+    wanted: impl Fn(&win_apps::AppWindow) -> bool,
+    open: impl FnOnce() -> CmdResult,
+) -> CmdResult {
+    let before = win_apps::app_windows();
+    let mut output = open()?;
+    if win_apps::follow(&before, wanted, Duration::from_secs(6)).is_none() {
+        output.message.push_str(" Its window is not up yet.");
+    }
+    Ok(output)
+}
+
+/// The program that opens web addresses, like "brave".
+fn default_browser() -> Option<String> {
+    use windows::core::{w, PCWSTR, PWSTR};
+    use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+    let mut path = [0u16; 520];
+    let mut length = path.len() as u32;
+    // SAFETY: `length` tells how long `path` is; both outlive the call.
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            w!("https"),
+            PCWSTR::null(),
+            Some(PWSTR(path.as_mut_ptr())),
+            &mut length,
+        )
+    }
+    .ok()
+    .ok()?;
+    let path = String::from_utf16_lossy(&path[..(length as usize).saturating_sub(1)]);
+    Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_lowercase())
+}
+
 fn collect_lnk(dir: &std::path::Path, depth: usize, visit: &mut impl FnMut(&std::path::Path)) {
     if depth > 4 {
         return;
@@ -175,6 +211,24 @@ impl Platform for WindowsPlatform {
         })
     }
 
+    fn glance<'a>(&'a self, monitor: &'a str) -> BoxFuture<'a, Option<image::GrayImage>> {
+        let monitor = monitor.to_string();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::win_screen::glance(part_of_screen(&monitor)?).ok()
+            })
+            .await
+            .ok()?
+        })
+    }
+
+    fn open_video(
+        &self,
+        wanted: crate::video::VideoWanted,
+    ) -> Result<Box<dyn crate::video::ScreenVideo>, CmdError> {
+        crate::win_video::open(self.virtual_screen(), wanted)
+    }
+
     fn monitors(&self) -> Vec<MonitorInfo> {
         monitors()
     }
@@ -185,6 +239,20 @@ impl Platform for WindowsPlatform {
 
     fn input_snapshot(&self) -> InputSnapshot {
         input_snapshot()
+    }
+
+    fn copied(&self, seen: Option<u32>) -> Option<(u32, Option<String>)> {
+        use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        // SAFETY: only reads a number.
+        let number = unsafe { GetClipboardSequenceNumber() };
+        if seen == Some(number) {
+            return None;
+        }
+        match copy_is_private() {
+            true => Some((number, None)),
+            // Another program holds it: look again next time.
+            false => get_clipboard_text().ok().map(|text| (number, text)),
+        }
     }
 
     fn find_element<'a>(
@@ -202,6 +270,56 @@ impl Platform for WindowsPlatform {
             .await
             .ok()
             .flatten()
+        })
+    }
+
+    fn seek_element<'a>(&'a self, target: &'a str) -> BoxFuture<'a, Option<crate::elements::Found>> {
+        let target = target.to_string();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::win_elements::seek(&target)).await.ok().flatten()
+        })
+    }
+
+    fn canvas<'a>(&'a self) -> BoxFuture<'a, Option<((i64, i64, i64, i64), bool)>> {
+        Box::pin(async {
+            tokio::task::spawn_blocking(|| {
+                let _ = win_apps::give_keys_to_user_app();
+                crate::win_elements::canvas()
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
+    fn draw_strokes<'a>(
+        &'a self,
+        strokes: &'a [Vec<(i64, i64)>],
+        cancel: CancelToken,
+    ) -> BoxFuture<'a, Result<(), CmdError>> {
+        let strokes = strokes.to_vec();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || draw_strokes(&strokes, &cancel))
+                .await
+                .map_err(|e| CmdError::new("internal_error", e.to_string()))?
+        })
+    }
+
+    fn bring_box<'a>(&'a self, into: &'a str) -> BoxFuture<'a, bool> {
+        let into = into.to_string();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::win_elements::bring_box(&into))
+                .await
+                .unwrap_or(false)
+        })
+    }
+
+    fn press_named<'a>(&'a self, name: &'a str, at: (i64, i64)) -> BoxFuture<'a, bool> {
+        let name = name.to_string();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::win_elements::press_named(&name, at))
+                .await
+                .unwrap_or(false)
         })
     }
 
@@ -230,15 +348,19 @@ impl Platform for WindowsPlatform {
         })
     }
 
-    fn find_item<'a>(
+    fn press_item<'a>(
         &'a self,
         item: &'a crate::elements::ScreenItem,
-    ) -> BoxFuture<'a, Result<crate::elements::Found, String>> {
+        quiet: bool,
+    ) -> BoxFuture<'a, Result<crate::elements::Pressed, String>> {
         let item = item.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let _ = win_apps::give_keys_to_user_app();
-                crate::win_elements::locate(&item)
+                match quiet {
+                    true => crate::win_elements::press(&item),
+                    false => crate::win_elements::locate(&item).map(crate::elements::Pressed::NeedsMouse),
+                }
             })
             .await
             .unwrap_or_else(|_| Err("The window did not answer. Try again.".into()))
@@ -348,7 +470,10 @@ fn execute_blocking(command: &str, params: &Map<String, Value>, cancel: &CancelT
     match command {
         "open_app" => open_app(params),
         "close_app" => close_app(params),
-        "open_folder" => open_folder(params),
+        "open_folder" => open_in_front(
+            |w| w.program.eq_ignore_ascii_case("explorer"),
+            || open_folder(params),
+        ),
         "open_url" => open_url(params),
         "minimize_window" => resize_window(params, false),
         "maximize_window" => resize_window(params, true),
@@ -418,12 +543,22 @@ fn execute_blocking(command: &str, params: &Map<String, Value>, cancel: &CancelT
             Ok(HandlerOutput::msg("Desktop shown; all windows minimized."))
         }
         "open_task_manager" => {
-            shell_open("taskmgr.exe")?;
-            Ok(HandlerOutput::msg("Task Manager opened."))
+            open_in_front(
+                |w| w.program.eq_ignore_ascii_case("taskmgr"),
+                || {
+                    shell_open("taskmgr.exe")?;
+                    Ok(HandlerOutput::msg("Task Manager opened."))
+                },
+            )
         }
         "open_settings" => {
-            shell_open("ms-settings:")?;
-            Ok(HandlerOutput::msg("Windows Settings opened."))
+            open_in_front(
+                |w| win_apps::window_matches("settings", &w.program, &w.title),
+                || {
+                    shell_open("ms-settings:")?;
+                    Ok(HandlerOutput::msg("Windows Settings opened."))
+                },
+            )
         }
         "empty_recycle_bin" => empty_recycle_bin(),
         "create_folder" => shared::create_folder(params),
@@ -896,6 +1031,24 @@ fn open_app_output(
 
 /// Web address, in the default browser or in the one the user named.
 fn open_url(params: &Map<String, Value>) -> CmdResult {
+    let used = std::cell::RefCell::new(None::<String>);
+    open_in_front(
+        |w| match &*used.borrow() {
+            Some(program) => w.program.eq_ignore_ascii_case(program),
+            None => BROWSERS.contains(&w.program.to_lowercase().as_str()),
+        },
+        || {
+            let (output, program) = open_page(params)?;
+            *used.borrow_mut() = program;
+            Ok(output)
+        },
+    )
+}
+
+const BROWSERS: [&str; 6] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi"];
+
+/// Also tells which program got the address.
+fn open_page(params: &Map<String, Value>) -> Result<(HandlerOutput, Option<String>), CmdError> {
     let url = shared::validate_url(params)?;
     let host = crate::platform::host_of(&url).trim_start_matches("www.").to_string();
     if let Some(browser) = param_string(params, "browser") {
@@ -904,28 +1057,42 @@ fn open_url(params: &Map<String, Value>) -> CmdResult {
         if let (Some(app), Some(path)) = (known, path) {
             let address = format!("\"{}\"", url.replace('"', "%22"));
             shell_run(&path.display().to_string(), Some(&address))?;
-            return Ok(HandlerOutput::with_data(
-                format!("Opened {host} in {}.", app.canonical),
-                json!({"url": url, "browser": app.canonical}),
+            let program = path.file_stem().map(|s| s.to_string_lossy().to_string());
+            return Ok((
+                HandlerOutput::with_data(
+                    format!("Opened {host} in {}.", app.canonical),
+                    json!({"url": url, "browser": app.canonical}),
+                ),
+                program,
             ));
         }
         shell_open(&url)?;
-        return Ok(HandlerOutput::with_data(
-            format!("I could not find {browser} on this PC, so I opened {host} in your default browser."),
-            json!({"url": url}),
+        return Ok((
+            HandlerOutput::with_data(
+                format!("I could not find {browser} on this PC, so I opened {host} in your default browser."),
+                json!({"url": url}),
+            ),
+            default_browser(),
         ));
     }
     // The user is in a browser already: the new tab belongs there, not
     // in another one that happens to be the default.
     let here = win_apps::current_window()
         .map(|w| w.program.to_lowercase())
-        .filter(|p| ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi"].contains(&p.as_str()))
-        .and_then(|p| app_paths_lookup(&format!("{p}.exe")));
+        .filter(|p| BROWSERS.contains(&p.as_str()))
+        .and_then(|p| app_paths_lookup(&format!("{p}.exe")).map(|path| (p, path)));
     let address = format!("\"{}\"", url.replace('"', "%22"));
-    if !here.is_some_and(|path| shell_run(&path.display().to_string(), Some(&address)).is_ok()) {
-        shell_open(&url)?;
-    }
-    Ok(HandlerOutput::with_data(format!("Opened {host}."), json!({"url": url})))
+    let program = here
+        .filter(|(_, path)| shell_run(&path.display().to_string(), Some(&address)).is_ok())
+        .map(|(program, _)| program);
+    let program = match program {
+        Some(program) => Some(program),
+        None => {
+            shell_open(&url)?;
+            default_browser()
+        }
+    };
+    Ok((HandlerOutput::with_data(format!("Opened {host}."), json!({"url": url})), program))
 }
 
 fn target_window(params: &Map<String, Value>) -> Result<win_apps::AppWindow, CmdError> {
@@ -964,6 +1131,13 @@ fn open_app(params: &Map<String, Value>) -> CmdResult {
             }
         }
     }
+    if matches!(normalize_app_name(&name).as_str(), "browser" | "ব্রাউজার") {
+        let mut page = Map::new();
+        page.insert("url".into(), json!("https://www.google.com"));
+        let mut output = open_url(&page)?;
+        output.message = output.message.replacen("Opened google.com.", "Browser opened.", 1);
+        return Ok(output);
+    }
     let before = win_apps::app_windows();
     let mut output = launch_app(params)?;
     match win_apps::wait_for_app(&name, &before, Duration::from_secs(8)) {
@@ -980,13 +1154,6 @@ fn open_app(params: &Map<String, Value>) -> CmdResult {
 fn launch_app(params: &Map<String, Value>) -> CmdResult {
     let name = require_string(params, "name", "The app name")?;
     let normalized = normalize_app_name(&name);
-    if matches!(normalized.as_str(), "browser" | "ব্রাউজার") {
-        shell_open("https://www.google.com")?;
-        return Ok(HandlerOutput::with_data(
-            "Browser opened.",
-            json!({"url": "https://www.google.com"}),
-        ));
-    }
 
     // Explicit path: spawn/shell it if it exists, honest error if not.
     let trimmed = name.trim().trim_matches('"');
@@ -1413,6 +1580,26 @@ fn set_clipboard(text: &str, passing: bool) -> Result<(), CmdError> {
     }
 }
 
+/// Password managers mark what they copy.
+fn copy_is_private() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    // SAFETY: the names are constant strings.
+    unsafe {
+        [
+            w!("ExcludeClipboardContentFromMonitorProcessing"),
+            w!("CanUploadToCloudClipboard"),
+            w!("CanIncludeInClipboardHistory"),
+            w!("Clipboard Viewer Ignore"),
+        ]
+        .into_iter()
+        .any(|name| {
+            let format = RegisterClipboardFormatW(name);
+            format != 0 && IsClipboardFormatAvailable(format).is_ok()
+        })
+    }
+}
+
 fn get_clipboard_text() -> Result<Option<String>, CmdError> {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
@@ -1651,10 +1838,22 @@ fn mouse_move_guarded(
     guard_user_input: bool,
 ) -> Result<(), CmdError> {
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    let set = |px: i64, py: i64| {
+    glide((x, y), speed, guard_user_input, |(px, py)| {
+        // SAFETY: plain numbers.
         unsafe { SetCursorPos(px as i32, py as i32) }
             .map_err(|e| CmdError::new("input_failed", e.to_string()))
-    };
+    })
+}
+
+/// The way there, one small step after the other. `step` moves the
+/// pointer: with the button held down it has to be [`hand_move`].
+fn glide(
+    (x, y): (i64, i64),
+    speed: MouseSpeed,
+    guard_user_input: bool,
+    step: impl Fn((i64, i64)) -> Result<(), CmdError>,
+) -> Result<(), CmdError> {
+    let set = |px: i64, py: i64| step((px, py));
     let Some(from) = input_snapshot().cursor else {
         return set(x, y);
     };
@@ -1823,6 +2022,11 @@ fn mouse_click(params: &Map<String, Value>) -> CmdResult {
             mouse_speed_param(params),
             param_bool(params, "guardUserInput", true),
         )?;
+        // The program has to feel the mouse arrive. Paint takes a press
+        // without that for nothing, and the first drag was lost.
+        hand_move((x - 1, y))?;
+        hand_move((x, y))?;
+        std::thread::sleep(Duration::from_millis(20));
         if input_snapshot().cursor != Some((x, y)) {
             return Err(CmdError::new("user_input", "The pointer did not reach the target."));
         }
@@ -1851,7 +2055,7 @@ fn mouse_click(params: &Map<String, Value>) -> CmdResult {
             MouseSpeed::Instant => MouseSpeed::Fast,
             speed => speed,
         };
-        let moved = mouse_move_guarded(x, y, speed, param_bool(params, "guardUserInput", true));
+        let moved = glide((x, y), speed, param_bool(params, "guardUserInput", true), hand_move);
         std::thread::sleep(Duration::from_millis(80));
         // Never leave the button down, whatever happened on the way.
         send_input(&[mouse_input(up, 0, 0, 0)])?;
@@ -1871,6 +2075,75 @@ fn mouse_click(params: &Map<String, Value>) -> CmdResult {
         "{button} click done{}.",
         if double { " (double)" } else { "" }
     )))
+}
+
+/// Move the mouse the way a hand does. `SetCursorPos` only puts the
+/// pointer somewhere: Paint then sees the two ends of a line and nothing
+/// of the way between.
+fn hand_move((x, y): (i64, i64)) -> Result<(), CmdError> {
+    const MOVE_ON_ALL_SCREENS: u32 = 0x0001 | 0x4000 | 0x8000;
+    let (left, top, width, height) = WindowsPlatform.virtual_screen();
+    // Windows counts 65536 steps across the screens and rounds down.
+    let step = |at: i64, size: i64| ((at * 65_536 + size - 1) / size.max(1)) as i32;
+    send_input(&[mouse_input(MOVE_ON_ALL_SCREENS, step(x - left, width), step(y - top, height), 0)])
+}
+
+/// Draw lines with the left button held down. A drawing program reads
+/// the mouse about a hundred times a second, so the points are walked in
+/// small steps; faster, and a curve turns into corners.
+fn draw_strokes(strokes: &[Vec<(i64, i64)>], cancel: &CancelToken) -> Result<(), CmdError> {
+    const STEP: f64 = 7.0;
+    const PAUSE: Duration = Duration::from_millis(4);
+    wait_for_hands()?;
+    let window = foreground();
+    let go = hand_move;
+    // A user who takes the mouse draws a line across everything: stop.
+    let taken = |at: (i64, i64)| {
+        input_snapshot().cursor.is_some_and(|now| {
+            (((now.0 - at.0).pow(2) + (now.1 - at.1).pow(2)) as f64).sqrt() > 40.0
+        })
+    };
+    for stroke in strokes {
+        let Some(&first) = stroke.first() else { continue };
+        if cancel.cancelled() {
+            return Err(CmdError::new("cancelled", "Stopped."));
+        }
+        check_foreground(window)?;
+        go(first)?;
+        std::thread::sleep(Duration::from_millis(12));
+        send_input(&[mouse_input(0x0002, 0, 0, 0)])?;
+        std::thread::sleep(Duration::from_millis(10));
+        let follow = || -> Result<(), CmdError> {
+            let mut at = first;
+            for &next in &stroke[1..] {
+                let (dx, dy) = ((next.0 - at.0) as f64, (next.1 - at.1) as f64);
+                let parts = (dx.hypot(dy) / STEP).ceil().max(1.0) as i64;
+                for part in 1..=parts {
+                    let share = part as f64 / parts as f64;
+                    let point = (at.0 + (dx * share) as i64, at.1 + (dy * share) as i64);
+                    go(point)?;
+                    std::thread::sleep(PAUSE);
+                    if taken(point) {
+                        return Err(CmdError::new("user_input", "You moved the mouse, so I stopped drawing."));
+                    }
+                }
+                at = next;
+                if cancel.cancelled() {
+                    return Err(CmdError::new("cancelled", "Stopped."));
+                }
+            }
+            // One small move at the same place: some programs only take
+            // a line that moved.
+            go((at.0 + 1, at.1))
+        };
+        let drawn = follow();
+        std::thread::sleep(Duration::from_millis(10));
+        // Never leave the button down, whatever happened on the way.
+        send_input(&[mouse_input(0x0004, 0, 0, 0)])?;
+        drawn?;
+        std::thread::sleep(Duration::from_millis(14));
+    }
+    Ok(())
 }
 
 /// Where a scroll has to happen. The wheel goes to whatever lies under
@@ -2189,19 +2462,28 @@ fn fill_item(
     }
     win_apps::give_keys_to_user_app().map_err(|m| CmdError::new("no_window", m))?;
     let mut inside = false;
-    for round in 0..2 {
-        let found = crate::win_elements::locate(item).map_err(|m| CmdError::new("not_found", m))?;
-        let mut click = mouse.clone();
-        if round > 0 {
-            // The mouse is where the first click left it.
-            click.remove("guardX");
-            click.remove("guardY");
-        }
-        click.insert("x".into(), json!(found.x));
-        click.insert("y".into(), json!(found.y));
-        mouse_click(&click)?;
+    // First without the mouse, then with a real click, then once more.
+    // An open list only comes with a click.
+    for round in usize::from(item.kind == ElementKind::Choice)..3 {
+        let not_found = |m| CmdError::new("not_found", m);
+        let found = if round == 0 {
+            let Some(found) = crate::win_elements::focus(item).map_err(not_found)? else { continue };
+            found
+        } else {
+            let found = crate::win_elements::locate(item).map_err(not_found)?;
+            let mut click = mouse.clone();
+            if round > 1 {
+                // The mouse is where the first click left it.
+                click.remove("guardX");
+                click.remove("guardY");
+            }
+            click.insert("x".into(), json!(found.x));
+            click.insert("y".into(), json!(found.y));
+            mouse_click(&click)?;
+            found
+        };
         let mut waited = 0;
-        while waited < 700 {
+        while waited < if round == 0 { 300 } else { 700 } {
             std::thread::sleep(Duration::from_millis(60));
             waited += 60;
             let Some(cursor) = crate::win_elements::cursor() else { continue };
@@ -2488,7 +2770,7 @@ fn input_desktop_name() -> Option<String> {
     }
 }
 
-fn foreground_info() -> ForegroundInfo {
+pub(crate) fn foreground_info() -> ForegroundInfo {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
         GetWindowThreadProcessId,
@@ -2594,6 +2876,18 @@ fn password_field_rects(
     }
 }
 
+/// Where the chosen display is. `None` = it is not there any more.
+fn part_of_screen(monitor: &str) -> Option<(i64, i64, i64, i64)> {
+    let screens = monitors();
+    match monitor.trim() {
+        "primary" => screens.iter().find(|m| m.primary).or(screens.first()).map(|m| m.rect),
+        index if index.parse::<u32>().is_ok() => {
+            screens.iter().find(|m| Some(m.index) == index.parse().ok()).map(|m| m.rect)
+        }
+        _ => Some(WindowsPlatform.virtual_screen()),
+    }
+}
+
 fn capture_blocking(
     monitor: &str,
     format: &str,
@@ -2607,15 +2901,7 @@ fn capture_blocking(
         MaskPlan::default()
     };
 
-    let screens = monitors();
-    let part = match monitor.trim() {
-        "primary" => screens.iter().find(|m| m.primary).or(screens.first()).map(|m| m.rect),
-        // A display that is not there any more is an honest error.
-        index if index.parse::<u32>().is_ok() => {
-            screens.iter().find(|m| Some(m.index) == index.parse().ok()).map(|m| m.rect)
-        }
-        _ => Some(WindowsPlatform.virtual_screen()),
-    };
+    let part = part_of_screen(monitor);
     let picture = match part {
         Some(part) => crate::win_screen::grab(part),
         None => Err(CmdError::new("capture_failed", "That display is not connected any more.")),

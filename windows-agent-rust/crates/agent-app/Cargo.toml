@@ -1,6 +1,6 @@
 [package]
 name = "agent-app"
-version = "2.4.4"
+version = "2.5.0"
 edition = "2021"
 description = "SayDesk v2 desktop app: Slint GUI, AI providers, Gemini Live voice"
 license = "MIT"
@@ -43,6 +43,8 @@ base64 = "0.22"
 sha2 = { version = "0.10", features = ["oid"] }
 getrandom = "0.3"
 rsa = "0.9"
+# The kept pictures of jobs (History).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # Windows-only: real microphone/speaker (cpal/WASAPI) and secret storage
 # (keyring -> Windows Credential Manager, DPAPI-backed). Linux builds use
@@ -53,16 +55,18 @@ cpal = "0.15"
 keyring = { version = "3", features = ["windows-native"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
+    "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.61", features = ["Win32_Storage_Xps"] }
