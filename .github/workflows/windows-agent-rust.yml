@@ -19,6 +19,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,7 +29,9 @@ jobs:
 
       - name: Core tests
         working-directory: windows-agent-rust
-        run: cargo test -p agent-core --release
+        # Not --release: its link-time optimisation of every test program
+        # takes longer than the rest of this job together.
+        run: cargo test -p agent-core
 
       - name: Build app
         working-directory: windows-agent-rust
