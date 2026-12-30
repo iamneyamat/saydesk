@@ -31,7 +31,7 @@ SayDesk lets you run your Windows PC from your phone, on mobile data, with no po
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-Phone%20app%20(APK)-22D3EE?style=for-the-badge&logo=android&logoColor=white" alt="Download phone app"></a>
 </p>
 
-Windows 10 or 11, 64-bit. Phone app for Android 7 or newer. The downloads are version 2.4.4. The pictures below show **2.5.0**, which is in this repository now and [can be built](#build-it-yourself) until the next release is out.
+Windows 10 or 11, 64-bit. Phone app for Android 7 or newer.
 
 ## What it looks like
 
@@ -91,7 +91,7 @@ Step-by-step instructions for every option, including what to do when a key is r
 
 1. Download `SayDesk-Setup.exe` from [Releases](../../releases) and run it. It installs for your user only and needs no admin password. **The installer is not code-signed**, so Windows SmartScreen will probably say "Windows protected your PC". That means Windows cannot tell who made the file; it is not proof that the file is safe. If you downloaded it from this page and trust it, choose "More info", then "Run anyway". If you would rather not, build it yourself (below).
 2. The first start has a few short steps: connect an AI (optional), voice, pair your phone, and a command to try. You can skip any of them.
-3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from the **Phone** page on the PC (**Pair phone** in 2.4.4). If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
+3. Install the APK on your Android phone (allow installs from your browser or file manager when Android asks), open it, and scan the QR code from the **Phone** page on the PC. If Windows asks about network access for SayDesk, allow it on private networks. On the same Wi-Fi, that is all you need.
 
 **Updating?** Run the new installer over the old one. Settings, sign-ins, and the paired phone stay. The APK from Releases goes over an older one from Releases; over one you built yourself, remove the old app first and scan the QR code again.
 

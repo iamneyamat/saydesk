@@ -2,8 +2,6 @@
 
 The Windows app 2.5.0 and the phone app 1.5.0. The last public versions were 2.4.4 and 1.4.2. Put the new version on both: an older phone app still connects, but without video, files and your own buttons. Settings, sign-ins and phone pairing stay as they are.
 
-This is the source in the repository. The files on the [Releases](../../../releases) page are still 2.4.4 until the next release.
-
 ## New look
 
 - A new icon and logo. The mascot is gone.
