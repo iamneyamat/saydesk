@@ -2,6 +2,8 @@
 
 <h1 align="center">SayDesk: your Windows PC, in your pocket</h1>
 
+<p align="center"><img src="docs/screenshots/saydesk-intro.webp" alt="SayDesk in 30 seconds: from a phone, someone tells the PC at home to write a list in Notepad and save it on the Desktop, and it is done. English, Banglish and Bangla all work, and anything risky waits for a Yes." width="100%"></p>
+
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/iamneyamat/saydesk?style=for-the-badge&label=LATEST&labelColor=050816&color=00E5FF" alt="Latest release"></a>
   <a href="../../releases"><img src="https://img.shields.io/github/downloads/iamneyamat/saydesk/total?style=for-the-badge&label=DOWNLOADS&labelColor=050816&color=FF2ECC" alt="Downloads"></a>
