@@ -260,10 +260,14 @@ class AppController extends ChangeNotifier {
     send: (message) => _connection?.send(message) ?? false,
     sendBinary: (frame) => _connection?.sendBinary(frame) ?? false,
     slowly: () => _viaRelay,
+    // The person's own PC sends it because the person asked there. Only
+    // a big one on mobile data is worth a question.
+    takes: (move) => !_viaRelay || move.size <= _bigOnMobile,
     onChange: _notify,
     onOver: _onFileOver,
   );
-  PhoneFile? _sharedFile;
+  static const _bigOnMobile = 50 * 1024 * 1024;
+  List<PastFile> _pastFiles = const [];
   String? _sharedText;
   String? _lastCopied;
   List<OwnButton> _buttons = const [];
@@ -425,7 +429,9 @@ class AppController extends ChangeNotifier {
   List<FileMove> get fileMoves => _transfers.moves;
 
   /// Shared to SayDesk from another app; goes out only after a yes.
-  PhoneFile? get sharedFile => _sharedFile;
+
+  /// Files that are through, newest first.
+  List<PastFile> get pastFiles => _pastFiles;
 
   List<OwnButton> get ownButtons => _buttons;
 
@@ -456,6 +462,7 @@ class AppController extends ChangeNotifier {
         : 'en_US';
     _chosenLanguage = AppLanguage.fromCode(prefs.getString('language'));
     _buttons = OwnButton.listFrom(prefs.getString('ownButtons'));
+    _pastFiles = PastFile.listFrom(prefs.getString('pastFiles'));
     _quietVoice = prefs.getBool('quietVoice') ?? false;
     final savedSettings = prefs.getString('pcSettings');
     if (savedSettings != null) {
@@ -1894,6 +1901,19 @@ class AppController extends ChangeNotifier {
         ? strings.fileOnPc(move.name)
         : strings.fileOnPhone(move.name);
     _addLog(ok ? LogKind.ok : LogKind.fail, text);
+    if (ok) {
+      _pastFiles = [
+        PastFile(
+          name: move.name,
+          size: move.size,
+          toPc: move.toPc,
+          when: DateTime.now(),
+          uri: move.toPc ? null : move.uri,
+        ),
+        ..._pastFiles,
+      ].take(PastFile.most).toList();
+      unawaited(_keepPastFiles());
+    }
     if (!appInFront) {
       unawaited(
         _overlay.showNoticeNotification(title: strings.newsNotice, body: text),
@@ -1901,29 +1921,29 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Let the person pick a file, then send it. Null = nothing picked,
-  /// or it is on its way; otherwise what is wrong.
-  Future<String?> pickAndSendFile() async {
-    if (!isConnected) return strings.connectFirst;
-    final file = await _files.pick();
-    return file == null ? null : _sendFile(file);
+  Future<void> _keepPastFiles() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'pastFiles',
+      jsonEncode([for (final f in _pastFiles) f.toJson()]),
+    );
   }
 
-  String? _sendFile(PhoneFile file) {
-    if (!isConnected) return strings.connectFirst;
-    return _transfers.sendFile(file) ? null : strings.fileTooLarge;
-  }
-
-  /// The answer to "send this file?" for a shared one.
-  String? answerSharedFile({required bool send}) {
-    final file = _sharedFile;
-    if (file == null) return null;
-    if (send && !isConnected) return strings.connectFirst;
-    _sharedFile = null;
+  /// Take them off the list. The files stay.
+  void forgetFiles() {
+    _pastFiles = const [];
+    unawaited(_keepPastFiles());
     _notify();
-    if (send) return _sendFile(file);
-    unawaited(_files.letGo(file.uri));
-    return null;
+  }
+
+  /// Let the person pick files, then send them. Null = nothing picked,
+  /// or they are on their way; otherwise what is wrong.
+  Future<String?> pickAndSendFiles() async => _sendFiles(await _files.pick());
+
+  /// Without a connection they wait and go as soon as the PC is there.
+  String? _sendFiles(List<PhoneFile> files) {
+    final fits = [for (final file in files) _transfers.sendFile(file)];
+    return fits.contains(false) ? strings.fileTooLarge : null;
   }
 
   Future<void> acceptFile(FileMove move) => _transfers.accept(move);
@@ -1931,9 +1951,15 @@ class AppController extends ChangeNotifier {
   void dismissFile(FileMove move) => _transfers.dismiss(move);
   Future<bool> openFile(FileMove move) async =>
       move.uri != null && await _files.open(move.uri!);
+  Future<bool> openPastFile(PastFile file) async =>
+      file.uri != null && await _files.open(file.uri!);
 
   void _onOpened(Opened opened) {
-    if (opened.file != null) _sharedFile = opened.file;
+    // Choosing SayDesk in "Share" is the yes already.
+    if (opened.files.isNotEmpty) {
+      final why = _sendFiles(opened.files);
+      if (why != null) _addLog(LogKind.fail, why);
+    }
     if (opened.text != null) {
       _sharedText = opened.text;
       _openTab = 'talk';

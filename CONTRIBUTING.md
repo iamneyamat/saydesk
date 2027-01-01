@@ -50,8 +50,8 @@ Bigger jobs. Please open an issue first so we can agree on the approach:
   with many people. Bangla accuracy and speed on an ordinary PC are the
   hard part.
 - **Wake word.** "Hey SayDesk" works on the PC with the small Whisper
-  model (`agent-app/src/live/called.rs`), and what follows the name has to
-  be English. A better model must be free to ship under MIT. The phone has
+  model (`agent-app/src/live/called.rs`), and
+  what follows the name can be Bangla when Gemini listens. A better model must be free to ship under MIT. The phone has
   no wake word.
 - **Waking a sleeping PC from outside.** The phone can wake it on the same
   Wi-Fi. `agent-core/src/wake.rs` decides when a PC would check the relay,

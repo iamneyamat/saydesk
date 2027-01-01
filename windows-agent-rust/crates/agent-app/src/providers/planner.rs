@@ -95,7 +95,7 @@ mouse_scroll(amount,axis), vision_click(target), type_text(text), \
 key_press(keys), stop, empty_recycle_bin, disk_space, battery_status, \
 restart_pc, shutdown_pc, show_desktop, open_task_manager, \
 open_settings, brightness(action,level), media_control(action), \
-create_folder(name), empty_temp_files, wifi_status, wifi_control(action), \
+create_folder(name,parent), create_file(name,parent,text), empty_temp_files, wifi_status, wifi_control(action), \
 dark_mode(action), zip_path(path), rename_path(path,newName).\n\
 Housekeeping (empty_recycle_bin, empty_temp_files, restart_pc, \
 shutdown_pc, lock, sleep) always asks the user yes/no on screen first; \
@@ -189,66 +189,134 @@ pub struct GeminiPlanner {
     pub api_key: String,
 }
 
-/// Which models to ask, in order. Each has its own load and its own
-/// free limit, so when one is busy the next one often answers.
-fn gemini_models() -> &'static [&'static str] {
-    use super::{GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL, GEMINI_THIRD_MODEL};
-    // The small one answers in two or three seconds and points just as
-    // exactly; the bigger ones are often overloaded for free users.
-    &[GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_THIRD_MODEL]
-}
-
 /// Models that did not answer, and when. A job takes many steps, and
 /// each one would wait for the same busy model again.
 type Busy = std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>;
 static BUSY: std::sync::LazyLock<Busy> = std::sync::LazyLock::new(Default::default);
 const BUSY_FOR: Duration = Duration::from_secs(180);
-/// A model under load holds the line for a minute and then says no.
-const MODEL_WAIT: Duration = Duration::from_secs(12);
+/// No word after so long: ask the next model too, and keep both lines
+/// open. Whoever begins first does the job. Cutting the line instead
+/// threw away long plans that were only slow to come.
+const SECOND_OPINION: Duration = Duration::from_secs(8);
+/// A line that says nothing for so long is dead.
+const SILENT_LINE: Duration = Duration::from_secs(45);
 
-/// Ask one model after the other, those that were busy just now last.
-/// Once more after a pause when all of them said no quickly.
+/// What a model that was asked sends back.
+enum Word {
+    SoFar(String),
+    End(Result<String, String>),
+}
+
+/// It may answer the next time, or another model may.
+fn may_pass(error: &str) -> bool {
+    ["Could not reach", "did not answer in time", "stopped early", "overloaded", "high demand"]
+        .iter()
+        .any(|w| error.contains(w))
+        || ["429", "500", "502", "503", "504", "404"].iter().any(|c| error.contains(&format!("error {c}")))
+}
+
+/// Ask the models in order, those that were busy just now last. The next
+/// one is asked when one says no, and also when it is silent for
+/// `patience`. Once more after a pause when all of them said no quickly.
 fn first_that_answers(
     models: &[&str],
     busy: &Busy,
+    patience: Duration,
     pause: Duration,
-    mut ask: impl FnMut(&str) -> Result<String, String>,
+    ask: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
 ) -> Result<String, String> {
-    let mut models = models.to_vec();
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let mut models: Vec<String> = models.iter().map(|m| m.to_string()).collect();
     {
         let busy = busy.lock().unwrap();
-        models.sort_by_key(|m| busy.get(*m).is_some_and(|since| since.elapsed() < BUSY_FOR));
+        models.sort_by_key(|m| busy.get(m).is_some_and(|since| since.elapsed() < BUSY_FOR));
     }
+    let is_busy = |model: &str| {
+        busy.lock().unwrap().insert(model.to_string(), std::time::Instant::now());
+    };
+    let ask = Arc::new(ask);
     let began = std::time::Instant::now();
     let mut last = String::new();
     for round in 0..2 {
         if round > 0 {
-            if began.elapsed() > MODEL_WAIT {
+            if began.elapsed() > Duration::from_secs(12) {
                 break;
             }
             std::thread::sleep(pause);
         }
-        for model in &models {
-            match ask(model) {
-                Ok(text) => {
-                    busy.lock().unwrap().remove(*model);
-                    return Ok(text);
+        let (tx, rx) = channel::<(usize, Word)>();
+        let start = |i: usize| {
+            let (ask, tx, model) = (ask.clone(), tx.clone(), models[i].clone());
+            std::thread::spawn(move || {
+                let pieces = tx.clone();
+                let ear = Box::new(move |so_far: &str| {
+                    let _ = pieces.send((i, Word::SoFar(so_far.to_string())));
+                });
+                let answer = super::listen::while_listening(Some(ear), || ask(&model));
+                let _ = tx.send((i, Word::End(answer)));
+            });
+        };
+        let (mut next, mut open) = (0, 0);
+        // The one whose words are passed on.
+        let mut speaks: Option<usize> = None;
+        loop {
+            if open == 0 {
+                if next == models.len() {
+                    break;
                 }
-                Err(e)
-                    if e.contains("Could not reach")
-                        || e.contains("stopped early")
-                        || ["429", "500", "503", "404"]
-                            .iter()
-                            .any(|c| e.contains(&format!("error {c}"))) =>
-                {
-                    busy.lock().unwrap().insert(model.to_string(), std::time::Instant::now());
-                    last = e
+                start(next);
+                next += 1;
+                open += 1;
+            }
+            let more = speaks.is_none() && next < models.len();
+            match rx.recv_timeout(if more { patience } else { SILENT_LINE * 3 }) {
+                Ok((i, Word::SoFar(text))) => {
+                    if *speaks.get_or_insert(i) == i {
+                        super::listen::heard(&text);
+                    }
                 }
-                Err(e) => return Err(e),
+                Ok((i, Word::End(Ok(text)))) => {
+                    if speaks.is_none_or(|s| s == i) {
+                        busy.lock().unwrap().remove(&models[i]);
+                        return Ok(text);
+                    }
+                    open -= 1;
+                }
+                Ok((i, Word::End(Err(e)))) => {
+                    open -= 1;
+                    if !may_pass(&e) {
+                        return Err(e);
+                    }
+                    is_busy(&models[i]);
+                    last = e;
+                    if speaks == Some(i) {
+                        speaks = None;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) if more => {
+                    is_busy(&models[next - 1]);
+                    start(next);
+                    next += 1;
+                    open += 1;
+                }
+                Err(_) => return Err("Gemini did not answer in time. It is very busy; try again in a minute.".into()),
             }
         }
     }
     Err(last)
+}
+
+/// One line that stays open from step to step.
+fn gemini_line() -> &'static ureq::Agent {
+    static LINE: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(SILENT_LINE)
+            .timeout_write(Duration::from_secs(60))
+            .max_idle_connections_per_host(3)
+            .build()
+    });
+    &LINE
 }
 
 impl GeminiPlanner {
@@ -281,15 +349,16 @@ impl GeminiPlanner {
             }
         });
         let key = self.api_key.clone();
-        let models = gemini_models();
-        first_that_answers(models, &BUSY, Duration::from_secs(2), |model| {
+        let models = super::gemini_models::in_order();
+        let models: Vec<&str> = models.iter().map(String::as_str).collect();
+        first_that_answers(&models, &BUSY, SECOND_OPINION, Duration::from_secs(2), move |model| {
             let url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
             );
             let resp = super::call_with(0, "Gemini", &key, &|_| {}, || {
-                ureq::post(&url)
+                gemini_line()
+                    .post(&url)
                     .set("x-goog-api-key", &key)
-                    .timeout(MODEL_WAIT)
                     .send_json(body.clone())
             })?;
             let reader = std::io::BufReader::new(resp.into_reader());
@@ -653,7 +722,7 @@ pub fn pick_brain_with(secrets: &Arc<dyn SecretStore>, private: bool) -> BrainIn
             planner: Some(Arc::new(p)),
         };
     }
-    if super::find_binary("agy").is_some() {
+    if !super::left_out("agy") && super::find_binary("agy").is_some() {
         let p = AgyPlanner;
         return BrainInfo {
             name: p.name().into(),
@@ -783,7 +852,7 @@ impl ClaudeApiPlanner {
         });
         let key = self.api_key.clone();
         let resp = super::call_with_retry("Claude", &key, &|_| {}, || {
-            ureq::post("https://api.anthropic.com/v1/messages")
+            super::web().post("https://api.anthropic.com/v1/messages")
                 .set("x-api-key", &key)
                 .set("anthropic-version", "2023-06-01")
                 .timeout(Duration::from_secs(60))
@@ -811,7 +880,7 @@ impl OpenAiApiPlanner {
         });
         let key = self.api_key.clone();
         let resp = super::call_with_retry("OpenAI", &key, &|_| {}, || {
-            ureq::post("https://api.openai.com/v1/responses")
+            super::web().post("https://api.openai.com/v1/responses")
                 .set("Authorization", &format!("Bearer {key}"))
                 .timeout(Duration::from_secs(60))
                 .send_json(body.clone())
@@ -859,7 +928,7 @@ impl OllamaPlanner {
             ]
         });
         let resp = super::call_with_retry("Ollama", "", &|_| {}, || {
-            ureq::post("http://127.0.0.1:11434/api/chat")
+            super::web().post("http://127.0.0.1:11434/api/chat")
                 .timeout(Duration::from_secs(120))
                 .send_json(body.clone())
         })?;
@@ -1083,9 +1152,9 @@ mod core_impl {
                             bytes: c.bytes.clone(),
                             format: c.format.clone(),
                         });
-                        decide(&user, |user| {
+                        super::super::with_strength(request.hard, || decide(&user, |user| {
                             complete(planner, &request.system_prompt, user, shot.as_ref())
-                        })
+                        }))
                     })
                 }
             }
@@ -1238,7 +1307,7 @@ mod core_impl {
         if let Some(key) = secrets.get(KEY_GEMINI) {
             planners.push(Arc::new(GeminiPlanner { api_key: key }));
         }
-        if installed("agy") {
+        if installed("agy") && !super::super::left_out("agy") {
             planners.push(Arc::new(AgyPlanner));
         }
         // Local model last: free and private, weakest brain here.
@@ -1340,6 +1409,9 @@ mod tests {
                 ..Default::default()
             }],
             words: vec!["Thank you page".into()],
+            memory: Vec::new(),
+            guides: Vec::new(),
+            hard: false,
             screen_rect: (0, 0, 1000, 1000),
             window: None,
             notes: Vec::new(),
@@ -1367,7 +1439,7 @@ mod tests {
         let picture = base64::engine::general_purpose::STANDARD
             .encode(std::fs::read(std::env::var("SAYDESK_PICTURE").unwrap()).unwrap());
         std::thread::scope(|all| {
-            for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"] {
+            for model in crate::providers::gemini_models::look_up(&key).unwrap() {
                 let (key, picture) = (&key, &picture);
                 all.spawn(move || {
                     for level in ["default", "low"] {
@@ -1449,27 +1521,58 @@ mod tests {
     #[test]
     fn a_busy_model_is_not_the_end() {
         let busy = Busy::default();
-        let mut asked = Vec::new();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let long = Duration::from_secs(5);
         // The next step goes straight to the one that answered.
         for _ in 0..2 {
-            let answer = first_that_answers(&["a", "b", "c"], &busy, Duration::ZERO, |model| {
-                asked.push(model.to_string());
+            let asked = asked.clone();
+            let answer = first_that_answers(&["a", "b", "c"], &busy, long, Duration::ZERO, move |model| {
+                asked.lock().unwrap().push(model.to_string());
                 match model {
                     "a" => Err("Gemini error 503: high demand".into()),
-                    "b" => Err("Could not reach Gemini. (timed out)".into()),
+                    "b" => Err("Gemini did not answer in time.".into()),
                     _ => Ok("done".into()),
                 }
             });
             assert_eq!(answer.as_deref(), Ok("done"));
         }
-        assert_eq!(asked, ["a", "b", "c", "c"]);
+        assert_eq!(*asked.lock().unwrap(), ["a", "b", "c", "c"]);
         // A refused key is the same everywhere: say so at once.
-        let mut tries = 0;
-        let refused = first_that_answers(&["a", "b"], &Busy::default(), Duration::ZERO, |_| {
-            tries += 1;
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tries.clone();
+        let refused = first_that_answers(&["a", "b"], &Busy::default(), long, Duration::ZERO, move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("Gemini error 403: key refused".into())
         });
-        assert!(refused.unwrap_err().contains("403") && tries == 1);
+        assert!(refused.unwrap_err().contains("403") && tries.load(std::sync::atomic::Ordering::SeqCst) == 1);
+    }
+
+    #[test]
+    fn a_slow_model_is_not_cut_off_and_not_waited_for() {
+        let tenth = Duration::from_millis(100);
+        let run = |slow: u32| {
+            let words = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let ear = words.clone();
+            let answer = crate::providers::listen::while_listening(
+                Some(Box::new(move |s| ear.borrow_mut().push(s.to_string()))),
+                || {
+                    first_that_answers(&["a", "b"], &Busy::default(), tenth, Duration::ZERO, move |model| {
+                        // "a" begins late; "b" takes long between its words.
+                        std::thread::sleep(if model == "a" { tenth * slow } else { tenth * 3 });
+                        crate::providers::listen::heard(&format!("{model}1"));
+                        std::thread::sleep(tenth * 4);
+                        crate::providers::listen::heard(&format!("{model}1 {model}2"));
+                        Ok(format!("{model}1 {model}2"))
+                    })
+                },
+            );
+            let words = words.borrow().clone();
+            (answer.unwrap(), words)
+        };
+        // Silent for long: the second one does it, and only its words are heard.
+        assert_eq!(run(12), ("b1 b2".into(), vec!["b1".to_string(), "b1 b2".into()]));
+        // Only a little late: it still does it, though the other was asked too.
+        assert_eq!(run(2), ("a1 a2".into(), vec!["a1".to_string(), "a1 a2".into()]));
     }
 
     #[test]

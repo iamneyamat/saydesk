@@ -181,6 +181,11 @@ pub trait Platform: Send + Sync {
     /// Current lock state for status push (poll trait).
     fn pc_state(&self) -> PcState;
 
+    /// The folder the user calls by this name, wherever it is.
+    fn find_folder(&self, name: &str) -> Option<std::path::PathBuf> {
+        shared::find_folder(name)
+    }
+
     /// Virtual screen rect (left, top, width, height) for fraction
     /// click mapping. Default 1920x1080 at origin.
     fn virtual_screen(&self) -> (i64, i64, i64, i64) {
@@ -445,6 +450,7 @@ impl Platform for StubPlatform {
             match command {
                 "search_file" => shared::search_file(params, &cancel),
                 "create_folder" => shared::create_folder(params),
+                "create_file" => shared::create_file(params),
                 "rename_path" => shared::rename_path(params),
                 "zip_path" => shared::zip_path(params),
                 "empty_temp_files" => shared::empty_temp_files(),
@@ -638,6 +644,15 @@ pub fn is_recycle_bin(name: &str) -> bool {
     matches!(name.to_lowercase().as_str(), "recycle bin" | "recyclebin" | "রিসাইকেল বিন" | "রিসাইকেল")
 }
 
+/// The drives inside this PC. No network drive: one that is switched
+/// off holds up everything that asks for it.
+fn drives() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return crate::platform_windows::fixed_drives();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 /// Shared pure-Rust command implementations (also used on Windows).
 pub mod shared {
     use super::*;
@@ -748,17 +763,10 @@ pub mod shared {
 
     pub fn create_folder(params: &Map<String, Value>) -> CmdResult {
         let name = require_string(params, "name", "The folder name")?;
-        // Name must be a plain folder name, or an explicit path.
-        let target = if let Some(parent) = param_string(params, "parent") {
-            PathBuf::from(parent).join(&name)
-        } else if name.contains(['/', '\\']) || name.contains(':') {
-            PathBuf::from(&name)
-        } else {
-            if name == "." || name == ".." {
-                return Err(CmdError::new("bad_name", "That folder name cannot be used."));
-            }
-            home_dir().join(&name)
-        };
+        if !name_can_be_used(&name) {
+            return Err(CmdError::new("bad_name", "That folder name cannot be used."));
+        }
+        let target = inside(params, &name, home_dir())?;
         if target.exists() {
             return Ok(HandlerOutput::with_data(
                 format!("That folder is already there: {}", target.display()),
@@ -771,6 +779,198 @@ pub mod shared {
             format!("Folder made: {}", target.display()),
             json!({"path": target.display().to_string(), "created": true}),
         ))
+    }
+
+    /// A new file with the given text, or empty. Nothing is ever
+    /// written over, and a file that runs as a program is not made.
+    pub fn create_file(params: &Map<String, Value>) -> CmdResult {
+        let name = require_string(params, "name", "The file name")?;
+        let name = with_ending(name.trim());
+        let text = params.get("text").and_then(Value::as_str).unwrap_or_default();
+        if !name_can_be_used(&name) {
+            return Err(CmdError::new("bad_name", "That file name cannot be used."));
+        }
+        let ending = ending_of(&name).unwrap_or_default();
+        let only_empty = EMPTY_FILES.contains(&ending.as_str());
+        if !only_empty && !TEXT_FILES.contains(&ending.as_str()) {
+            return Err(CmdError::new(
+                "bad_type",
+                format!("SayDesk cannot make a .{ending} file by itself. Make it in the app that uses it."),
+            ));
+        }
+        if only_empty && !text.is_empty() {
+            return Err(CmdError::new(
+                "bad_type",
+                format!("A .{ending} file can only be made empty. Open it in its app, then write the text there."),
+            ));
+        }
+        let documents = known_folder("documents").unwrap_or_else(home_dir);
+        let target = inside(params, &name, documents)?;
+        if let Some(folder) = target.parent().filter(|folder| !folder.is_dir()) {
+            return Err(no_folder(&folder.display().to_string()));
+        }
+        // Excel reads Bangla in a .csv only with this mark in front.
+        let mark = if ending == "csv" && !text.is_ascii() { "\u{feff}" } else { "" };
+        // The last line ends too. Without that the next line, added by a
+        // script, went on in the same one.
+        let end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let whole = format!("{mark}{text}{end}");
+        // A file with nothing in it has nothing to lose: made first, and
+        // now comes what belongs in it.
+        let empty = !text.is_empty() && std::fs::metadata(&target).is_ok_and(|file| file.is_file() && file.len() == 0);
+        let open = if empty { std::fs::File::options().write(true).open(&target) } else { std::fs::File::create_new(&target) };
+        let made = open.and_then(|mut file| {
+            use std::io::Write as _;
+            file.write_all(whole.as_bytes())
+        });
+        let there = |created: bool| json!({"path": target.display().to_string(), "created": created});
+        match made {
+            // An AI that is not told so writes the text a second time.
+            Ok(()) => Ok(HandlerOutput::with_data(
+                if text.is_empty() {
+                    format!("File made: {}", target.display())
+                } else {
+                    format!("File made, the text is in it: {}", target.display())
+                },
+                there(true),
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let same = text.is_empty() || std::fs::read(&target).is_ok_and(|old| old == whole.as_bytes());
+                let message = format!("That file is already there: {}", target.display());
+                if same && !text.is_empty() {
+                    let message = format!("That file is already there, with this text in it: {}", target.display());
+                    Ok(HandlerOutput::with_data(message, there(false)))
+                } else if same {
+                    Ok(HandlerOutput::with_data(message, there(false)))
+                } else {
+                    // The text was not written, so this is no success.
+                    Err(CmdError::with_data("already_exists", message, there(false)))
+                }
+            }
+            Err(e) => Err(CmdError::new("create_failed", format!("The file could not be made: {e}"))),
+        }
+    }
+
+    /// Text, tables and code. Left out on purpose: what Windows runs
+    /// on a double-click (exe, bat, ps1, js, vbs, py, reg, lnk ...).
+    const TEXT_FILES: &[&str] = &[
+        "txt", "md", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "toml", "html", "htm", "css",
+        "svg", "srt", "vtt", "sql", "ts", "tsx", "jsx", "dart", "kt", "java", "c", "h", "cpp", "hpp",
+        "cs", "go", "rs", "php", "tex",
+    ];
+    /// Windows itself makes these with nothing inside.
+    const EMPTY_FILES: &[&str] = &["docx", "pptx", "bmp"];
+
+    fn ending_of(name: &str) -> Option<String> {
+        Path::new(name).extension().map(|end| end.to_string_lossy().to_lowercase())
+    }
+
+    /// "Notes" is "Notes.txt", and so is "Plan 1.5".
+    fn with_ending(name: &str) -> String {
+        let real = ending_of(name)
+            .is_some_and(|end| end.chars().all(|c| c.is_ascii_alphanumeric()) && end.chars().any(|c| c.is_ascii_alphabetic()));
+        if real { name.to_string() } else { format!("{}.txt", name.trim_end_matches('.')) }
+    }
+
+    /// Every part of the name is one Windows accepts, none goes up.
+    fn name_can_be_used(name: &str) -> bool {
+        // The colon of "D:" stands for a drive, any other is wrong.
+        let bytes = name.as_bytes();
+        let rest = if bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\') { &name[2..] } else { name };
+        rest.split(['/', '\\']).filter(|part| !part.is_empty() && *part != "~").all(|part| {
+            let stem = part.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+            let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+            !device
+                && !part.ends_with(['.', ' '])
+                && part.chars().count() <= 200
+                && !part.contains(['<', '>', ':', '"', '|', '?', '*'])
+                && !part.chars().any(char::is_control)
+        })
+    }
+
+    fn no_folder(raw: &str) -> CmdError {
+        CmdError::new("folder_not_found", format!("I found no folder called '{raw}'."))
+    }
+
+    /// Where `name` goes: in the folder the user named, else in `usual`.
+    fn inside(params: &Map<String, Value>, name: &str, usual: PathBuf) -> Result<PathBuf, CmdError> {
+        let path = resolve_user_path(name);
+        if PathBuf::from(name).is_absolute() {
+            return Ok(path);
+        }
+        match param_string(params, "parent").filter(|parent| !parent.trim().is_empty()) {
+            Some(parent) => {
+                let parent = parent.trim();
+                let whole = resolve_user_path(parent);
+                let folder = find_folder(parent)
+                    .or_else(|| PathBuf::from(parent).is_absolute().then_some(whole))
+                    .ok_or_else(|| no_folder(parent))?;
+                Ok(folder.join(name))
+            }
+            None if name.contains(['/', '\\']) => Ok(path),
+            None => Ok(usual.join(name)),
+        }
+    }
+
+    /// The folder the user means: a known one, a path, or the nearest
+    /// one with this name, first under the user's own folder, then on
+    /// every drive of the PC.
+    pub fn find_folder(raw: &str) -> Option<PathBuf> {
+        let raw = raw.trim().trim_matches('"');
+        let there = |path: PathBuf| path.is_dir().then_some(path);
+        if let Some(found) = known_folder(raw).or_else(|| there(resolve_user_path(raw))) {
+            return Some(found);
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let mut names = vec![raw.to_lowercase()];
+        // "the Work folder": its name is Work.
+        for word in [" folder", " ফোল্ডার"] {
+            if let Some(short) = names[0].strip_suffix(word) {
+                names.push(short.trim().to_string());
+                break;
+            }
+        }
+        if let Some(known) = names.get(1).and_then(|name| known_folder(name)) {
+            return Some(known);
+        }
+        let mut places = vec![home_dir()];
+        places.extend(super::drives());
+        places.iter().find_map(|place| names.iter().find_map(|name| nearest_folder(place, name, end)))
+    }
+
+    /// Looks level by level, four levels deep, so the nearest wins.
+    /// A name in parts ("Work/Bills") has to end the whole path.
+    pub fn nearest_folder(place: &Path, name: &str, end: std::time::Instant) -> Option<PathBuf> {
+        let parts: Vec<&str> = name.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        let (last, before) = parts.split_last()?;
+        let mut queue = std::collections::VecDeque::from([(place.to_path_buf(), 0usize)]);
+        while let Some((folder, depth)) = queue.pop_front() {
+            if std::time::Instant::now() > end {
+                return None;
+            }
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                // A junction or link may lead round in a circle.
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let here = entry.file_name().to_string_lossy().to_lowercase();
+                if here.starts_with(['.', '$'])
+                    || matches!(here.as_str(), "appdata" | "node_modules" | "windows" | "programdata" | "system volume information")
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let mut above = folder.iter().rev().map(|part| part.to_string_lossy().to_lowercase());
+                if here == **last && before.iter().rev().all(|part| above.next().is_some_and(|name| name == **part)) {
+                    return Some(path);
+                }
+                if depth < 3 {
+                    queue.push_back((path, depth + 1));
+                }
+            }
+        }
+        None
     }
 
     pub fn rename_path(params: &Map<String, Value>) -> CmdResult {
@@ -1010,6 +1210,12 @@ try {
             p
         } else if let Some(known) = known_folder(&expanded) {
             known
+        } else if let Some((known, rest)) = expanded
+            // "Documents/Bills": Documents may be in OneDrive.
+            .split_once(['/', '\\'])
+            .and_then(|(first, rest)| Some((known_folder(first)?, rest)))
+        {
+            known.join(rest)
         } else {
             home_dir().join(p)
         }
@@ -1232,6 +1438,26 @@ mod tests {
         assert_eq!(platform.monitor_rect("3"), None);
         assert!(platform.speak_text("hello").is_err());
         assert_eq!(platform.input_snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn a_folder_is_found_by_its_name() {
+        let top = std::env::temp_dir().join(format!("saydesk-find-{}", std::process::id()));
+        for folder in ["A/Deep/Bills", "B/Work/Bills", "Bills2", "node_modules/Hidden", "A/Notes"] {
+            std::fs::create_dir_all(top.join(folder)).unwrap();
+        }
+        let find = |name: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            shared::nearest_folder(&top, name, end)
+        };
+        assert_eq!(find("notes"), Some(top.join("A").join("Notes")));
+        assert_eq!(find("work/bills"), Some(top.join("B").join("Work").join("Bills")));
+        assert!(find("bills").is_some_and(|path| path.ends_with("Bills")));
+        assert_eq!(find("hidden"), None);
+        assert_eq!(find("nowhere/bills"), None);
+        // The time is up: no answer, and no endless search.
+        assert_eq!(shared::nearest_folder(&top, "notes", std::time::Instant::now() - std::time::Duration::from_millis(1)), None);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[tokio::test]

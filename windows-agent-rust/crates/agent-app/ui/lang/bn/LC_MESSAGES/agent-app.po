@@ -64,8 +64,8 @@ msgstr "সব select"
 msgid "Save and check"
 msgstr "Save করে দেখুন"
 
-msgid "Remove key"
-msgstr "Key মুছে দিন"
+msgid "Disconnect"
+msgstr "Disconnect করুন"
 
 msgid "Connected"
 msgstr "Connect আছে"
@@ -150,9 +150,6 @@ msgstr "ChatGPT দিয়ে ঢুকুন"
 
 msgid "Test"
 msgstr "চলে কিনা দেখুন"
-
-msgid "Sign out"
-msgstr "বের হন"
 
 msgid "Model"
 msgstr "Model"
@@ -328,6 +325,15 @@ msgstr "সব মুছুন"
 msgid "Keep them"
 msgstr "থাক"
 
+msgid "Next?"
+msgstr "এরপর?"
+
+msgid "Explain my screen with drawings"
+msgstr "Screen-এ এঁকে বুঝিয়ে দাও"
+
+msgid "Explain the open window to me: mark its important parts and write in a few words what each one does."
+msgstr "খোলা window-টা আমাকে বুঝিয়ে দাও: দরকারি জায়গাগুলোতে দাগ দিয়ে অল্প কথায় লেখো কোনটার কী কাজ।"
+
 msgid "Nothing yet"
 msgstr "এখনো কিছু নেই"
 
@@ -345,12 +351,6 @@ msgstr "চালান"
 
 msgid "Private mode is on. Nothing goes to a cloud AI."
 msgstr "Private mode চালু। বাইরের AI-তে কিছু যাচ্ছে না।"
-
-msgid "Dry run is on. Steps are shown, nothing is done."
-msgstr "Dry run চালু। ধাপগুলো দেখাবে, কিছু করবে না।"
-
-msgid "Show-me mode is on. Places are marked, not clicked."
-msgstr "শুধু দেখানো চালু। দাগ দেবে, click করবে না।"
 
 msgid "Type above to change the job. Press Esc twice to stop."
 msgstr "কাজ বদলাতে উপরে লিখুন। থামাতে দুইবার Esc চাপুন।"
@@ -438,9 +438,6 @@ msgstr "যা copy করবেন নিজেই অন্যটায় চ
 
 msgid "Files"
 msgstr "File"
-
-msgid "From the phone: press Share and choose SayDesk. From here: say \"send report.pdf to my phone\"."
-msgstr "Phone থেকে: Share চেপে SayDesk বেছে নিন। এখান থেকে: বলুন “report.pdf আমার phone-এ পাঠাও”।"
 
 msgid "Away from home"
 msgstr "বাইরে থাকলে"
@@ -547,12 +544,6 @@ msgstr "বন্ধ করুন"
 msgid "Switch on"
 msgstr "চালু করুন"
 
-msgid "Have a look first"
-msgstr "আগে একটু দেখে নিন"
-
-msgid "A sample job, step by step. Nothing on this PC changes and no AI is needed."
-msgstr "একটা নমুনা কাজ, ধাপে ধাপে। PC-তে কিছু বদলাবে না, AI-ও লাগবে না।"
-
 msgid "Show the sample"
 msgstr "নমুনা দেখান"
 
@@ -652,17 +643,8 @@ msgstr "আমি mouse বা keyboard ধরলে থেমে যাবে"
 msgid "It goes on when your hands are off."
 msgstr "হাত সরালেই আবার শুরু করবে।"
 
-msgid "Show me, do not click"
-msgstr "শুধু দেখাবে, click করবে না"
-
 msgid "Marks where to press instead of pressing."
 msgstr "কোথায় চাপতে হবে দাগ দিয়ে দেখাবে, চাপবেন আপনি।"
-
-msgid "Dry run"
-msgstr "Dry run"
-
-msgid "Plans and shows the steps, but does nothing."
-msgstr "ধাপগুলো ভেবে দেখাবে, কিন্তু কিছু করবে না।"
 
 msgid "Which screen it looks at"
 msgstr "কোন screen দেখবে"
@@ -768,9 +750,6 @@ msgstr "তাহলে “এটা”, “ওখানে” বললেও �
 
 msgid "Talk from any app"
 msgstr "যেকোনো app থেকে কথা"
-
-msgid "Press these keys once to start and once to stop, or hold them while you speak."
-msgstr "একবার চাপলে শুরু, আরেকবার চাপলে শেষ। না হলে ধরে রেখে কথা বলুন।"
 
 msgid "May the AI see your screen and hear you?"
 msgstr "AI কি আপনার screen দেখতে আর কথা শুনতে পারবে?"
@@ -903,3 +882,189 @@ msgstr "Mute করা আছে"
 
 msgid "SayDesk hears nothing until you press Unmute."
 msgstr "Unmute চাপার আগে SayDesk কিছু শুনবে না।"
+
+msgid "Strongest free one"
+msgstr "Free-র মধ্যে সবচেয়ে শক্তিশালী"
+
+msgid "Fastest"
+msgstr "সবচেয়ে দ্রুত"
+
+msgid "Now {}. When its free limit is used up, the next one goes on by itself."
+msgstr "এখন {}। এটার free limit শেষ হলে পরেরটা নিজে থেকে কাজ চালিয়ে যাবে।"
+
+msgid "Apps"
+msgstr "Apps"
+
+msgid "SayDesk only shows the steps now. It does nothing on this PC."
+msgstr "SayDesk এখন শুধু ধাপ দেখাচ্ছে। PC-তে আসলে কিছুই করছে না।"
+
+msgid "SayDesk only marks the places now. It does not click."
+msgstr "SayDesk এখন শুধু জায়গা দেখাচ্ছে। নিজে click করছে না।"
+
+msgid "Let it work"
+msgstr "কাজ করতে দিন"
+
+msgid "Let go to send it to your phone"
+msgstr "ছেড়ে দিলেই phone-এ চলে যাবে"
+
+msgid "Works inside it, with its own commands"
+msgstr "Software-এর ভেতরেই কাজ করে, তার নিজের command দিয়ে"
+
+msgid "Works by scripts, fast and exact"
+msgstr "Script দিয়ে কাজ করে, দ্রুত আর নিখুঁত"
+
+msgid "Sees it, clicks and types in it"
+msgstr "দেখে, click করে, লেখে"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Press Connect beside the apps you use. Nothing to set up. Then say what to do in them."
+msgstr "যে app ব্যবহার করেন তার পাশে Connect চাপুন। আর কিছু করতে হবে না। এরপর শুধু বলুন কী করতে হবে।"
+
+msgid "Apps on this PC"
+msgstr "এই PC-র সব app"
+
+msgid "Find an app"
+msgstr "App খুঁজুন"
+
+msgid "Looking for your apps…"
+msgstr "আপনার app-গুলো খুঁজছি…"
+
+msgid "All of them are connected."
+msgstr "সবগুলোই connect করা।"
+
+msgid "No app with that name."
+msgstr "এই নামে কোনো app নেই।"
+
+msgid "Apps that are not connected work too. A connected one comes first when you do not say which."
+msgstr "Connect না করা app-ও চলবে। কোন app বলে না দিলে connect করাটা আগে নেবে।"
+
+msgid "Cancel"
+msgstr "বাতিল"
+
+msgid "Show in folder"
+msgstr "Folder-এ দেখুন"
+
+msgid "Drop files here to send them to your phone"
+msgstr "Phone-এ পাঠাতে file এখানে এনে ছাড়ুন"
+
+msgid "Choose files"
+msgstr "File বাছুন"
+
+msgid "Your phone is connected. They go at once."
+msgstr "Phone connect আছে। সাথে সাথেই চলে যাবে।"
+
+msgid "Your phone is not connected now. They wait and go by themselves later."
+msgstr "Phone এখন connect নেই। File অপেক্ষা করবে, পরে নিজেই চলে যাবে।"
+
+msgid "No phone is paired yet."
+msgstr "এখনো কোনো phone যোগ করা হয়নি।"
+
+msgid "On their way"
+msgstr "যাচ্ছে বা আসছে"
+
+msgid "All"
+msgstr "সব"
+
+msgid "From the phone"
+msgstr "Phone থেকে"
+
+msgid "To the phone"
+msgstr "Phone-এ"
+
+msgid "Open the folder"
+msgstr "Folder খুলুন"
+
+msgid "In any app on your phone press Share, choose SayDesk, and the file appears here."
+msgstr "Phone-এর যে কোনো app-এ Share চেপে SayDesk বাছুন, file এখানে চলে আসবে।"
+
+msgid "Clear this list. The files stay."
+msgstr "তালিকা খালি করুন। File থেকে যাবে।"
+
+msgid "Files from the phone are saved in {}."
+msgstr "Phone থেকে আসা file এখানে থাকে: {}"
+
+msgid "From the phone: press Share and choose SayDesk. From here: drop them on the Files page."
+msgstr "Phone থেকে: Share চেপে SayDesk বাছুন। এখান থেকে: File page-এ এনে ছাড়ুন।"
+
+msgid "Open Files"
+msgstr "File page খুলুন"
+
+msgid "Shortcut to talk"
+msgstr "কথা বলার shortcut"
+
+msgid "Click one. It works at once, in every app."
+msgstr "একটায় click করুন। সাথে সাথে সব app-এ কাজ করবে।"
+
+msgid "Help to begin"
+msgstr "শুরুর সাহায্য"
+
+msgid "The setup again, or a sample job in which nothing changes."
+msgstr "শুরুর ধাপগুলো আবার, না হয় একটা নমুনা কাজ যাতে কিছু বদলায় না।"
+
+msgid "Apps the phone and the AI never see."
+msgstr "এই app-গুলো phone আর AI কখনো দেখবে না।"
+
+msgid "When you ask for something"
+msgstr "কিছু করতে বললে"
+
+msgid "It does it"
+msgstr "নিজেই করে দেবে"
+
+msgid "Opens, clicks and types by itself."
+msgstr "নিজে খুলবে, click করবে, লিখবে।"
+
+msgid "It shows me where"
+msgstr "কোথায় চাপতে হবে দেখাবে"
+
+msgid "It only tells the steps"
+msgstr "শুধু ধাপগুলো বলবে"
+
+msgid "Does nothing. Only until SayDesk starts again."
+msgstr "কিছুই করবে না। SayDesk আবার চালু হলে এটা নিজেই বন্ধ হয়ে যায়।"
+
+msgid "Who should listen to you?"
+msgstr "আপনার কথা কে শুনবে?"
+
+msgid "Gemini is connected, but a small model on this PC listens. It misses many words. Gemini understands Bangla and English far better. Your voice then goes to Google while you talk."
+msgstr "Gemini connect আছে, কিন্তু এখন শুনছে এই PC-র ছোট model। সে অনেক কথা ধরতে পারে না। Gemini বাংলা আর English অনেক ভালো বোঝে। তখন কথা বলার সময় আপনার গলা Google-এ যাবে।"
+
+msgid "Let Gemini listen"
+msgstr "Gemini শুনুক"
+
+msgid "Keep it on this PC"
+msgstr "এই PC-তেই থাক"
+
+msgid "Call it by name"
+msgstr "নাম ধরে ডাকুন"
+
+msgid "It knows your voice"
+msgstr "আপনার গলা চেনে"
+
+msgid "Does it not come? Teach it your voice"
+msgstr "ডাকলে আসে না? আপনার গলা চিনিয়ে দিন"
+
+msgid "Say \"Hey SayDesk\" three times. That is all."
+msgstr "তিনবার “Hey SayDesk” বলুন। ব্যস।"
+
+msgid "Forget it"
+msgstr "ভুলে যাও"
+
+msgid "Listening…"
+msgstr "শুনছি…"
+
+msgid "Teach again"
+msgstr "আবার চেনান"
+
+msgid "Teach it"
+msgstr "চেনান"
+
+msgid "Shortcut: {}"
+msgstr "Shortcut: {}"
+
+msgid "Press it once to start and once to stop, or hold it while you speak."
+msgstr "একবার চাপলে শুরু, আবার চাপলে শেষ। না হলে চেপে ধরে কথা বলুন।"
+
+msgid "Change"
+msgstr "বদলান"

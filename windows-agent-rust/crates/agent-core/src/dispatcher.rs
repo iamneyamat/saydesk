@@ -55,10 +55,43 @@ impl ProviderError {
         }
     }
     pub fn transport(provider: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        // Nobody is signed in. The internet is not the cause.
+        if message.contains("is not connected") {
+            return Self {
+                provider: provider.to_string(),
+                http_status: None,
+                provider_message: message,
+                explanation: format!("SayDesk is not signed in to {provider}."),
+                fix_hint: "Open AI and sign in, or choose another AI there.".to_string(),
+                retryable: false,
+            };
+        }
+        // It was reached, and said no. The internet is not the cause.
+        if message.contains("could not answer") {
+            return Self {
+                provider: provider.to_string(),
+                http_status: None,
+                provider_message: message,
+                explanation: format!("{provider} did not take this request."),
+                fix_hint: "Wait a short while and try again.".to_string(),
+                retryable: false,
+            };
+        }
+        if message.contains("did not answer in time") {
+            return Self {
+                provider: provider.to_string(),
+                http_status: None,
+                provider_message: message,
+                explanation: format!("{provider} is slow right now."),
+                fix_hint: "Try again in a minute, or choose another AI under AI.".to_string(),
+                retryable: true,
+            };
+        }
         Self {
             provider: provider.to_string(),
             http_status: None,
-            provider_message: message.into(),
+            provider_message: message,
             explanation: format!("The PC could not reach {provider}."),
             fix_hint: "Check the PC's internet connection and try again.".to_string(),
             retryable: false,
@@ -480,7 +513,7 @@ impl Drop for OpenQuestion<'_> {
 pub fn permission_id_for(command: &str) -> Option<&'static str> {
     Some(match command {
         "open_app" | "open_folder" | "open_url" | "search_file"
-        | "open_task_manager" | "open_settings" | "create_folder"
+        | "open_task_manager" | "open_settings" | "create_folder" | "create_file"
         | "zip_path" | "rename_path" | "show_desktop" => "open_apps",
         "send_file" => "files",
         "run_script" => "scripts",
@@ -725,6 +758,7 @@ pub struct Dispatcher {
     files: crate::files::FileDesk,
     clipboard: crate::clipboard::Shared,
     timeline: crate::timeline::Timeline,
+    memory: crate::memory::Memory,
     /// One phone job at a time across every phone connection: a
     /// reconnect must not start a second job beside a running one.
     job_lock: tokio::sync::Mutex<()>,
@@ -826,6 +860,7 @@ impl Dispatcher {
             files: crate::files::FileDesk::default(),
             clipboard: crate::clipboard::Shared::default(),
             timeline: crate::timeline::Timeline::default(),
+            memory: crate::memory::Memory::default(),
             job_lock: tokio::sync::Mutex::new(()),
             stop_epoch: AtomicU64::new(0),
             lan_port: AtomicU16::new(0),
@@ -851,6 +886,33 @@ impl Dispatcher {
     }
     pub fn timeline(&self) -> &crate::timeline::Timeline {
         &self.timeline
+    }
+    pub fn memory(&self) -> &crate::memory::Memory {
+        &self.memory
+    }
+
+    /// Something the user asked for is over. What they usually want
+    /// after it is offered; empty when nothing is likely.
+    fn remember_job(&self, goal: &str, ok: bool, outcome: Option<&crate::brain::BrainOutcome>) -> Vec<String> {
+        // What was done in private stays out of what a cloud AI is told later.
+        if !self.settings().keep_timeline || self.private_mode() {
+            return Vec::new();
+        }
+        let steps = |o: &crate::brain::BrainOutcome| {
+            o.history.iter().filter(|s| s.ok && s.duration_ms > 0).map(|s| s.progress.clone()).collect()
+        };
+        self.memory.remember(crate::memory::Remembered {
+            at: chrono::Utc::now().timestamp(),
+            goal: goal.to_string(),
+            ok,
+            steps: outcome.map(steps).unwrap_or_default(),
+            result: outcome.map(|o| o.message.clone()).unwrap_or_default(),
+            smooth: outcome.is_none_or(|o| o.smooth || o.recipe_replayed),
+        });
+        if !ok {
+            return Vec::new();
+        }
+        self.memory.offer(goal, outcome.map(|o| o.next.as_slice()).unwrap_or_default())
     }
     /// Take back the last file action (rename, zip, new folder, move).
     pub fn undo_last_file(&self) -> String {
@@ -1367,6 +1429,10 @@ impl Dispatcher {
             runtime.config.settings.private_mode = bridged.private_mode;
             runtime.config.settings.autonomy = bridged.autonomy;
             runtime.config.settings.custom_instructions = bridged.custom_instructions;
+            runtime.config.memory = match settings.keep_timeline {
+                true => self.memory.for_the_ai(goal, chrono::Utc::now().timestamp()),
+                false => Vec::new(),
+            };
         }
         use crate::brain::{
             run_brain_loop, BrainDeps, BrainStatus, DispatcherExecutor, DispatcherPhone,
@@ -1425,7 +1491,7 @@ impl Dispatcher {
         if self.settings().keep_timeline {
             self.timeline.begin(goal);
         }
-        let outcome = run_brain_loop(
+        let mut outcome = run_brain_loop(
             goal,
             &BrainDeps {
                 source,
@@ -1450,6 +1516,10 @@ impl Dispatcher {
         };
         let good = outcome.status.is_success();
         self.timeline.end(good, &outcome.message, picture.as_ref());
+        if outcome.status != BrainStatus::Stopped {
+            outcome.next = self.remember_job(goal, good, Some(&outcome));
+            Self::add_next(source.as_str(), &outcome.next, &mut outcome.message);
+        }
         if long && outcome.status != BrainStatus::Stopped {
             self.tell_phones_it_is_done(goal, good, &outcome.message, picture.as_ref());
         }
@@ -1553,6 +1623,9 @@ impl Dispatcher {
                 window: None,
                 notes: Vec::new(),
                 listener: None,
+                memory: Vec::new(),
+                guides: Vec::new(),
+                hard: false,
             };
             let step_started = Instant::now();
             let asked = runtime.router.plan_step_filtered(&step_request, private);
@@ -1704,6 +1777,23 @@ impl Dispatcher {
     /// Main entry: structured or free-text request (v1 ExecuteAsync).
     pub async fn execute(&self, request: CommandRequest, source: &str) -> CommandResult {
         let started = Instant::now();
+        let mut request = request;
+        let mut offered = false;
+        // "Yes" to what was offered after the last job.
+        if request.command.as_deref().is_none_or(|c| c.trim().is_empty()) && self.waiting_answer.lock().unwrap().is_none() {
+            match request.text.as_deref().and_then(|said| self.memory.answer(said)) {
+                Some(crate::memory::Answer::Do(next)) => {
+                    offered = true;
+                    request.text = Some(next);
+                }
+                Some(crate::memory::Answer::No) => {
+                    let result = CommandResult::ok(&request.id, "offer", "OK.".to_string(), None);
+                    self.log_result(&request, source, Some("offer"), &Map::new(), &result, started);
+                    return result;
+                }
+                None => {}
+            }
+        }
         let mut command_name: Option<String> = request.command.clone();
         let mut params: Map<String, Value> = request.params.clone();
 
@@ -1735,7 +1825,9 @@ impl Dispatcher {
                         params = step.params;
                     }
                     phrases::Reading::Run(steps) => {
-                        return self.execute_steps(&request, source, steps, started).await;
+                        let mut result = self.execute_steps(&request, source, steps, started).await;
+                        self.remember_command(&text, source, &mut result);
+                        return result;
                     }
                     phrases::Reading::Ask(missing) => {
                         *self.waiting_answer.lock().unwrap() =
@@ -1755,20 +1847,50 @@ impl Dispatcher {
         }
 
         let name = command_name.unwrap_or_default().trim().to_lowercase();
-        let result = self.execute_named(&request, source, &name, params, started).await;
+        let mut result = self.execute_named(&request, source, &name, params, started).await;
         // "open the status page" is not an app name: a connected AI
         // can look at the screen and do it. If the AI cannot either,
         // the first answer is the useful one.
-        if result.error.as_deref() == Some("app_not_found") && self.can_ask_ai() {
+        // What the AI offered ("Open New order") means the page it saw.
+        let no_app = result.error.as_deref() == Some("app_not_found");
+        if (no_app || (offered && !result.ok)) && self.can_ask_ai() {
             let text = request.text.as_deref().unwrap_or("");
-            if text.split_whitespace().count() >= 3 {
+            if offered || text.split_whitespace().count() >= 3 {
                 let retry = self.ask_ai(&request, source, text, Instant::now()).await;
                 if retry.error.as_deref() != Some("provider_error") {
                     return retry;
                 }
             }
         }
+        // Built-in commands are part of the habit too: "open my browser",
+        // then a search. Those that only steer something are not.
+        const NO_JOB: &[&str] = &["stop", "repeat_last", "volume", "mouse_scroll", "key_press", "saydesk_off", "undo", "brain"];
+        if let Some(text) = request.text.clone().filter(|_| !NO_JOB.contains(&name.as_str())) {
+            self.remember_command(&text, source, &mut result);
+        }
         result
+    }
+
+    /// A built-in command that worked, in the user's words.
+    pub fn remember_command(&self, said: &str, source: &str, result: &mut CommandResult) {
+        if !result.ok {
+            return;
+        }
+        let next = self.remember_job(said, true, None);
+        if next.is_empty() {
+            return;
+        }
+        Self::add_next(source, &next, &mut result.message);
+        if let Some(data) = result.data.get_or_insert_with(|| json!({})).as_object_mut() {
+            data.insert("next".into(), json!(next));
+        }
+    }
+
+    /// The PC shows buttons for what may come next; a phone reads it.
+    fn add_next(source: &str, next: &[String], message: &mut String) {
+        if let Some(first) = next.first().filter(|_| !is_desk_source(source)) {
+            message.push_str(&format!("\nNext? Say \"yes\": {first}"));
+        }
     }
 
     /// Read a sentence, or take it as the answer to "Which app?".
@@ -2528,7 +2650,19 @@ impl Dispatcher {
             click.insert("toX".into(), json!(to_x));
             click.insert("toY".into(), json!(to_y));
         }
+        let screen = self.platform.virtual_screen();
+        let before = self.look_at(screen).await;
         self.platform.execute("mouse_click", &click, CancelToken::new()).await?;
+        let mut unmoved = "";
+        if let Some((then, _)) = before {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            if let Some((now, _)) = self.look_at(screen).await {
+                let then = crate::brain::ScreenPrint::from_gray(then);
+                if !crate::brain::ScreenPrint::from_gray(now).changed_since(&then) {
+                    unmoved = " But nothing on the screen changed, so it may have missed. Do not say it is done: look again, or use list_screen and click by number.";
+                }
+            }
+        }
         let verb = match (to.is_some(), button.as_str(), double) {
             (true, _, _) => "Dragged",
             (_, "right", _) => "Right-clicked",
@@ -2545,7 +2679,7 @@ impl Dispatcher {
             })
             .unwrap_or_default();
         Ok(HandlerOutput::with_data(
-            format!("{verb} {label}.{there}"),
+            format!("{verb} {label}.{there}{unmoved}"),
             json!({"clicked": true, "target": target, "description": label, "x": x, "y": y}),
         ))
     }
@@ -2776,7 +2910,11 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
     async fn draw_picture(&self, params: &Map<String, Value>, cancel: CancelToken) -> CmdResult {
         let what = param_string(params, "what").unwrap_or_default();
         let svg = param_string(params, "svg").filter(|s| !s.trim().is_empty());
-        let strokes = match (&svg, crate::sketch::known(&what, true)) {
+        let coloured = svg.as_deref().is_some_and(|svg| {
+            crate::sketch::from_svg(svg)
+                .is_ok_and(|s| s.iter().any(|s| s.color.is_some() || s.fill.is_some()))
+        });
+        let strokes = match (&svg, crate::sketch::known(&what, true).filter(|_| !coloured)) {
             // The pictures here were looked at by a person.
             (_, Some(known)) => crate::sketch::from_svg(known),
             (Some(svg), None) => crate::sketch::from_svg(svg),
@@ -2808,8 +2946,12 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
             let rect = (screen.0 + (screen.2 - w) / 2, screen.1 + (screen.3 - h) / 2, w, h);
             let marks = crate::marks::sketch(&strokes, rect);
             self.brain_control().emit(crate::brain::BrainEvent::Drawing { marks, screen });
+            let note = match strokes.iter().any(|s| s.fill.is_some()) {
+                true => " Only the lines: over the screen nothing can be filled with colour. For colour, draw in Paint.",
+                false => "",
+            };
             return Ok(HandlerOutput::with_data(
-                format!("Drew {name} on the user's screen."),
+                format!("Drew {name} on the user's screen.{note}"),
                 json!({"drawn": true, "where": "screen", "lines": strokes.len()}),
             ));
         }
@@ -2858,7 +3000,21 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
             tool("Pencil").await;
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let rect = (x + w / 14, y + h / 14, w - w / 7, h - h / 7);
+        let canvas = (x, y, w, h);
+        let before = self.look_at(canvas).await;
+        let mut free = canvas;
+        if let (Some((picture, scale)), false) = (&before, param_bool(params, "on_top", false)) {
+            let Some((left, top, width, height)) = crate::check::free_place(picture) else {
+                return Err(CmdError::new(
+                    "canvas_full",
+                    "Not drawn: the canvas has no free place, so it would lie over what is there. Ask the user: a new page, or clear this one? To add to the picture that is there on purpose, call again with on_top true.",
+                ));
+            };
+            let back = |v: u32| (v as f64 / scale).round() as i64;
+            free = (x + back(left), y + back(top), back(width).min(w), back(height).min(h));
+        }
+        let (fx, fy, fw, fh) = free;
+        let rect = (fx + fw / 14, fy + fh / 14, fw - fw / 7, fh - fh / 7);
         let lines = crate::sketch::fit(&strokes, rect);
         // All lines of one colour together, in the order of the picture.
         let mut colors: Vec<Option<&'static str>> = Vec::new();
@@ -2881,10 +3037,83 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
                 .collect();
             self.platform.draw_strokes(&part, cancel.clone()).await?;
         }
+        if let Some((then, _)) = &before {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if let Some((now, _)) = self.look_at(canvas).await {
+                let then = crate::brain::ScreenPrint::from_gray(then.clone());
+                if !crate::brain::ScreenPrint::from_gray(now).changed_since(&then) {
+                    return Err(CmdError::new(
+                        "not_drawn",
+                        "Nothing new appeared on the canvas. Choose the pencil or a brush in the app, then draw again.",
+                    ));
+                }
+            }
+        }
+        // Colour the inside of the closed shapes, after every outline is there.
+        let spots: Vec<(&'static str, (i64, i64))> = strokes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, s)| {
+                let colour = crate::sketch::paint_color(s.fill.as_deref()?)?;
+                Some((colour, crate::check::fill_point(&lines, at)?))
+            })
+            .collect();
+        let mut note = String::new();
+        if !spots.is_empty() && is_paint && (tool("Fill with color").await || tool("Fill").await) {
+            for (colour, (px, py)) in &spots {
+                if cancel.cancelled() {
+                    return Err(CmdError::new("cancelled", "Stopped."));
+                }
+                tool(*colour).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let mut click = Map::new();
+                click.insert("x".into(), json!(px));
+                click.insert("y".into(), json!(py));
+                click.insert("animate".into(), json!("fast"));
+                click.insert("guardUserInput".into(), json!(false));
+                self.platform.execute("mouse_click", &click, cancel.clone()).await?;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            note = format!(" Coloured {} shapes.", spots.len());
+        } else if !spots.is_empty() {
+            let screen = self.platform.virtual_screen();
+            let places: Vec<String> = spots
+                .iter()
+                .map(|(colour, (px, py))| {
+                    format!(
+                        "{colour} at x {} y {}",
+                        (px - screen.0) * 1000 / screen.2.max(1),
+                        (py - screen.1) * 1000 / screen.3.max(1)
+                    )
+                })
+                .collect();
+            note = format!(
+                " The lines are there but NOT coloured yet. Choose the app's fill tool, then for each choose the colour and vision_click there: {}.",
+                places.join("; ")
+            );
+        }
         Ok(HandlerOutput::with_data(
-            format!("Drew {name}."),
+            format!("Drew {name}.{note}"),
             json!({"drawn": true, "where": place, "lines": strokes.len()}),
         ))
+    }
+
+    /// A grey picture of one part of the screen, and how many of its points
+    /// make one point of the screen. `None`: the screen may not be seen.
+    async fn look_at(&self, (x, y, w, h): (i64, i64, i64, i64)) -> Option<(image::GrayImage, f64)> {
+        let capture = self.capture_frame(1600, 90).await.ok().filter(|c| !c.masked)?;
+        let picture = image::load_from_memory(&capture.bytes).ok()?.into_luma8();
+        let screen = self.platform.virtual_screen();
+        let scale = picture.width() as f64 / screen.2.max(1) as f64;
+        let at = |v: i64| (v.max(0) as f64 * scale).round() as u32;
+        let (left, top) = (at(x - screen.0), at(y - screen.1));
+        let width = at(w).min(picture.width().checked_sub(left)?);
+        let height = at(h).min(picture.height().checked_sub(top)?);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let part = image::imageops::crop_imm(&picture, left, top, width, height).to_image();
+        Some((part, scale))
     }
 
     /// A script of the AI (see [`crate::workshop`]). Only the brain loop
@@ -2901,6 +3130,19 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
             return Err(message);
         }
         let started = Instant::now();
+        // Told once. The same script again means it.
+        static TOLD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        if *TOLD.lock().unwrap() != script {
+            let (platform, text) = (self.platform.clone(), script.to_string());
+            let guess = tokio::task::spawn_blocking(move || {
+                let home = crate::workshop::home_of_scripts();
+                crate::workshop::guessed_place(&text, &home, &|name| platform.find_folder(name))
+            });
+            if let Some(no) = guess.await.ok().flatten() {
+                *TOLD.lock().unwrap() = script.to_string();
+                return Err(no);
+            }
+        }
         let folder = crate::workshop::folder()?;
         let result = crate::workshop::run(script, seconds, &folder, cancel, tell).await;
         let first = |text: &str| text.lines().next().unwrap_or("").to_string();
@@ -2914,6 +3156,62 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
             Err(text) => CommandResult::err(&request.id, Some("run_script"), "failed", text.clone(), None),
         };
         self.log_result(&request, "brain", Some("run_script"), &params, &answer, started);
+        result
+    }
+
+    /// Use a tool inside another program.
+    pub(crate) async fn app_tool(
+        &self, app: &str, tool: &str, args: &Map<String, Value>, cancel: &CancelToken,
+    ) -> Result<(String, Option<(crate::platform::Capture, String)>), String> {
+        if let Some(message) = self.gui_permission_block("run_script") {
+            return Err(message);
+        }
+        let started = Instant::now();
+        let folder = crate::workshop::folder()?;
+        let since = std::time::SystemTime::now() - Duration::from_millis(50);
+        let mut result = crate::apps::call(app, tool, args, &folder, cancel).await;
+        if let Ok((text, picture)) = &mut result {
+            let (place, named) = (folder.clone(), Value::Object(args.clone()).to_string().replace("\\\\", "\\"));
+            let proof = tokio::task::spawn_blocking(move || crate::workshop::proof(since, &place, &named)).await.ok().flatten();
+            if let Some((made, sheet)) = proof {
+                text.push_str(&format!("\n{made}"));
+                *picture = sheet.or(picture.take());
+            }
+        }
+        let first = |text: &str| text.lines().next().unwrap_or("").chars().take(300).collect::<String>();
+        let kept = result.as_ref().map(|(t, _)| first(t)).map_err(|e| first(e));
+        self.timeline.step(&format!("Working inside {app}"), &kept);
+        let request = CommandRequest::new_text("");
+        let mut params = Map::new();
+        params.insert("app".into(), json!(app));
+        params.insert("tool".into(), json!(tool));
+        params.insert("args".into(), json!(Value::Object(args.clone()).to_string().chars().take(4_000).collect::<String>()));
+        let answer = match &kept {
+            Ok(text) => CommandResult::ok(&request.id, "app_tool", text.clone(), None),
+            Err(text) => CommandResult::err(&request.id, Some("app_tool"), "failed", text.clone(), None),
+        };
+        self.log_result(&request, "brain", Some("app_tool"), &params, &answer, started);
+        let (text, picture) = result?;
+        let seen = picture.and_then(|p| {
+            let path = p.display().to_string();
+            crate::workshop::look(&path, &folder).ok().map(|c| (c, path))
+        });
+        Ok((text, seen))
+    }
+
+    /// Look for a free picture; only the word goes out.
+    pub(crate) async fn find_media(&self, what: &str, kind: &str) -> Result<(String, Option<crate::platform::Capture>), String> {
+        if let Some(message) = self.gui_permission_block("run_script") {
+            return Err(message);
+        }
+        if self.settings().private_mode {
+            return Err("Private mode is on, so nothing is looked for on the internet. Draw it yourself or use the user's files.".into());
+        }
+        let folder = crate::workshop::folder()?;
+        let (what, kind) = (what.to_string(), kind.to_string());
+        let (w, k) = (what.clone(), kind.clone());
+        let result = tokio::task::spawn_blocking(move || crate::media::find(&w, &k, &folder)).await.map_err(|e| e.to_string())?;
+        self.timeline.step(&format!("Looking for a picture of {what}"), &result.as_ref().map(|_| String::new()).map_err(|e| e.clone()));
         result
     }
 
@@ -3278,12 +3576,15 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
             "create_folder" if data.get("created").and_then(|v| v.as_bool()) == Some(true) => {
                 path("path").map(|path| ReversibleAction::CreatedFolder { path })
             }
+            "create_file" if data.get("created").and_then(|v| v.as_bool()) == Some(true) => {
+                path("path").map(|path| ReversibleAction::CreatedFile { made: crate::action_log::written(&path), path })
+            }
             "rename_path" => match (path("from"), path("to")) {
                 (Some(from), Some(to)) => Some(ReversibleAction::Renamed { from, to }),
                 _ => None,
             },
             "zip_path" if !zip_existed_before => {
-                path("path").map(|path| ReversibleAction::CreatedFile { path })
+                path("path").map(|path| ReversibleAction::CreatedFile { made: crate::action_log::written(&path), path })
             }
             _ => None,
         };
@@ -3292,11 +3593,26 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
         }
     }
 
-    /// Offer a file to the phone. The phone takes it with one tap.
+    /// Send a file to the phone, now or as soon as it is there.
+    pub fn file_to_phone(&self, path: &std::path::Path) -> CmdResult {
+        if !self.gui_permission_enabled("files") {
+            return Err(CmdError::new("not_allowed", "Sending files is turned off in SayDesk under Settings, What it may do."));
+        }
+        let offer = self.files.offer(path)?;
+        let here = self.hub().filter(|h| h.session_count() > 0);
+        if let Some(hub) = &here {
+            hub.broadcast(&offer.to_string());
+        }
+        let name = offer["name"].as_str().unwrap_or_default().to_string();
+        let size = crate::files::size_in_words(offer["size"].as_u64().unwrap_or(0));
+        Ok(HandlerOutput::with_data(
+            if here.is_some() { format!("{name} ({size}) goes to your phone.") }
+            else { format!("{name} ({size}) waits. It goes to your phone as soon as it is connected.") },
+            json!({"name": name, "path": path.display().to_string()}),
+        ))
+    }
+
     async fn send_file(&self, params: &Map<String, Value>) -> CmdResult {
-        let Some(hub) = self.hub().filter(|h| h.session_count() > 0) else {
-            return Err(CmdError::new("no_phone", "No phone is connected now."));
-        };
         let words = param_string(params, "query").unwrap_or_default();
         let path = match param_string(params, "path").filter(|p| !p.trim().is_empty()) {
             Some(path) => std::path::PathBuf::from(path.trim()),
@@ -3311,14 +3627,7 @@ Call again with \"number\" for one of these, scroll to it, or open the menu it i
                 })?
             }
         };
-        let offer = self.files.offer(&path)?;
-        hub.broadcast(&offer.to_string());
-        let name = offer["name"].as_str().unwrap_or_default().to_string();
-        let size = crate::files::size_in_words(offer["size"].as_u64().unwrap_or(0));
-        Ok(HandlerOutput::with_data(
-            format!("{name} ({size}) is ready on your phone. Tap Save there."),
-            json!({"name": name, "path": path.display().to_string()}),
-        ))
+        self.file_to_phone(&path)
     }
 
     async fn undo_last(&self) -> CmdResult {
@@ -4020,10 +4329,11 @@ fn allowed_params(command: &str) -> Option<&'static [&'static str]> {
         ],
         "click_path" => &["path", "button"],
         "list_screen" => &["about"],
-        "draw_picture" => &["what", "where", "svg"],
+        "draw_picture" => &["what", "where", "svg", "on_top"],
         "key_press" => &["keys"],
         "media_control" | "wifi_control" | "dark_mode" => &["action"],
         "create_folder" => &["name", "parent"],
+        "create_file" => &["name", "parent", "text"],
         "zip_path" => &["path"],
         "rename_path" => &["path", "newName"],
         "timer_set" => &["seconds", "text"],
@@ -4107,7 +4417,11 @@ fn plan_step_summary(step: &PlanStep) -> String {
         "open_url" => format!("open_url {}", s("url")),
         "open_folder" | "zip_path" => format!("{} \"{}\"", step.command, s("path")),
         "rename_path" => format!("rename_path \"{}\" to \"{}\"", s("path"), s("newName")),
-        "create_folder" => format!("create_folder \"{}\"", s("name")),
+        "create_folder" | "create_file" => {
+            let parent = s("parent");
+            let place = if parent.is_empty() { String::new() } else { format!(" in \"{parent}\"") };
+            format!("{} \"{}\"{place}", step.command, s("name"))
+        }
         "send_file" => format!("send_file \"{}{}\"", s("query"), s("path")),
         "key_press" => format!("key_press {}", s("keys")),
         "timer_set" => format!(
@@ -4171,10 +4485,17 @@ fn validate_step_safety(step: &PlanStep) -> Result<(), String> {
                 }
             }
         }
-        "create_folder" => {
-            let name = s("name").ok_or("folder name required")?;
-            if name.chars().count() > 120 || name.contains(['*', '?', '<', '>', '|']) {
-                return Err("Unsafe folder name in plan.".into());
+        "create_folder" | "create_file" => {
+            let name = s("name").ok_or("name required")?;
+            let odd = |path: &str| path.starts_with("\\\\") || path.starts_with("//") || path.contains(['*', '?', '<', '>', '|']);
+            if name.chars().count() > 120 || odd(&name) {
+                return Err("Unsafe file name in plan.".into());
+            }
+            if s("parent").is_some_and(|parent| parent.chars().count() > 260 || odd(&parent)) {
+                return Err("Unsafe path in plan.".into());
+            }
+            if s("text").is_some_and(|text| text.len() > 400_000) {
+                return Err("Text too long in plan.".into());
             }
         }
         "open_url" => {

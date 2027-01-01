@@ -22,7 +22,9 @@ cargo run -p agent-app -- --help    # the command line: doctor, try, mcp
 | `src/adapter.rs` | What the windows may ask of the core. `core_adapter.rs` is the real one, `MockAdapter` the made-up one |
 | `src/providers/` | ChatGPT, Claude, Gemini, Ollama and other services |
 | `src/live/` | Live voice with Gemini, see below |
-| `src/speech.rs` | Voice without Gemini: a Whisper model on this PC |
+| `src/shelf.rs` | The pages "Apps" and "Files" |
+| `src/hotkey.rs`, `src/hotkey_hook.rs` | The shortcut to talk, also for keys Windows does not give out, like Ctrl+Windows |
+| `src/speech.rs`, `src/whisper.rs` | Voice without Gemini: a Whisper model on this PC |
 | `src/mcp.rs` | Lets another AI program use this PC. Every step that matters asks the person first |
 
 ## Live voice
@@ -30,7 +32,9 @@ cargo run -p agent-app -- --help    # the command line: doctor, try, mcp
 | File | What |
 |---|---|
 | `audio.rs` | Microphone and speaker. Uses the echo-free microphone of Windows when it has one |
-| `ear.rs` | Hears when somebody talks. Quiet is not sent |
+| `ear.rs` | Hears when somebody talks. Quiet and noise are not sent |
+| `own_voice.rs` | Takes the echo of the speakers out, so SayDesk does not answer itself |
+| `honest.rs` | Refuses actions nobody asked for, and a "done" when nothing ran |
 | `called.rs` | "Hey SayDesk", heard only on this PC. Off until the user switches it on |
 | `ahead.rs`, `early.rs` | Open an app, folder or site while the sentence is still going on (English only, needs the small model) |
 | `mod.rs` | The session with Gemini. Takes a cut line up again by itself, stops after 10 quiet minutes |

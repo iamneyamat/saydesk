@@ -7,3 +7,22 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = 3
+
+# The tests run whole conversations in real time. Without this the echo
+# canceller and the voice detector take a quarter of a core each.
+[profile.dev.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+[profile.dev.package.sonora-agc2]
+opt-level = 3
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+[profile.dev.package.sonora-fft]
+opt-level = 3
+[profile.dev.package.sonora-ns]
+opt-level = 3
+[profile.dev.package.sonora-simd]
+opt-level = 3
+[profile.dev.package.earshot]
+opt-level = 3

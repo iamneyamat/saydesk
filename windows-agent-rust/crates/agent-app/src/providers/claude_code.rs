@@ -18,11 +18,17 @@ use super::planner::Screenshot;
 
 /// Sees the screen well and answers in two or three seconds.
 pub const DEFAULT_MODEL: &str = "sonnet";
+/// For design, films, 3D and jobs that got stuck.
+pub const STRONG_MODEL: &str = "opus";
 /// How long a waiting program is kept after the last question.
 const KEEP_WAITING: Duration = Duration::from_secs(120);
 
 pub fn model() -> String {
-    super::model_choice("claude_code").unwrap_or_else(|| DEFAULT_MODEL.to_string())
+    let picked = super::model_choice("claude_code").unwrap_or_else(|| DEFAULT_MODEL.to_string());
+    match super::is_hard() && picked == DEFAULT_MODEL {
+        true => super::model_choice("claude_code_strong").unwrap_or_else(|| STRONG_MODEL.to_string()),
+        false => picked,
+    }
 }
 
 /// One started program that has not been asked anything yet.
@@ -44,6 +50,7 @@ impl Drop for Waiting {
 static SPARE: Mutex<Option<Waiting>> = Mutex::new(None);
 
 fn arguments(model: &str, system_file: &Path) -> Vec<String> {
+    let (model, effort) = model.split_once(' ').unwrap_or((model, "low"));
     let mut args: Vec<String> = [
         "-p",
         "--tools", "",
@@ -55,7 +62,7 @@ fn arguments(model: &str, system_file: &Path) -> Vec<String> {
         "--setting-sources", "",
         "--strict-mcp-config",
         "--disable-slash-commands",
-        "--effort", "low",
+        "--effort", effort,
         "--model",
     ]
     .iter()
@@ -135,6 +142,11 @@ fn start_spare(program: PathBuf, model: String, system: String) {
     });
 }
 
+/// Disconnected: nothing of it keeps running.
+pub fn let_go() {
+    *SPARE.lock().unwrap() = None;
+}
+
 /// Have a program ready before the first question.
 pub fn warm_up(system: &str) {
     if let Some(program) = super::find_binary("claude") {
@@ -210,14 +222,18 @@ fn explain(said: &str) -> String {
 pub fn ask(system: &str, user: &str, shot: Option<&Screenshot>) -> Result<String, String> {
     let program = super::find_binary("claude")
         .ok_or("Claude Code was not found on this PC. Install it, then press Connect.")?;
-    let model = model();
+    let mut model = model();
+    if super::is_hard() {
+        model.push_str(" medium");
+    }
+    let quick = if super::is_hard() { 60 } else { 25 };
     let key = key_of(&model, system);
     let line = question(user, shot);
     let mut spare = SPARE.lock().unwrap().take().filter(|w| w.key == key);
     let mut last = String::new();
     // A waiting program may have died or gone silent: then a new one,
     // once, with more patience.
-    for patience in [25, 90] {
+    for patience in [quick, 120] {
         let mut asked = match spare.take() {
             Some(ready) => ready,
             None => start(&program, &model, system)?,
@@ -233,7 +249,7 @@ pub fn ask(system: &str, user: &str, shot: Option<&Screenshot>) -> Result<String
                 start_spare(program, model, system.to_string());
                 return Ok(text);
             }
-            Some(Err(e)) if patience == 25 && e.contains("took too long") => last = e,
+            Some(Err(e)) if patience == quick && e.contains("took too long") => last = e,
             Some(Err(e)) => {
                 super::log_provider_error(&e);
                 return Err(e);
@@ -247,11 +263,16 @@ pub fn ask(system: &str, user: &str, shot: Option<&Screenshot>) -> Result<String
 
 /// The answer, or None when the program ended without one.
 fn wait_for(lines: &Receiver<String>, limit: Duration) -> Option<Result<String, String>> {
-    let until = Instant::now() + limit;
+    // While it writes, it is not late: a whole scene or film takes longer
+    // than a click. Only silence counts, and five minutes in all.
+    let (began, mut until) = (Instant::now(), Instant::now() + limit);
     let mut so_far = String::new();
     loop {
         match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(line) => {
+                if line.contains("_delta") {
+                    until = (Instant::now() + limit).min(began + Duration::from_secs(300));
+                }
                 if let Some(answer) = answer_in(&line) {
                     return Some(answer);
                 }

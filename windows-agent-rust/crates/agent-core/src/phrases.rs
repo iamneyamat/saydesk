@@ -248,7 +248,7 @@ fn polite(text: &str) -> &str {
         &["দয়া", "করে"], &["doya", "করে"],
         &["please"], &["plz"], &["pls"], &["প্লিজ"], &["kindly"], &["hey"], &["hi"], &["ok"],
         &["okay"], &["saydesk"], &["just"], &["now"], &["ভাই"], &["bhai"], &["tumi"], &["apni"],
-        &["তুমি"], &["আপনি"], &["আচ্ছা"], &["accha"], &["acha"], &["শোনো"], &["shono"],
+        &["তুমি"], &["আপনি"], &["আচ্ছা"], &["প্রথমে"], &["prothome"], &["accha"], &["acha"], &["শোনো"], &["shono"],
     ];
     const TAIL: &[&[&str]] = &[
         &["for", "me"], &["right", "now"], &["thank", "you"], &["thanks"], &["please"], &["plz"],
@@ -668,8 +668,8 @@ fn to_the_phone(text: &str, list: &[Word]) -> One {
     if !list.iter().any(|w| phone(&w.norm)) || !list.iter().any(|w| send(&w.norm)) {
         return One::Pass;
     }
-    // A message is no file.
-    if any(list, &["message", "sms", "text", "notification", "whatsapp", "messenger", "মেসেজ", "এসএমএস", "email", "mail"]) {
+    // A message is no file, and a phone number is no phone.
+    if any(list, &["number", "numbers", "নম্বর", "নাম্বার", "নম্বরটা", "নাম্বারটা", "message", "sms", "text", "notification", "whatsapp", "messenger", "মেসেজ", "এসএমএস", "email", "mail"]) {
         return One::Pass;
     }
     let kept: Vec<&Word> = list
@@ -682,6 +682,10 @@ fn to_the_phone(text: &str, list: &[Word]) -> One {
         .collect();
     if kept.is_empty() {
         return One::Pass;
+    }
+    // A file is named in a few words. More is a job with several steps.
+    if kept.len() > 9 {
+        return One::No;
     }
     One::Is(command("send_file", &[("query", json!(raw_words(text, &kept)))]))
 }
@@ -841,6 +845,14 @@ fn search(text: &str, list: &[Word]) -> One {
         });
     if (webby || asks_web) && !filey {
         return One::Is(web_search(false, &raw_words(text, &query)));
+    }
+    // "find Rakib in Messenger": a person, not a file.
+    let inside = |n: &str| {
+        matches!(n, "messenger" | "মেসেঞ্জার" | "মেসেঞ্জারে" | "contacts" | "contact" | "inbox" | "ইনবক্স" | "ইনবক্সে" | "chat" | "চ্যাট")
+            || parser::known_site(n).is_some()
+    };
+    if query.iter().any(|w| inside(&w.norm)) && !query.iter().any(|w| w.norm.contains('.')) {
+        return One::No;
     }
     let mut query: Vec<&Word> = query.into_iter().filter(|w| !file_word(&w.norm)).collect();
     // "report in downloads": the usual folders are searched anyway.
@@ -1152,6 +1164,29 @@ fn solve(text: &str, parts: &[(Joint, &str)], at: usize, before: Option<&ParsedC
         let end = last.as_ptr() as usize - text.as_ptr() as usize + last.len();
         let part = &text[start..end];
         let Some(mut found) = read_part(part, before) else { continue };
+        // Put back together, two jobs must not become one command: the
+        // other one would be lost without a word.
+        if upto > at && !found.iter().any(|c| own_words(&c.command)) {
+            let jobs = parts[at..=upto].iter().filter(|(_, piece)| {
+                deeds(&words(piece)) > 0 || read_part(piece, before).is_some()
+            });
+            if jobs.count() > found.len() {
+                continue;
+            }
+            // "volume কমাও" has no name in it that the other words
+            // could belong to, so they ask for something of their own.
+            let named = found.iter().any(|c| {
+                // An app called "Tom and Jerry" is one word more.
+                c.command.starts_with("create_") || c.params.contains_key("path") || c.params.contains_key("query")
+                    || c.params.contains_key("url") || c.params.contains_key("what")
+            });
+            let more = parts[at..=upto].iter()
+                .filter(|(_, piece)| read_part(piece, before).is_none())
+                .any(|(_, piece)| content(&words(piece)).len() > 1);
+            if !named && more {
+                continue;
+            }
+        }
         if parts[at].0 == Joint::Maybe
             && before.is_some_and(|b| matches!(b.command.as_str(), "type_text" | "timer_set" | "search_file"))
             && !found.first().is_some_and(|c| is_solid(c, part))
@@ -1281,17 +1316,27 @@ fn read_one(text: &str) -> Reading {
     if asks && said.iter().any(|w| is_open(&w.norm) || matches!(w.norm.as_str(), "open" | "opened" | "খোলা")) {
         return Reading::Unknown;
     }
+    // Nobody says one built-in command in that many words. A word or two
+    // that look like one ("send", "open") stand for something else here.
+    let own_text = ["remind", "reminder", "রিমাইন্ডার", "timer", "টাইমার", "clipboard", "ক্লিপবোর্ড", "মনে"];
+    if said.len() > MOST_WORDS && !any(&said, &own_text) {
+        return Reading::Unknown;
+    }
+    // Finding a number and sending it on: no file is meant.
+    let number = ["number", "numbers", "নম্বর", "নাম্বার", "নম্বরটা", "নাম্বারটা"];
+    if any(&said, &number) && any(&said, &["send", "পাঠাও", "পাঠান", "পাঠিয়ে", "pathao", "pathiye"]) {
+        return Reading::Unknown;
+    }
     if let Some(found) = restart_app(&words(asked)) {
         return Reading::Run(found);
     }
-    match one(asked) {
-        One::Is(c) => return Reading::Run(vec![c]),
-        One::No => {}
-        One::Pass => {
-            if let Some(c) = parser::parse_keywords(asked) {
-                return Reading::Run(vec![c]);
-            }
-        }
+    let found = match one(asked) {
+        One::Is(c) => Some(c),
+        One::No => None,
+        One::Pass => parser::parse_keywords(asked),
+    };
+    if let Some(c) = found {
+        return if swallows_a_job(&c, &words(asked)) { Reading::Unknown } else { Reading::Run(vec![c]) };
     }
     let list = words(asked);
     let left = content(&list);
@@ -1305,6 +1350,103 @@ fn read_one(text: &str) -> Reading {
     }
     Reading::Unknown
 }
+
+/// Words that do something, so each of them is a job of its own.
+fn is_deed(n: &str) -> bool {
+    is_open(n) || is_close(n) || is_write(n)
+        || matches!(
+            n,
+            "বানাও" | "বানিয়ে" | "বানান" | "তৈরি" | "create" | "make" | "banao" | "baniye" | "banan" | "toiri"
+                | "যাও" | "গিয়ে" | "giye" | "go" | "ঢুকে" | "ঢোকো" | "ঢুকো" | "dhuke" | "dhoko" | "dhuko"
+                | "send" | "পাঠাও" | "পাঠান" | "পাঠিয়ে" | "সেন্ড" | "pathao" | "pathan" | "pathiye" | "message"
+                | "find" | "search" | "খোঁজো" | "খুঁজো" | "খুঁজে" | "সার্চ" | "save" | "সেভ" | "click" | "ক্লিক"
+                | "copy" | "কপি" | "delete" | "ডিলিট" | "মুছো" | "মুছে" | "muche" | "download" | "upload" | "আপলোড"
+                | "reply" | "রিপ্লাই" | "post" | "পোস্ট"
+        )
+}
+
+/// "Work folder খোলো, ভিতরে একটা file বানাও": one command was found, but
+/// the sentence asks for more than one thing, so the rest of it would
+/// end up in a name and be lost. The AI does such a job whole.
+fn swallows_a_job(found: &ParsedCommand, list: &[Word]) -> bool {
+    let asks_the_web = found.params.get("url").and_then(|v| v.as_str())
+        .is_some_and(|url| url.starts_with(YOUTUBE_SEARCH) || url.starts_with(GOOGLE_SEARCH));
+    match found.command.as_str() {
+        name if own_words(name) => return false,
+        // "search how to open a bank account" is one search; "search
+        // Rahim and send him hello" is not.
+        _ if asks_the_web => {
+            return list.iter().position(|w| is_and(&w.norm)).is_some_and(|at| list[at..].iter().any(|w| is_deed(&w.norm)));
+        }
+        _ => {}
+    }
+    // "screenshot নাও volume কমাও": two things, each with its own words.
+    let themes: [&[&str]; 4] = [
+        &["screenshot", "স্ক্রিনশট"],
+        &["volume", "sound", "শব্দ", "আওয়াজ", "সাউন্ড", "mute"],
+        &["brightness", "ব্রাইটনেস"],
+        &["folder", "ফোল্ডার", "ফোল্ডারটা", "file", "ফাইল"],
+    ];
+    // "screenshot folder খোলো" names a folder, nothing else is asked.
+    let just_open = found.command == "open_folder"
+        && !any(list, &["নাও", "take", "কমাও", "কমিয়ে", "বাড়াও", "বাড়িয়ে", "turn", "up", "down"]);
+    if !just_open && themes.iter().filter(|theme| any(list, theme)).count() > 1 {
+        return true;
+    }
+    if matches!(found.command.as_str(), "screenshot" | "volume" | "brightness" | "media_control" | "system_info" | "disk_space" | "battery_status")
+        && list.iter().any(|w| is_making(&w.norm))
+    {
+        return true;
+    }
+    // "copy all pictures into the new folder" opens nothing.
+    if found.command == "open_folder"
+        && list.iter().any(|w| is_deed(&w.norm) && !is_open(&w.norm)
+            && !matches!(w.norm.as_str(), "যাও" | "গিয়ে" | "giye" | "go" | "ঢুকে" | "ঢোকো" | "ঢুকো" | "dhuke" | "dhoko" | "dhuko" | "download"))
+    {
+        return true;
+    }
+    deeds(list) > 1
+}
+
+/// Their text is the user's own and may hold any word.
+fn own_words(command: &str) -> bool {
+    matches!(
+        command,
+        "type_text" | "clipboard_set" | "timer_set" | "click_path" | "vision_click" | "help" | "routine_enable"
+            | "routine_disable" | "find_in_page"
+    )
+}
+
+/// Words for a new thing or a message: never part of "volume কমাও".
+fn is_making(n: &str) -> bool {
+    matches!(
+        n,
+        "বানাও" | "বানিয়ে" | "বানান" | "তৈরি" | "create" | "banao" | "baniye" | "banan" | "toiri"
+            | "send" | "পাঠাও" | "পাঠান" | "পাঠিয়ে" | "সেন্ড" | "pathao" | "pathan" | "pathiye"
+    )
+}
+
+/// How many things the words ask for. Side by side they are one:
+/// "open start menu", "খুলে দাও", "খুঁজে বের করো".
+fn deeds(list: &[Word]) -> usize {
+    let mut deeds = 0;
+    let mut before = false;
+    for (i, w) in list.iter().enumerate() {
+        // "download করা PDF" and "download folder" tell which one.
+        let tells_which = list.get(i + 1).is_some_and(|next| {
+            matches!(next.norm.as_str(), "করা" | "kora") || w.norm == "download" && next.norm.starts_with(['f', 'ফ'])
+        });
+        if is_deed(&w.norm) && !tells_which {
+            deeds += usize::from(!before);
+            before = true;
+        } else if !is_filler(&w.norm) {
+            before = false;
+        }
+    }
+    deeds
+}
+
+const MOST_WORDS: usize = 24;
 
 /// Understand one sentence.
 pub fn read(text: &str) -> Reading {
@@ -1352,11 +1494,112 @@ pub fn better_with_ai(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Many jobs in one sentence, put together in every order: either
+    /// each of them becomes its own command, or the AI gets the whole.
+    /// No job may ever end up inside the name of another one.
+    #[test]
+    fn no_job_gets_lost_in_a_name() {
+        // What is said, and the command it is when said alone.
+        let bangla: &[(&str, &[&str])] = &[
+            ("Work ফোল্ডারটা ওপেন করো", &["open_folder"]),
+            ("তার ভিতরে আজকের কাজ নামে একটা নতুন ফাইল বানাও", &[]),
+            ("ক্রোম ওপেন করো", &["open_app", "open_url"]),
+            ("ফেসবুকে যাও", &["open_url"]),
+            ("মেসেঞ্জারে ঢুকে রাকিব হাসানকে খুঁজে বের করো", &[]),
+            ("তাকে সালাম আলাইকুম পাঠিয়ে দাও", &[]),
+            ("screenshot নাও", &["screenshot"]),
+            ("volume কমাও", &["volume"]),
+        ];
+        let english: &[(&str, &[&str])] = &[
+            ("open the Work folder", &["open_folder"]),
+            ("make a new file called plan in it", &[]),
+            ("open chrome", &["open_app", "open_url"]),
+            ("go to facebook", &["open_url"]),
+            ("find Rakib Hasan in messenger", &[]),
+            ("send him a salam", &[]),
+            ("take a screenshot", &["screenshot"]),
+            ("turn down the volume", &["volume"]),
+        ];
+        let banglish: &[(&str, &[&str])] = &[
+            ("work folder ta kholo", &["open_folder"]),
+            ("tar vitore ajker kaj name ekta file banao", &[]),
+            ("chrome kholo", &["open_app", "open_url"]),
+            ("facebook e jao", &["open_url"]),
+            ("messenger e dhuke rakib hasan ke khuje ber koro", &[]),
+            ("take salam pathiye dao", &[]),
+            ("screenshot nao", &["screenshot"]),
+            ("volume komao", &["volume"]),
+        ];
+        let joints: &[&str] = &[", ", " তারপর ", ", তারপর ", " আর ", " then ", ", then ", " and ", " tarpor ", "। ", " "];
+        let mut wrong = Vec::new();
+        let mut looked = 0;
+        for jobs in [bangla, english, banglish] {
+            for a in jobs {
+                for b in jobs {
+                    for c in jobs {
+                        if a.0 == b.0 || b.0 == c.0 || a.0 == c.0 {
+                            continue;
+                        }
+                        for joint in joints {
+                            looked += 1;
+                            let said = [a.0, b.0, c.0].join(joint);
+                            let Reading::Run(steps) = read(&said) else { continue };
+                            // Chrome and a site in it are one command.
+                            let hard = [a, b, c].iter().filter(|job| job.1.is_empty()).count();
+                            let all = steps.len() == 3
+                                || steps.len() == 2 && steps.iter().any(|s| s.params.contains_key("browser"));
+                            if hard > 0 || !all {
+                                wrong.push(format!("{said} => {steps:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(looked > 9000);
+        assert!(wrong.is_empty(), "{} of {looked} wrong:\n{}", wrong.len(), wrong.iter().step_by(1 + wrong.len() / 40).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     fn runs(text: &str) -> Vec<(String, Value)> {
         match read(text) {
             Reading::Run(steps) => steps.into_iter().map(|s| (s.command, Value::Object(s.params))).collect(),
             other => panic!("{text}: {other:?}"),
         }
+    }
+
+    /// Six jobs at once, one of them only for the AI: it gets them all.
+    #[test]
+    fn six_jobs_at_once_stay_together() {
+        let hard = [
+            "ভিতরে হিসাব নামে একটা ফাইল বানাও", "রাকিব ভাইকে সালাম পাঠাও", "মেসেঞ্জারে ঢুকে রাকিবকে খোঁজো",
+            "send Rakib a message", "create a file called plan in it", "reply to the last mail", "Karim-কে লিখে পাঠাও আমি আসছি",
+            "rakib bhai ke salam dao messenger e", "upload the photo to facebook", "সব ছবি নতুন ফোল্ডারে কপি করো",
+        ];
+        let easy = [
+            "chrome খোলো", "youtube-এ যাও", "volume কমাও", "screenshot নাও", "Work folder খোলো", "open notepad", "go to gmail",
+            "take a screenshot", "downloads folder kholo", "brightness বাড়াও", "close chrome", "নিচে scroll করো", "calculator ওপেন করো",
+        ];
+        let joints = [", ", " তারপর ", " আর ", " then ", ", and then ", "। ", " এরপর ", " and "];
+        let mut seed = 7usize;
+        let mut next = |most: usize| {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+            seed / 65_536 % most
+        };
+        let mut wrong = Vec::new();
+        for _ in 0..1_200 {
+            let at = next(6);
+            let mut said = String::new();
+            for i in 0..6 {
+                if i > 0 {
+                    said.push_str(joints[next(joints.len())]);
+                }
+                said.push_str(if i == at { hard[next(hard.len())] } else { easy[next(easy.len())] });
+            }
+            if let Reading::Run(steps) = read(&said) {
+                wrong.push(format!("{said} => {:?}", steps.iter().map(|s| format!("{} {:?}", s.command, s.params)).collect::<Vec<_>>()));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.iter().step_by(1 + wrong.len() / 25).cloned().collect::<Vec<_>>().join("\n"));
     }
 
     #[test]

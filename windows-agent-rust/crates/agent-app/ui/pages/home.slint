@@ -3,6 +3,7 @@
 import { Brand, Theme, Words } from "../theme.slint";
 import { Page, Section, Card, Field, PrimaryButton, GhostButton, DangerButton, TextButton, ActivityRow, EmptyState, Hint, Line, SettingRow } from "../controls.slint";
 import { NowBar } from "../now.slint";
+import { GeminiVoiceCard } from "voice.slint";
 import { Desk } from "../state.slint";
 
 export component HomePage inherits Page {
@@ -54,12 +55,29 @@ export component HomePage inherits Page {
                 }
             }
         }
-        if Desk.set-private-mode || Desk.set-dry-run || Desk.set-annotate-only: Hint {
-            text: Desk.set-private-mode ? @tr("Private mode is on. Nothing goes to a cloud AI.")
-                : Desk.set-dry-run ? @tr("Dry run is on. Steps are shown, nothing is done.")
-                : @tr("Show-me mode is on. Places are marked, not clicked.");
+        if Desk.offers.length > 0 && !Desk.loop-active: VerticalLayout {
+            spacing: 8px;
+            Hint { text: @tr("Next?"); }
+            for next in Desk.offers: HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    text: next;
+                    clicked => { Desk.desk-command(next); }
+                }
+            }
+        }
+        if Desk.brain-ready && !Desk.loop-active && !Desk.live-on: HorizontalLayout {
+            alignment: start;
+            TextButton {
+                text: @tr("Explain my screen with drawings");
+                clicked => { Desk.desk-command(@tr("Explain the open window to me: mark its important parts and write in a few words what each one does.")); }
+            }
+        }
+        if Desk.set-private-mode: Hint {
+            text: @tr("Private mode is on. Nothing goes to a cloud AI.");
             color: Theme.warning;
         }
+        if Desk.offer-gemini-voice: GeminiVoiceCard { }
         if Desk.loop-active || Desk.current-task != "": Card {
             NowBar { }
             if Desk.loop-active: Hint {

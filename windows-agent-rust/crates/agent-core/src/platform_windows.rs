@@ -15,7 +15,7 @@ use crate::app_launch::{
     ResolvedApp, StartApp, StartAppLaunch,
 };
 use crate::masking::{classify_privacy, CapturePrivacy, ForegroundInfo, MaskPlan, MaskReason, Rect};
-use crate::platform::{downscale, finish_picture, home_dir, is_recycle_bin, known_folder,
+use crate::platform::{downscale, finish_picture, home_dir, is_recycle_bin,
                       masked_placeholder, mouse_animation_points, shared, BoxFuture,
                       CancelToken, Capture, InputSnapshot, MonitorInfo, MouseSpeed, Platform};
 use crate::protocol::*;
@@ -562,6 +562,7 @@ fn execute_blocking(command: &str, params: &Map<String, Value>, cancel: &CancelT
         }
         "empty_recycle_bin" => empty_recycle_bin(),
         "create_folder" => shared::create_folder(params),
+        "create_file" => shared::create_file(params),
         "empty_temp_files" => shared::empty_temp_files(),
         "wifi_status" => wifi_status(),
         "wifi_control" => wifi_control(params),
@@ -726,6 +727,11 @@ fn start_apps<'a>(cache: &'a mut Option<Vec<StartApp>>) -> &'a [StartApp] {
             .map(|out| parse_start_apps_json(&out))
             .unwrap_or_default()
     })
+}
+
+/// Everything in the Start menu, apps of the Store too.
+pub fn all_start_apps() -> Vec<StartApp> {
+    start_apps(&mut None).to_vec()
 }
 
 fn best_start_app_for<'a>(
@@ -1293,16 +1299,8 @@ fn open_folder(params: &Map<String, Value>) -> CmdResult {
             json!({"path": "shell:RecycleBinFolder"}),
         ));
     }
-    let resolved = if let Some(known) = known_folder(&raw) {
-        Some(known)
-    } else {
-        let candidate = shared::resolve_user_path(&raw);
-        if candidate.exists() {
-            Some(candidate)
-        } else {
-            find_folder_bfs(&raw)
-        }
-    };
+    let path = shared::resolve_user_path(&raw);
+    let resolved = if path.exists() { Some(path) } else { shared::find_folder(&raw) };
     match resolved {
         Some(path) if path.is_dir() => {
             shell_open(&path.display().to_string())?;
@@ -1326,35 +1324,6 @@ fn open_folder(params: &Map<String, Value>) -> CmdResult {
             format!("I found no folder called '{raw}'."),
         )),
     }
-}
-
-/// BFS under home, depth <=3, exact dir name, skips dot-dirs (v1).
-fn find_folder_bfs(name: &str) -> Option<PathBuf> {
-    let needle = name.to_lowercase();
-    let mut queue = vec![(home_dir(), 0usize)];
-    while let Some((dir, depth)) = queue.first().cloned() {
-        queue.remove(0);
-        if depth > 3 {
-            continue;
-        }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let dir_name = entry.file_name().to_string_lossy().to_string();
-                if dir_name.starts_with('.') {
-                    continue;
-                }
-                if dir_name.to_lowercase() == needle {
-                    return Some(path);
-                }
-                queue.push((path, depth + 1));
-            }
-        }
-    }
-    None
 }
 
 // ---- volume / brightness / media -----------------------------------------
@@ -1722,6 +1691,22 @@ fn battery_json(plugged: u8, flag: u8, percent: u8) -> Value {
         "charging": flag & 8 != 0,
         "pluggedIn": plugged == 1,
     })
+}
+
+/// "C:\", "D:\": the disks inside this PC.
+pub(crate) fn fixed_drives() -> Vec<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const FIXED: u32 = 3;
+    // SAFETY: no arguments.
+    let drives = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| drives & (1 << i) != 0)
+        .map(|i| format!("{}:\\", (b'A' + i) as char))
+        // SAFETY: the name ends with a zero.
+        .filter(|root| unsafe { GetDriveTypeW(&HSTRING::from(root.as_str())) } == FIXED)
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Fixed drives with total and free space, asked from Windows directly.

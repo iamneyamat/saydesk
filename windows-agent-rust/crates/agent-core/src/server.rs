@@ -470,6 +470,12 @@ pub async fn run_session(
                 let state = dispatcher.platform().pc_state();
                 send(hello_reply(&dispatcher, &config.pc_name, state, opener.is_some()));
                 send(status_msg(&config.pc_name, state, None));
+                // Files that waited for the phone.
+                if dispatcher.gui_permission_enabled("files") && !matches!(config.auth, SessionAuth::PhoneAway) {
+                    for offer in dispatcher.files().open_offers() {
+                        send(offer.to_string());
+                    }
+                }
             }
             Some(_) if !authed => {
                 send(auth_error("Pairing required. Send hello first."));

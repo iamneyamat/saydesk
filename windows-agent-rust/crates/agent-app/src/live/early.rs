@@ -25,6 +25,19 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What comes after "Hey SayDesk,". Gemini writes the name in many
+/// ways ("হে ডেস্ক", "হে সাইডকিক"), and once "হে ডেস্ক নোটপ্যাড" was looked
+/// for as an app. None: a greeting, but not clear where it ends.
+fn after_the_name(said: &str) -> Option<&str> {
+    const GREETINGS: &[&str] = &["hey", "hi", "hello", "hay", "হে", "হেই", "হেইই", "হ্যালো", "এই", "हे", "हाय"];
+    if !words(said).first().is_some_and(|w| GREETINGS.contains(&w.as_str())) {
+        return Some(said);
+    }
+    let end = said.find([',', '.', '!', '?', '।'])?;
+    let rest = &said[end..];
+    (words(&said[..end]).len() <= 3).then(|| rest.trim_start_matches([',', '.', '!', '?', '।', ' ']))
+}
+
 fn opens(text: &str) -> Option<(String, Value)> {
     let Reading::Run(steps) = phrases::read(text) else { return None };
     let first = steps.first()?;
@@ -36,6 +49,7 @@ fn opens(text: &str) -> Option<(String, Value)> {
 /// still talks, only when a next part has begun: "open Google" may
 /// become "open Google Drive".
 pub fn first_step(said: &str, still_talking: bool) -> Option<(String, Value)> {
+    let said = after_the_name(said)?;
     let all = words(said);
     if all.is_empty() || all.iter().any(|w| NOT.contains(&w.as_str())) {
         return None;
@@ -53,6 +67,7 @@ pub fn first_step(said: &str, still_talking: bool) -> Option<(String, Value)> {
 /// A whole short command, so there is nothing to wait for. Not for
 /// writing: there the next words belong to the text.
 pub fn complete(said: &str) -> bool {
+    let Some(said) = after_the_name(said) else { return false };
     let all = words(said);
     let Some(last) = all.last() else { return false };
     if JOINTS.contains(&last.as_str()) || all.len() > 12 {
@@ -64,6 +79,28 @@ pub fn complete(said: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The goal of a long job, in the words the user said. Gemini is told to
+/// pass them on unchanged, but shortens twenty steps to a summary and
+/// loses a line on the way. What it wrote goes along: it may name what
+/// is on the screen.
+pub fn in_full(goal: &str, said: &str) -> String {
+    let said = after_the_name(said).unwrap_or(said).trim();
+    let (own, short) = (words(said), words(goal));
+    let known = short.iter().filter(|w| own.contains(w)).count();
+    if own.len() < 25 || known * 10 < short.len() * 6 || own == short {
+        return goal.to_string();
+    }
+    format!("{said}\n\n(The same as the voice model understood it: {goal})")
+}
+
+/// The last word asks for more: "open Notepad and", "then", "write".
+pub fn unfinished(said: &str) -> bool {
+    const MORE: &[&str] =
+        &["to", "the", "a", "in", "with", "write", "type", "search", "যে", "ও", "লেখো", "লিখো", "লিখে", "সার্চ", "গিয়ে", "করে", "খুলে"];
+    let all = words(said);
+    all.last().is_some_and(|w| JOINTS.contains(&w.as_str()) || MORE.contains(&w.as_str()))
 }
 
 /// What the thing to open is called, whatever the parameter's name.
@@ -137,6 +174,30 @@ mod tests {
         // The name may go on.
         assert_eq!(begins("Open Google", true), None);
         assert_eq!(begins("Open Chrome", false).as_deref(), Some("open_app chrome"));
+    }
+
+    #[test]
+    fn the_name_is_not_part_of_what_to_open() {
+        for said in ["হে ডেস্ক, নোটপ্যাড খোলো তারপর", "Hey Say Desk, notepad খোলো তারপর", "হে সাইডকিক। notepad খোলো আর"] {
+            let step = begins(said, true).unwrap_or_default();
+            assert!(step.ends_with("নোটপ্যাড") || step.ends_with("notepad"), "{said}: {step}");
+            assert!(!step.contains("ডেস্ক"), "{said}: {step}");
+        }
+        // Where the name ends is not clear: the AI decides.
+        assert_eq!(begins("হে ডেস্ক নোটপ্যাড খুলে তারপর", true), None);
+        assert!(unfinished("নোটপ্যাড খোলো তারপর") && !unfinished("volume up"));
+    }
+
+    #[test]
+    fn a_long_job_keeps_the_words_of_the_user() {
+        let said = "হে ডেস্ক, নোটপ্যাড খোলো। লেখো জানুয়ারি মাসের খরচ। নিচে লেখো বাসা ভাড়া ১২০০০। নিচে লেখো বিদ্যুৎ বিল ১৮০০। \
+            নিচে লেখো ইন্টারনেট ১০০০। ফাইলটা হিসাব ফোল্ডারে খরচ নামে সেভ করো।";
+        let short = "নোটপ্যাড খোলো, জানুয়ারি মাসের খরচ, বাসা ভাড়া ১২০০০, বিদ্যুৎ বিল ১৮০০, ইন্টারনেট ১০০০ লিখে সেভ করো";
+        let full = in_full(short, said);
+        assert!(full.starts_with("নোটপ্যাড খোলো। লেখো") && full.contains("নিচে লেখো ইন্টারনেট") && full.contains(short));
+        // About something else, or short: as Gemini says it.
+        assert_eq!(in_full("open the second video on the screen", said), "open the second video on the screen");
+        assert_eq!(in_full("নোটপ্যাড খোলো", "নোটপ্যাড খোলো তারপর সেভ করো"), "নোটপ্যাড খোলো");
     }
 
     #[test]

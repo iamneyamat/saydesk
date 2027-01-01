@@ -4,7 +4,7 @@
 
 import { Palette } from "std-widgets.slint";
 import { Brand, BrainUi, Theme, Words } from "theme.slint";
-import { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem, NavButton, GhostButton, TextButton, Hint, Press, Line } from "controls.slint";
+import { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem, AppItem, FileItem, NavButton, PrimaryButton, GhostButton, TextButton, Hint, Press, Line } from "controls.slint";
 import { Desk } from "state.slint";
 import { NowBar, ConfirmBar, QuestionBar } from "now.slint";
 import { Setup, ConsentText } from "setup.slint";
@@ -12,6 +12,8 @@ import { HomePage } from "pages/home.slint";
 import { PhonePage } from "pages/phone.slint";
 import { AiPage } from "pages/ai.slint";
 import { VoicePage } from "pages/voice.slint";
+import { AppsPage } from "pages/apps.slint";
+import { FilesPage } from "pages/files.slint";
 import { HistoryPage } from "pages/history.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { FloatingBar } from "notch.slint";
@@ -19,7 +21,7 @@ import { AskWindow } from "ask.slint";
 import { AnnotationOverlay, DrawingOverlay, DrawingChip, DrawMark } from "overlay.slint";
 export { AnnotationOverlay, DrawingOverlay, DrawingChip, DrawMark }
 export { FloatingBar, AskWindow, Brand, BrainUi, Theme, Desk, Words }
-export { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem }
+export { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem, AppItem, FileItem }
 
 // A line across the top or the bottom of the window.
 component Strip inherits Rectangle {
@@ -170,6 +172,7 @@ export component AppWindow inherits Window {
     in-out property <[TranscriptItem]> transcript <=> Desk.transcript;
     in-out property <string> confirm-prompt <=> Desk.confirm-prompt;
     in-out property <[ActivityItem]> activity <=> Desk.activity;
+    in-out property <[string]> offers <=> Desk.offers;
     in-out property <[ActivityItem]> history <=> Desk.history;
     in-out property <[PermissionItem]> permissions <=> Desk.permissions;
     in-out property <[ChecklistItem]> checklist <=> Desk.checklist;
@@ -198,6 +201,8 @@ export component AppWindow inherits Window {
     in-out property <string> chatgpt-model <=> Desk.chatgpt-model;
     in-out property <string> claude-code-model <=> Desk.claude-code-model;
     in-out property <string> first-brain <=> Desk.first-brain;
+    in-out property <string> gemini-model <=> Desk.gemini-model;
+    in-out property <string> gemini-now <=> Desk.gemini-now;
     in-out property <bool> check-words <=> Desk.check-words;
     in-out property <string> voice-engine <=> Desk.voice-engine;
     in-out property <string> local-status <=> Desk.local-status;
@@ -249,6 +254,8 @@ export component AppWindow inherits Window {
                 }
                 NavButton { label: @tr("Home"); icon: @image-url("icons/home.svg"); active: Desk.page == 0; clicked => { Desk.page = 0; } }
                 NavButton { label: @tr("Voice"); icon: @image-url("icons/mic.svg"); active: Desk.page == 3; clicked => { Desk.page = 3; } }
+                NavButton { label: @tr("Apps"); icon: @image-url("icons/apps.svg"); active: Desk.page == 4; clicked => { Desk.page = 4; } }
+                NavButton { label: @tr("Files"); icon: @image-url("icons/folder.svg"); active: Desk.page == 6; count: Desk.files-new; clicked => { Desk.page = 6; } }
                 NavButton { label: @tr("Phone"); icon: @image-url("icons/phone.svg"); active: Desk.page == 1; clicked => { Desk.page = 1; } }
                 NavButton { label: @tr("AI"); icon: @image-url("icons/plug.svg"); active: Desk.page == 2; clicked => { Desk.page = 2; } }
                 NavButton { label: @tr("History"); icon: @image-url("icons/history.svg"); active: Desk.page == 5; clicked => { Desk.page = 5; } }
@@ -296,18 +303,68 @@ export component AppWindow inherits Window {
                         TextButton { text: @tr("See what is new") + " ↗"; clicked => { Desk.open-update(); } }
                     }
                 }
+                // Nothing is done in these two modes, and that must never
+                // look like a fault.
+                if Desk.set-dry-run || Desk.set-annotate-only: Strip {
+                    urgent: true;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: Desk.set-dry-run ? @tr("SayDesk only shows the steps now. It does nothing on this PC.")
+                                : @tr("SayDesk only marks the places now. It does not click.");
+                            color: Theme.text;
+                            font-size: Brand.t-body;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PrimaryButton {
+                                text: @tr("Let it work");
+                                clicked => {
+                                    if (Desk.set-dry-run) { Desk.set-dry-run = false; Desk.setting-toggled("dry_run", false); }
+                                    if (Desk.set-annotate-only) { Desk.set-annotate-only = false; Desk.setting-toggled("annotate_only", false); }
+                                }
+                            }
+                        }
+                    }
+                }
                 if Desk.consent-needed: Strip { urgent: true; ConsentText { } }
 
                 if Desk.page == 0: HomePage { vertical-stretch: 1; }
                 if Desk.page == 1: PhonePage { vertical-stretch: 1; }
                 if Desk.page == 2: AiPage { vertical-stretch: 1; }
                 if Desk.page == 3: VoicePage { vertical-stretch: 1; }
+                if Desk.page == 4: AppsPage { vertical-stretch: 1; }
+                if Desk.page == 6: FilesPage { vertical-stretch: 1; }
                 if Desk.page == 5: HistoryPage { vertical-stretch: 1; }
                 if Desk.page == 7: SettingsPage { vertical-stretch: 1; }
 
                 if Desk.page != 0 && (Desk.loop-active || Desk.current-task != ""): Strip { below: true; NowBar { } }
                 if Desk.clarify-question != "": Strip { below: true; urgent: true; QuestionBar { } }
                 if Desk.confirm-prompt != "": Strip { below: true; urgent: true; ConfirmBar { } }
+            }
+        }
+    }
+
+    if Desk.drop-here && !Desk.wizard-open: Rectangle {
+        background: Theme.bg.with-alpha(0.88);
+        Rectangle {
+            x: 24px;
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 48px;
+            border-radius: Brand.r-md;
+            border-width: 2px;
+            border-color: Theme.accent;
+            Text {
+                text: @tr("Let go to send it to your phone");
+                color: Theme.text;
+                font-size: Brand.t-title;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
     }

@@ -1,0 +1,136 @@
+// Files: what came from the phone and what went to it.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Section, Card, GhostButton, PrimaryButton, TextButton, Segments, Hint, Line, FileItem, EmptyState } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+component FileRow inherits VerticalLayout {
+    in property <FileItem> file;
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.ghost;
+                Image {
+                    source: root.file.to-phone ? @image-url("../icons/to-phone.svg") : @image-url("../icons/from-phone.svg");
+                    width: 16px;
+                    height: 16px;
+                    colorize: root.file.state == "failed" ? Theme.danger-text : Theme.text-2;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.file.name;
+                color: Theme.text;
+                font-size: Brand.t-body;
+                overflow: elide;
+            }
+            if root.file.state == "moving": Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.ghost-hover;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(root.file.part, 0.02, 1);
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+            }
+            Hint { text: Words.say(root.file.facts); }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.file.state == "waiting" || root.file.state == "moving": GhostButton {
+                    text: @tr("Cancel");
+                    clicked => { Desk.file-cancel(root.file.id); }
+                }
+                if root.file.here: GhostButton {
+                    text: @tr("Show in folder");
+                    clicked => { Desk.file-show(root.file.id); }
+                }
+                if root.file.here && root.file.state == "done": GhostButton {
+                    text: @tr("Open");
+                    clicked => { Desk.file-open(root.file.id); }
+                }
+            }
+        }
+    }
+    Line { }
+}
+
+export component FilesPage inherits Page {
+    title: @tr("Files");
+    property <bool> paired: Desk.phones.length > 0 || Desk.phone-connected;
+    init => { Desk.files-wanted(); }
+    Rectangle {
+        height: 132px;
+        border-radius: Brand.r-md;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            padding: 16px;
+            Text {
+                text: @tr("Drop files here to send them to your phone");
+                color: Theme.text;
+                font-size: Brand.t-body;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                if root.paired: PrimaryButton { text: @tr("Choose files"); clicked => { Desk.files-pick(); } }
+                if !root.paired: PrimaryButton { text: @tr("Connect a phone"); clicked => { Desk.page = 1; } }
+            }
+            Hint {
+                horizontal-alignment: center;
+                text: Desk.phone-connected ? @tr("Your phone is connected. They go at once.")
+                    : Desk.phones.length > 0 ? @tr("Your phone is not connected now. They wait and go by themselves later.")
+                    : @tr("No phone is paired yet.");
+            }
+        }
+    }
+    if Desk.files-moving.length > 0: Section {
+        title: @tr("On their way");
+        VerticalLayout { for file in Desk.files-moving: FileRow { file: file; } }
+    }
+    Section {
+        HorizontalLayout {
+            spacing: 12px;
+            Segments {
+                label: @tr("Files");
+                items: [@tr("All"), @tr("From the phone"), @tr("To the phone")];
+                current: Desk.files-kind;
+                picked(i) => { Desk.files-kind = i; Desk.files-wanted(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton { text: @tr("Open the folder"); clicked => { Desk.files-open-folder(); } }
+        }
+        if Desk.files.length == 0: EmptyState {
+            title: @tr("Nothing yet");
+            desc: @tr("In any app on your phone press Share, choose SayDesk, and the file appears here.");
+        }
+        VerticalLayout { for file in Desk.files: FileRow { file: file; } }
+        if Desk.files.length > 0: HorizontalLayout {
+            alignment: start;
+            TextButton { text: @tr("Clear this list. The files stay."); clicked => { Desk.files-forget(); } }
+        }
+    }
+    if Desk.files-folder != "": Hint { text: @tr("Files from the phone are saved in {}.", Desk.files-folder); }
+}

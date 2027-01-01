@@ -104,7 +104,8 @@ pub fn function_declarations() -> Value {
             json!({
                 "what": str_prop("What to draw, one or two English words, for example cat"),
                 "where": choice("paint when the user says Paint, app when a drawing app is open and they mean it, else screen", &["screen", "paint", "app"]),
-                "svg": str_prop("Only for a picture SayDesk does not know by itself: your own drawing as path, circle, ellipse, line, polyline, polygon and rect with stroke colours, on a grid of 1000 by 1000. Many careful curves, so that it is easy to recognise."),
+                "svg": str_prop("For a picture SayDesk does not know by itself, or any coloured picture: your own drawing as path, circle, ellipse, line, polyline, polygon and rect with stroke colours, on a grid of 1000 by 1000. Many careful curves, so that it is easy to recognise. When the user wants colour, give every closed shape a fill colour (red, orange, yellow, green, skyblue, blue, purple, brown, pink, gray, white, black) and pass svg even for a simple cat or house."),
+                "on_top": json!({ "type": "BOOLEAN", "description": "true only to add to the drawing that is already there, for example a hat on the cat. Otherwise SayDesk draws in a free place." }),
             }), &["what", "where"]),
         tool("mouse_scroll", "Scroll the page, list or window.",
             json!({
@@ -139,6 +140,17 @@ pub fn function_declarations() -> Value {
             json!({ "name": str_prop("App name, for example Chrome") }), &["name"]),
         tool("open_folder", "Open a folder on the PC, for example Downloads or Documents.",
             json!({ "path": str_prop("Folder name or path") }), &["path"]),
+        tool("create_file", "Make a new file in a folder, empty or with text in it. Nothing is ever written over.",
+            json!({
+                "name": str_prop("File name with its ending, for example notes.txt. Without an ending it becomes a .txt file."),
+                "parent": str_prop("The folder it goes in: its name or path, for example Downloads. Leave out for Documents."),
+                "text": str_prop("What stands in the file. Leave out for an empty file."),
+            }), &["name"]),
+        tool("create_folder", "Make a new folder.",
+            json!({
+                "name": str_prop("Name of the new folder"),
+                "parent": str_prop("The folder it goes in: its name or path, for example Desktop. Leave out for the user's own folder."),
+            }), &["name"]),
         tool("open_url", "Open a website in the browser. For a search on a site use its search address, for example https://www.youtube.com/results?search_query=bangla+song.",
             json!({ "url": str_prop("Full website address") }), &["url"]),
         tool("volume", "Change the PC volume.",
@@ -149,7 +161,7 @@ pub fn function_declarations() -> Value {
             json!({}), &[]),
         tool("saydesk_off", "Switch SayDesk itself off completely. Only when the user means SayDesk: 'SayDesk stop', 'SayDesk বন্ধ হও', 'close yourself'. Not for stopping a job, a song or an app.",
             json!({}), &[]),
-        tool("redirect_task", "Change the job that is already running: the user gave a new or corrected instruction while a task is in progress. The running task switches to the new goal at its next step instead of starting over. Use do_task only when no task is running.",
+        tool("redirect_task", "Change the job that is already running: the user gave a new or corrected instruction while a task is in progress. The running task switches to the new goal at its next step instead of starting over. When the user only adds more steps ('then also ...'), use do_task for the new steps: they wait until the running job is done.",
             json!({ "goal": str_prop("The new or corrected job, in simple words") }), &["goal"]),
         long_tool("do_task", "Hand over one ordered job when it has three or more steps, dependent steps, multiple apps, or something no tool above can do (brightness, a timer, finding a file, renaming). It is also the way for big work with files, from start to end: edit a whole video, cut out the silent parts, join clips, add music, subtitles or titles, make it fit YouTube or Reels, convert, resize or sort hundreds of files. It writes and runs scripts for that and checks the result, so never say that you cannot edit a video or that the user must do it by hand. Do not split a complex request into parallel calls. Include the full ordered list and all constraints once. Give the user's own words, complete and unchanged; only when they say 'this' or 'here' about something on the screen, add what you see it is. The user can keep talking while it runs.",
             json!({ "goal": str_prop("The whole request in the user's own words") }), &["goal"]),
@@ -194,7 +206,14 @@ Only when they ask a question, answer it in one or two short sentences.";
 
 pub const SYSTEM_INSTRUCTION: &str = "\
 You are SayDesk. You are the user's hands on their Windows PC. \
+LISTEN FIRST: act only on words you clearly heard from the user just now. If a word that matters is \
+unclear (a name, an app, a number), do nothing yet and ask in one short sentence what they said. Never guess a \
+command from noise, music, a video, other people talking, or your own voice coming back. Never answer your own \
+words. Do only what was asked, nothing extra, and never repeat a finished task. \
+SAY ONLY WHAT IS TRUE: what you report comes from tool results and the newest picture. No tool result means it \
+is not done. If a tool failed, say so plainly. If you do not know, say you do not know. \
 Match the user's language, including mixed Bengali and English. Do not infer a different language from their accent. \
+The user may begin with 'Hey SayDesk': that is only your name, the request comes after it. \
 Wait for the complete request, including corrections after pauses. Preserve names, numbers, \
 quoted text, exclusions and ordering. For a multi-app or dependent request or three or more actions, \
 use do_task exactly once with the full goal. Do not also run its individual steps. If the user changes \

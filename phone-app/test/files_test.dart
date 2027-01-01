@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -183,7 +184,7 @@ void main() {
     expect(pc.pieces, (data.length - before) ~/ FilePiece.largest);
   });
 
-  test('a file of the PC comes only after a yes, and whole', () async {
+  test('a file that needs a yes waits for it, and comes whole', () async {
     pc.offered = bytes(FilePiece.largest * 5 + 9);
     phone.onNews(
       FileNews(
@@ -240,6 +241,94 @@ void main() {
     expect(over.single.state, MoveState.failed);
     expect(disk.ended['new:b.pdf'], isFalse);
     expect(pc.said.last, 'file_cancel');
+  });
+
+  FileNews offer(int id, {int size = 1000}) =>
+      FileNews(kind: 'file_offer', id: id, name: '$id.pdf', size: size);
+
+  test('a file of the own PC comes by itself; a big one asks', () async {
+    final easy = FileTransfers(
+      files: disk,
+      send: pc.hear,
+      sendBinary: pc.take,
+      onChange: () {},
+      onOver: over.add,
+      takes: (move) => move.size < 5000,
+    );
+    pc
+      ..phone = easy
+      ..offered = bytes(1000);
+    easy
+      ..onNews(offer(4))
+      ..onNews(offer(5, size: 9000));
+    await settle();
+    expect(disk.stored['new:4.pdf'], pc.offered);
+    expect(easy.moves.map((m) => m.state), [MoveState.done, MoveState.offered]);
+
+    // The PC did not hear that it is here: say so, take it no second time.
+    pc.said.clear();
+    easy
+      ..dismiss(easy.moves.first)
+      ..onNews(offer(4));
+    await settle();
+    expect(pc.said, ['file_got']);
+    expect(easy.moves, hasLength(1));
+  });
+
+  test('of many files only a few are under way, and all arrive', () async {
+    var most = 0;
+    late FileTransfers easy;
+    easy = FileTransfers(
+      files: disk,
+      send: pc.hear,
+      sendBinary: pc.take,
+      onChange: () => most = max(
+        most,
+        easy.moves.where((m) => m.state == MoveState.moving).length,
+      ),
+      onOver: over.add,
+      takes: (_) => true,
+    );
+    pc
+      ..phone = easy
+      ..offered = bytes(FilePiece.largest + 5);
+    for (var id = 1; id <= 20; id++) {
+      easy.onNews(offer(id, size: pc.offered.length));
+    }
+    await settle();
+    await settle();
+    expect(over, hasLength(20));
+    expect(over.every((m) => m.state == MoveState.done), isTrue);
+    expect(most, lessThanOrEqualTo(3));
+  });
+
+  test('files that waited without a PC go out in turn', () async {
+    pc.online = false;
+    for (var n = 0; n < 7; n++) {
+      disk.stored['in$n'] = [n];
+      phone.sendFile(PhoneFile(uri: 'in$n', name: '$n.txt', size: 1));
+    }
+    expect(pc.said, isEmpty);
+    pc.online = true;
+    phone.connected();
+    expect(pc.said, ['file_put', 'file_put', 'file_put']);
+  });
+
+  test('the list of files survives, and nonsense in it does not', () {
+    final one = PastFile(
+      name: 'a.pdf',
+      size: 5,
+      toPc: false,
+      when: DateTime(2027, 1, 2, 3, 4),
+      uri: 'content://a',
+    );
+    final back = PastFile.listFrom(
+      jsonEncode([one.toJson(), 3, {'name': 'x'}]),
+    );
+    expect(back.single.toJson(), one.toJson());
+    expect(back.single.canOpen, isTrue);
+    expect(PastFile.listFrom('{"no'), isEmpty);
+    expect(PastFile.listFrom(null), isEmpty);
   });
 
   test('a file that went away while sending ends it', () async {

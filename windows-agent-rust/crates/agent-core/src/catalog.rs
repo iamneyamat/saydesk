@@ -1,6 +1,6 @@
 //! Structured command catalog: the 25 v1 commands (same names/params)
 //! plus v2 housekeeping, keyboard-shortcut, timer, undo, usage,
-//! screen-record, follow-up, demo and file commands (79 in all).
+//! screen-record, follow-up, demo and file commands (80 in all).
 //! Served by `help` and `GET /commands`.
 //! Descriptions are English (v2 UI); examples keep the spoken forms.
 
@@ -88,6 +88,7 @@ pub const CATALOG: &[CatalogEntry] = &[
     e("brightness", "Screen brightness up/down/set", "brightness বাড়াও", "action up|down|set|get, level?, amount?"),
     e("media_control", "Media play/pause, next, previous", "গান চালাও / পরের গান", "action play_pause|next|previous"),
     e("create_folder", "Create a folder (in home, or at a path)", "folder বানাও: Reports", "name, parent?"),
+    e("create_file", "Create a new file, empty or with text, in a folder", "file বানাও: notes.txt", "name, parent?, text?"),
     gated("empty_temp_files", "Delete your own temp files, report size freed", "temp files clear করো", "—"),
     e("wifi_status", "Wi-Fi connection status", "wifi status", "—"),
     dangerous("wifi_control", "Turn Wi-Fi on/off", "wifi বন্ধ করো", "action on|off"),
@@ -165,7 +166,7 @@ mod tests {
         // 25 v1 + 17 housekeeping + 3 timer + 23 shortcut
         // + undo_last + usage_status + screen_record
         // + repeat_last + demo + 3 for exact places and pictures.
-        assert_eq!(CATALOG.len(), 79);
+        assert_eq!(CATALOG.len(), 80);
         for name in ["vision_click", "mouse_scroll", "empty_recycle_bin",
                      "restart_pc", "shutdown_pc", "empty_temp_files",
                      "timer_set", "timer_list", "timer_cancel",

@@ -102,6 +102,9 @@ pub fn bind(app: &AppWindow) {
             if app.get_live_on() || app.get_installing_speech() { return; }
             describe(&app, &engine);
             super::save_pref("voice_engine", &engine);
+            // The user chose: no need to ask who should listen.
+            super::save_pref("who_listens", "1");
+            app.global::<Desk>().set_offer_gemini_voice(false);
         }
     });
     let w = app.as_weak();
@@ -160,7 +163,10 @@ fn show(app: &AppWindow) {
 
 // Called on the Slint thread. Never fall back to a cloud microphone when
 // the user has selected a local engine, even when setup is incomplete.
-pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
+//
+// `head`: what was said before this, right after "Hey SayDesk". It is
+// taken only when this one does the listening.
+pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>, head: &mut Option<live::Overture>) -> bool {
     let Some(app) = w.upgrade() else { return true };
     let chosen = model(&app.get_voice_engine());
     let private = st.adapter.settings().private_mode;
@@ -201,19 +207,31 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
     notch::live(LiveState::Listening);
     if super::float_style() == "Off" { show(&app); }
     let check = app.get_check_words();
-    let (w, st) = (w.clone(), st.clone());
+    let (w, st, head) = (w.clone(), st.clone(), head.take());
     std::thread::spawn(move || {
-        let result = capture(&w, &flag).and_then(|samples| {
+        // On this PC the parts between two pauses are read while the user
+        // still talks; the last word is then the only one to wait for.
+        let mut parts = match &ears {
+            Ears::Here(id) => {
+                super::whisper::warm_up(&root(), id);
+                Some(Parts::new(id, language.clone(), flag.clone()))
+            }
+            Ears::Cloud { .. } => None,
+        };
+        let called = head.is_some();
+        let result = capture(&w, &flag, parts.as_mut(), head).and_then(|samples| {
             ui(&w, |app| {
                 app.set_live_state("Transcribing".into());
                 app.set_live_status("Writing down what you said…".into());
                 notch::live(LiveState::Thinking);
             });
-            match &ears {
-                Ears::Here(id) => transcribe(&root(), id, &language, samples, &flag),
-                Ears::Cloud { base, model, key } => ask_cloud(base, model, key, &language, &samples),
+            match (&ears, parts) {
+                (Ears::Cloud { base, model, key }, _) => ask_cloud(base, model, key, &language, &samples),
+                (_, Some(parts)) => parts.finish(samples),
+                (Ears::Here(id), None) => transcribe(&root(), id, &language, samples, &flag),
             }
         });
+        let result = result.map(|text| if called { live::called::without_name(&text) } else { text });
         ui(&w, move |app| {
             st.recording.lock().unwrap().take();
             super::set_muted(app, false);
@@ -226,6 +244,8 @@ pub fn start(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
                 return;
             }
             match result {
+                // Only the name after all: now listen for the command.
+                Ok(text) if text.trim().is_empty() => super::start_live(&app.as_weak(), &st),
                 Ok(text) => run_words(app, st, text, check),
                 Err(msg) => {
                     app.set_live_status(msg.clone().into());
@@ -252,7 +272,11 @@ fn run_words(app: &AppWindow, st: Arc<AppState>, text: String, check: bool) {
     let w = app.as_weak();
     std::thread::spawn(move || {
         let answer = st.adapter.execute_goal(&text).unwrap_or_else(|e| e);
-        notch::say(answer.clone());
+        let bar = match st.adapter.offers().first() {
+            Some(next) => format!("{answer}\nNext? Say \"yes\": {next}"),
+            None => answer.clone(),
+        };
+        notch::say(bar);
         super::notice(&w, answer);
         ui(&w, move |app| super::refresh(app, &st));
     });
@@ -261,12 +285,46 @@ fn run_words(app: &AppWindow, st: Arc<AppState>, text: String, check: bool) {
 /// Which switching-on of "Hey SayDesk" counts; an older one stops.
 static CALL_TURN: AtomicU32 = AtomicU32::new(0);
 
+/// A Gemini key is there, but the small model on this PC listens, and it
+/// understands far less. Ask once who should, and never switch a
+/// microphone to the cloud without that answer.
+pub fn offer_gemini(app: &AppWindow, st: &AppState) {
+    let here = model(&app.get_voice_engine()).is_some();
+    let gemini = st.secrets.get(super::KEY_GEMINI).is_some_and(|k| !k.trim().is_empty());
+    let asked = super::load_pref("who_listens").as_deref() == Some("1");
+    let desk = app.global::<Desk>();
+    desk.set_offer_gemini_voice(here && gemini && !asked && !st.adapter.settings().private_mode);
+}
+
 /// "Hey SayDesk", if the user switched it on.
 pub fn bind_call(app: &AppWindow, st: &Arc<AppState>) {
     let desk = app.global::<Desk>();
     let on = super::load_pref("hey_saydesk").as_deref() == Some("1");
     desk.set_hey_on(on);
+    let learned: Vec<String> = super::load_pref("hey_learned").unwrap_or_default().split(',').filter(|s| s.len() > 2).map(str::to_string).collect();
+    desk.set_hey_taught(!learned.is_empty());
+    live::called::set_learned(learned);
+    offer_gemini(app, st);
     if on && !st.mock { wait_for_call(app.as_weak(), st.clone()); }
+    let (w, st2) = (app.as_weak(), st.clone());
+    desk.on_answer_gemini_voice(move |gemini| {
+        let Some(app) = w.upgrade() else { return };
+        super::save_pref("who_listens", "1");
+        app.global::<Desk>().set_offer_gemini_voice(false);
+        if gemini { app.global::<Desk>().invoke_select_engine("Gemini Live".into()); }
+        super::refresh(&app, &st2);
+    });
+    let (w, st2) = (app.as_weak(), st.clone());
+    desk.on_teach_hey(move || teach(w.clone(), st2.clone()));
+    let w = app.as_weak();
+    desk.on_forget_hey(move || {
+        super::save_pref("hey_learned", "");
+        live::called::set_learned(Vec::new());
+        if let Some(app) = w.upgrade() {
+            app.global::<Desk>().set_hey_taught(false);
+            app.global::<Desk>().set_hey_heard("".into());
+        }
+    });
     let (w, st) = (app.as_weak(), st.clone());
     desk.on_set_hey(move |on| {
         super::save_pref("hey_saydesk", if on { "1" } else { "0" });
@@ -277,7 +335,7 @@ pub fn bind_call(app: &AppWindow, st: &Arc<AppState>) {
 /// Switched off, the ear waits for "SayDesk on" even when "Hey SayDesk"
 /// is not used. True when this PC can hear that.
 pub fn wait_to_be_switched_on(w: &Weak<AppWindow>, st: &Arc<AppState>) -> bool {
-    let can = quick_listener().is_some();
+    let can = call_reader().is_some();
     if can { wait_for_call(w.clone(), st.clone()); }
     can
 }
@@ -291,6 +349,7 @@ pub fn switched_on(w: &Weak<AppWindow>, st: &Arc<AppState>) {
 fn wait_for_call(w: Weak<AppWindow>, st: Arc<AppState>) {
     let turn = CALL_TURN.fetch_add(1, Ordering::AcqRel) + 1;
     let on = move || CALL_TURN.load(Ordering::Acquire) == turn;
+    let mut last_problem = String::new();
     std::thread::spawn(move || while on() {
         // The microphone is closed while a talk uses it, and while the PC
         // is locked: whoever stands there then is not signed in.
@@ -299,15 +358,28 @@ fn wait_for_call(w: Weak<AppWindow>, st: Arc<AppState>) {
                 && st.recording.lock().unwrap().is_none()
                 && !matches!(st.adapter.status().pc_state.as_str(), "locked" | "sleeping")
         };
-        let words = match quick_listener() {
-            Some(listener) if free() => {
+        let call = match call_reader() {
+            Some(reader) if free() => {
                 let off = st.adapter.asleep();
-                let called = if off { live::called::Called::while_off(listener) } else { live::called::Called::new(listener) };
-                listen_for_call(called, &|| on() && free() && st.adapter.asleep() == off)
+                let called = if off { live::called::Called::while_off(reader) } else { live::called::Called::new(reader) };
+                let show = w.clone();
+                let heard = listen_for_call(called, &|| on() && free() && st.adapter.asleep() == off, &|said, yes| {
+                    // Only on the screen, and only the last one: so the
+                    // user sees whether the microphone hears the name.
+                    let line = if yes { format!("I heard \"{said}\". That was for me.") } else { format!("I heard \"{said}\". Not my name.") };
+                    ui(&show, move |app| app.global::<Desk>().set_hey_heard(line.into()));
+                });
+                // Said once and not every second.
+                let problem = heard.as_ref().err().cloned().unwrap_or_default();
+                if problem != last_problem {
+                    last_problem = problem.clone();
+                    ui(&w, move |app| app.global::<Desk>().set_hey_problem(problem.into()));
+                }
+                heard.unwrap_or_default()
             }
             _ => None,
         };
-        let Some(words) = words else {
+        let Some((call, mic)) = call else {
             std::thread::sleep(Duration::from_secs(1));
             continue;
         };
@@ -315,46 +387,195 @@ fn wait_for_call(w: Weak<AppWindow>, st: Arc<AppState>) {
             st.adapter.set_power(true);
             continue;
         }
+        // "SayDesk stop" is known here; everything else goes, as sound,
+        // to the one who understands the user's language.
+        if agent_core::phrases::power(&call.rest) == Some(false) {
+            let st2 = st.clone();
+            ui(&w, move |app| run_words(app, st2, call.rest, false));
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        let first = if call.rest.trim().is_empty() { Vec::new() } else { call.sound };
+        let (head, keeper) = live::Overture::new(first);
         let st2 = st.clone();
-        ui(&w, move |app| {
-            if words.trim().is_empty() {
-                super::start_live(&app.as_weak(), &st2);
-            } else {
-                run_words(app, st2.clone(), words, app.get_check_words());
-            }
-        });
-        // Time for the talk to begin and take the microphone.
-        std::thread::sleep(Duration::from_secs(2));
+        ui(&w, move |app| super::start_live_with(&app.as_weak(), &st2, Some(head)));
+        // Nothing the user says now is lost while the next one gets ready.
+        keeper.keep(&mic.rx);
+        drop(mic);
+        std::thread::sleep(Duration::from_secs(1));
     });
+}
+
+/// "Teach it my voice": the user says the name three times, and what the
+/// small model writes each time counts as the name from then on.
+fn teach(w: Weak<AppWindow>, st: Arc<AppState>) {
+    const TIMES: usize = 3;
+    let Some(app) = w.upgrade() else { return };
+    if app.get_live_on() || app.global::<Desk>().get_hey_teaching() { return; }
+    let Some(reader) = call_reader() else { return };
+    let turn = CALL_TURN.fetch_add(1, Ordering::AcqRel) + 1;
+    app.global::<Desk>().set_hey_teaching(true);
+    let say = move |w: &Weak<AppWindow>, text: String| ui(w, move |app| app.global::<Desk>().set_hey_heard(text.into()));
+    std::thread::spawn(move || {
+        let (mut bones, mut problem) = (Vec::new(), None);
+        for n in 1..=TIMES {
+            say(&w, format!("Say \"Hey SayDesk\" now. {n} of {TIMES}."));
+            let until = Instant::now() + Duration::from_secs(20);
+            let go_on = || CALL_TURN.load(Ordering::Acquire) == turn && Instant::now() < until;
+            match listen_for_call(live::called::Called::learning(reader.clone()), &go_on, &|_, _| {}) {
+                Ok(Some((call, _))) => bones.push(live::called::bones(&call.rest)),
+                Ok(None) => { problem = Some("I heard nothing. Speak closer to the microphone and try again.".to_string()); break; }
+                Err(e) => { problem = Some(e); break; }
+            }
+        }
+        bones.retain(|b: &String| live::called::worth_learning(b));
+        if problem.is_none() && bones.is_empty() {
+            problem = Some("That did not sound like my name. Try again in a quieter place.".into());
+        }
+        let done = problem.is_none();
+        if done {
+            bones.sort();
+            bones.dedup();
+            super::save_pref("hey_learned", &bones.join(","));
+            live::called::set_learned(bones);
+        }
+        say(&w, problem.unwrap_or_else(|| "I know your voice now. Say \"Hey SayDesk\" and I come.".to_string()));
+        ui(&w, move |app| {
+            let desk = app.global::<Desk>();
+            desk.set_hey_teaching(false);
+            if done {
+                desk.set_hey_taught(true);
+                desk.set_hey_on(true);
+                super::save_pref("hey_saydesk", "1");
+            }
+            if desk.get_hey_on() { wait_for_call(app.as_weak(), st); }
+        });
+    });
+}
+
+/// The microphone that heard the name, still open.
+struct Mic {
+    _io: live::audio::AudioIo,
+    rx: std::sync::mpsc::Receiver<live::audio::MicChunk>,
 }
 
 /// Until the name is said (`Some`), or something else needs the
 /// microphone (`None`).
-fn listen_for_call(mut called: live::called::Called, go_on: &dyn Fn() -> bool) -> Option<String> {
+fn listen_for_call(
+    mut called: live::called::Called,
+    go_on: &dyn Fn() -> bool,
+    tell: &dyn Fn(&str, bool),
+) -> Result<Option<(live::called::Call, Mic)>, String> {
+    const DEAF: &str = "The microphone gives no sound, so I cannot hear \"Hey SayDesk\". Check it in Windows sound settings.";
     let (tx, rx) = std::sync::mpsc::sync_channel(512);
-    let _mic = live::audio::AudioIo::microphone(tx).ok()?;
+    let io = live::audio::AudioIo::microphone(tx).map_err(|_| DEAF.to_string())?;
+    let mic = Mic { _io: io, rx };
 
     let mut looked = Instant::now();
     let mut last = looked;
     loop {
         if looked.elapsed() >= Duration::from_millis(700) {
-            if !go_on() { return None; }
+            if !go_on() { return Ok(None); }
             looked = Instant::now();
         }
-        match rx.recv_timeout(Duration::from_millis(300)) {
+        match mic.rx.recv_timeout(Duration::from_millis(300)) {
             Ok(sound) => {
                 last = Instant::now();
-                if let Some(rest) = called.hear(&sound) { return Some(rest); }
+                let call = called.hear(&sound);
+                if let Some((said, yes)) = called.last.take() { tell(&said, yes); }
+                if let Some(call) = call { return Ok(Some((call, mic))); }
             }
             // Unplugged, or taken away: open it anew.
-            Err(_) if last.elapsed().as_secs() >= 5 => return None,
+            Err(_) if last.elapsed().as_secs() >= 5 => return Err(DEAF.into()),
             Err(_) => {}
         }
     }
 }
 
-fn capture(w: &Weak<AppWindow>, flag: &Recording) -> Result<Vec<i16>, String> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(128);
+/// So much quiet ends a part of the sentence.
+const PART_PAUSE: usize = 16_000 * 45 / 100;
+/// A shorter part is read together with the next one.
+const PART_LEAST: usize = 16_000 * 6 / 10;
+/// The soft beginning of the first word.
+const BEFORE_VOICE: usize = 16_000 * 3 / 10;
+
+/// Cuts a recording at its pauses and has each part read at once.
+struct Parts {
+    ask: Option<std::sync::mpsc::Sender<Vec<i16>>>,
+    reader: std::thread::JoinHandle<Result<Vec<String>, String>>,
+    cut: Cut,
+}
+impl Parts {
+    fn new(id: &'static str, language: String, flag: Recording) -> Self {
+        Self::with(move |sound| transcribe(&root(), id, &language, sound, &flag))
+    }
+    fn with(read: impl Fn(Vec<i16>) -> Result<String, String> + Send + 'static) -> Self {
+        let (ask, asked) = std::sync::mpsc::channel::<Vec<i16>>();
+        let reader = std::thread::spawn(move || {
+            let (mut words, mut last) = (Vec::new(), None);
+            for sound in asked {
+                match read(sound) {
+                    Ok(said) => words.push(said),
+                    // A cough between two parts is not the end of it.
+                    Err(why) => last = Some(why),
+                }
+            }
+            match last {
+                Some(why) if words.is_empty() => Err(why),
+                _ => Ok(words),
+            }
+        });
+        Self { ask: Some(ask), reader, cut: Cut::default() }
+    }
+    fn send(&self, sound: Vec<i16>) {
+        if let Some(ask) = &self.ask { let _ = ask.send(sound); }
+    }
+    /// Look whether a part is over.
+    fn hear(&mut self, pcm: &[i16], loud: bool) {
+        if let Some(part) = self.cut.next(pcm.len(), loud) { self.send(pcm[part].to_vec()); }
+    }
+    /// The rest of the recording, and all the words in order.
+    fn finish(mut self, pcm: Vec<i16>) -> Result<String, String> {
+        if let Some(part) = self.cut.rest(pcm.len()) { self.send(pcm[part].to_vec()); }
+        drop(self.ask.take());
+        let words = self.reader.join().map_err(|_| "Transcription failed.")??;
+        if words.is_empty() { return Err("I could not make out any words. Try again, a little slower.".into()); }
+        Ok(words.join(" "))
+    }
+}
+
+/// Where the parts of a recording begin and end.
+#[derive(Default)]
+struct Cut {
+    seen: usize,
+    first: Option<usize>,
+    last: usize,
+    spoken: usize,
+}
+impl Cut {
+    fn next(&mut self, length: usize, loud: bool) -> Option<std::ops::Range<usize>> {
+        let fresh = length - self.seen;
+        if loud {
+            self.first.get_or_insert(self.seen);
+            self.spoken += fresh;
+            self.last = length;
+        }
+        self.seen = length;
+        (self.spoken >= PART_LEAST && length - self.last >= PART_PAUSE).then(|| self.take(length))
+    }
+    fn rest(&mut self, length: usize) -> Option<std::ops::Range<usize>> {
+        // A tenth of a second is a click, not a word.
+        (self.spoken > 1_600).then(|| self.take(length))
+    }
+    fn take(&mut self, length: usize) -> std::ops::Range<usize> {
+        let begin = self.first.take().unwrap_or(0).saturating_sub(BEFORE_VOICE);
+        self.spoken = 0;
+        begin..length.min(self.last + PART_PAUSE)
+    }
+}
+
+fn capture(w: &Weak<AppWindow>, flag: &Recording, mut parts: Option<&mut Parts>, head: Option<live::Overture>) -> Result<Vec<i16>, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(512);
     if flag.load(Ordering::Acquire) != 0 { return Err("Dictation ended before recording started.".into()); }
     let _mic = live::audio::AudioIo::start(tx)?;
     let mut pcm = Vec::new();
@@ -363,6 +584,11 @@ fn capture(w: &Weak<AppWindow>, flag: &Recording) -> Result<Vec<i16>, String> {
     let mut last = start;
     let mut peak = 0f32;
     let mut end = EndOfSpeech::default();
+    for block in head.map(live::Overture::take).unwrap_or_default().chunks(1_600) {
+        end.over(live::audio::level(block), block.len());
+        pcm.extend_from_slice(block);
+        if let Some(parts) = parts.as_deref_mut() { parts.hear(&pcm, end.loud_now); }
+    }
     while flag.load(Ordering::Acquire) == 0 && pcm.len() < LIMIT && start.elapsed().as_secs() < 180 {
         if let Ok(block) = rx.recv_timeout(Duration::from_millis(80)) {
             last = Instant::now();
@@ -378,6 +604,7 @@ fn capture(w: &Weak<AppWindow>, flag: &Recording) -> Result<Vec<i16>, String> {
                 meter = last;
             }
             pcm.extend(block);
+            if let Some(parts) = parts.as_deref_mut() { parts.hear(&pcm, end.loud_now); }
         } else if last.elapsed().as_secs() >= 4 {
             return Err("The microphone stopped delivering audio. Check Windows input settings.".into());
         }
@@ -399,12 +626,14 @@ struct EndOfSpeech {
     quiet: usize,
     waited: usize,
     heard: bool,
+    loud_now: bool,
 }
 impl EndOfSpeech {
     fn over(&mut self, level: f32, samples: usize) -> bool {
         let room = self.room.map_or(level, |r| if level < r { level } else { r + (level - r) * 0.004 });
         self.room = Some(room);
-        if level > (room * 3.0).max(0.008) {
+        self.loud_now = level > (room * 3.0).max(0.008);
+        if self.loud_now {
             self.loud += samples;
             self.quiet = 0;
             self.heard |= self.loud > 16_000 / 4;
@@ -456,7 +685,15 @@ fn clean(text: &str) -> Result<String, String> {
             _ => {}
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Out of breath, the model says its last word again and again.
+    let mut words: Vec<&str> = Vec::new();
+    let mut same = 0;
+    for word in out.split_whitespace() {
+        same = if words.last() == Some(&word) { same + 1 } else { 0 };
+        if same == 4 { words.truncate(words.len() - 3); }
+        if same < 4 { words.push(word); }
+    }
+    let out = words.join(" ");
     if !out.chars().any(char::is_alphanumeric) {
         return Err("I could not make out any words. Try again, a little slower.".into());
     }
@@ -487,13 +724,57 @@ fn wave(pcm: &[i16]) -> Vec<u8> {
 /// for Bangla needs over 3 seconds for 2 seconds of sound, so by then
 /// the sentence is over; it is not used here.
 pub fn quick_listener() -> Option<live::Listener> {
-    let id = ["base", "small"].into_iter().find(|id| ready(id))?;
-    Some(Arc::new(move |sound| {
-        transcribe(&root(), id, "en", sound, &Arc::new(AtomicU8::new(FINISH))).ok()
+    let id = quick_model()?;
+    Some(Arc::new(move |sound| listen_quickly(id, sound, "")))
+}
+
+fn quick_model() -> Option<&'static str> {
+    ["base", "small"].into_iter().find(|id| ready(id))
+}
+
+fn listen_quickly(id: &str, sound: Vec<i16>, hint: &str) -> Option<String> {
+    transcribe_with(&root(), id, "en", sound, &Arc::new(AtomicU8::new(FINISH)), hint).ok()
+}
+
+/// The ear for "Hey SayDesk". The model has never met the name and writes
+/// "say dusk"; told about it, it rather writes "SayDesk".
+fn call_reader() -> Option<live::called::Reader> {
+    let id = quick_model()?;
+    super::whisper::warm_up(&root(), id);
+    Some(Arc::new(move |sound, ask| match ask {
+        live::called::Ask::Plain => listen_quickly(id, sound, ""),
+        live::called::Ask::Told => listen_quickly(id, sound, "Commands for the computer assistant called SayDesk."),
+        live::called::Ask::Bangla => ready("bengali").then(|| listen_quickly("bengali", sound, "")).flatten(),
     }))
 }
 
 fn transcribe(dir: &Path, id: &str, language: &str, samples: Vec<i16>, flag: &Recording) -> Result<String, String> {
+    transcribe_with(dir, id, language, samples, flag, "")
+}
+
+/// By the model that is kept open; when that does not work, by a new one.
+fn transcribe_with(dir: &Path, id: &str, language: &str, samples: Vec<i16>, flag: &Recording, hint: &str) -> Result<String, String> {
+    if dir.join("b5907/Release/whisper-server.exe").is_file() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir, id, hint) = (dir.to_path_buf(), id.to_string(), hint.to_string());
+        let language = if id == "bengali" { "bn".to_string() } else { language.to_string() };
+        let (sound, window) = (wave(&samples), window(samples.len()));
+        std::thread::spawn(move || {
+            let _ = tx.send(super::whisper::read(&dir, &id, &language, &sound, window, &hint));
+        });
+        loop {
+            if flag.load(Ordering::Acquire) == CANCEL { return Err("Local transcription cancelled or timed out.".into()); }
+            match rx.recv_timeout(Duration::from_millis(80)) {
+                Ok(Ok(text)) => return clean(&text),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+    }
+    transcribe_anew(dir, id, language, samples, flag)
+}
+
+fn transcribe_anew(dir: &Path, id: &str, language: &str, samples: Vec<i16>, flag: &Recording) -> Result<String, String> {
     let mut command = providers::quiet_command(dir.join("b5907/Release/whisper-cli.exe"));
     // Keep non-ASCII profile names out of the CLI's narrow argument parser.
     command.current_dir(dir).arg("-m").arg(format!("{id}.bin"));
@@ -550,6 +831,48 @@ fn recording_ends_when_the_user_stops_talking() {
     assert!(!nobody.heard);
 }
 
+/// A long command is read in parts while the user still talks.
+#[test]
+fn a_recording_is_cut_at_its_pauses() {
+    let tenth = 1_600;
+    let mut cut = Cut::default();
+    let mut length = 0;
+    let mut run = |cut: &mut Cut, loud: bool, tenths: usize| {
+        let mut parts = Vec::new();
+        for _ in 0..tenths {
+            length += tenth;
+            parts.extend(cut.next(length, loud));
+        }
+        parts
+    };
+    assert!(run(&mut cut, false, 30).is_empty(), "waiting for the first word");
+    assert!(run(&mut cut, true, 20).is_empty() && run(&mut cut, false, 3).is_empty(), "a short breath");
+    assert!(run(&mut cut, true, 10).is_empty());
+    let parts = run(&mut cut, false, 9);
+    assert_eq!(parts, vec![30 * tenth - BEFORE_VOICE..63 * tenth + PART_PAUSE], "without the quiet before and after");
+    // A single short word waits for its sentence.
+    assert!(run(&mut cut, true, 3).is_empty() && run(&mut cut, false, 9).is_empty());
+    assert_eq!(cut.rest(length).map(|p| p.start), Some(72 * tenth - BEFORE_VOICE));
+    assert_eq!(cut.rest(length), None, "nothing is read twice");
+}
+
+#[test]
+fn the_parts_come_back_in_order() {
+    let mut parts = Parts::with(|sound| {
+        std::thread::sleep(Duration::from_millis(if sound[8_000] == 1 { 60 } else { 1 }));
+        match sound[8_000] { 2 => Err("a cough".into()), n => Ok(format!("part{n}")) }
+    });
+    let mut pcm = Vec::new();
+    for n in 1..=3i16 {
+        for tenth in 0..15 {
+            pcm.extend([n; 1_600]);
+            parts.hear(&pcm, tenth < 10);
+        }
+    }
+    assert_eq!(parts.finish(pcm).as_deref(), Ok("part1 part3"));
+    assert!(Parts::with(|_| Ok("x".into())).finish(vec![0; 16_000]).is_err(), "nobody spoke");
+}
+
 #[test]
 fn bangla_goes_to_the_model_that_knows_it() {
     let all = |_: &str| true;
@@ -560,6 +883,7 @@ fn bangla_goes_to_the_model_that_knows_it() {
     assert_eq!(best_here(Some("small"), "en", |id| id == "base"), None);
     assert_eq!(clean(" [music] ক্রোম খোলো (noise)\n").as_deref(), Ok("ক্রোম খোলো"));
     assert!(clean("[BLANK_AUDIO]").is_err());
+    assert_eq!(clean("full screen screen screen screen screen screen now now").as_deref(), Ok("full screen now now"));
     assert_eq!((window(16_000), window(16_000 * 60)), (384, 1500));
 }
 
@@ -581,6 +905,35 @@ fn real_recordings_are_understood() {
         let said = transcribe(&dir, id, language, pcm, &Arc::new(AtomicU8::new(FINISH)));
         println!("{id} {file} {seconds:.1}s of speech in {:.1}s: {said:?}", began.elapsed().as_secs_f32());
     }
+}
+
+/// Which recordings wake SayDesk? The whole way: ear, model, name.
+/// SAYDESK_WAVS = "file;..." (16 kHz).
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the downloaded models and some recordings"]
+fn real_recordings_that_call() {
+    let reader = call_reader().expect("no speech model on this PC");
+    let (mut called_by, mut slowest) = (0, Duration::ZERO);
+    for file in std::env::var("SAYDESK_WAVS").unwrap().split(';') {
+        let bytes = std::fs::read(file).unwrap();
+        let sound = bytes.windows(4).position(|w| w == b"data").map_or(44, |at| at + 8);
+        let mut pcm = vec![0i16; 8_000];
+        pcm.extend(bytes[sound..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        pcm.extend([0; 24_000]);
+        let mut called = live::called::Called::new(reader.clone());
+        let (mut answer, mut read) = (None, Vec::new());
+        for part in pcm.chunks(1_600) {
+            let began = Instant::now();
+            let heard = called.hear(part);
+            slowest = slowest.max(began.elapsed());
+            read.extend(called.last.take());
+            answer = answer.or(heard);
+        }
+        called_by += answer.is_some() as usize;
+        println!("{file} {:?} {read:?}", answer.map(|c| (c.rest, c.sound.len() as f32 / 16_000.0)));
+    }
+    println!("called: {called_by}, slowest look {:.1}s", slowest.as_secs_f32());
 }
 
 #[test]

@@ -416,6 +416,11 @@ pub fn resolve_known_app(raw: &str) -> Option<ResolvedApp> {
     if let Some(resolved) = fuzzy_match(&normalized) {
         return Some(resolved);
     }
+    // "নোটপ্যাকটা": the ending first, then the slip.
+    let bare = ["টাকে", "টা", "টি", "ta", "ti"].iter().find_map(|end| normalized.strip_suffix(end)).map(str::trim_end);
+    if let Some(resolved) = bare.and_then(|name| exact_match(name).or_else(|| fuzzy_match(name))) {
+        return Some(resolved);
+    }
     if words.len() > 1 {
         for take in (1..words.len().min(3)).rev() {
             let prefix = words[..take].join(" ");
@@ -768,6 +773,15 @@ pub fn shell_start_looks_failed(status_success: bool, output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misheard_name_with_a_bangla_ending_is_found() {
+        for said in ["নোটপ্যাকটা", "নোটপ্যাডটা", "নোটপ্যাক", "ক্যালকুলেটারটা"] {
+            assert!(resolve_known_app(said).is_some(), "{said}");
+        }
+        assert_eq!(resolve_known_app("নোটপ্যাকটা").unwrap().app.canonical, "Notepad");
+        assert!(resolve_known_app("ঘরটা").is_none());
+    }
 
     fn resolved(raw: &str) -> ResolvedApp {
         resolve_known_app(raw).unwrap_or_else(|| panic!("'{raw}' should resolve to a known app"))

@@ -9,14 +9,16 @@ pub struct Stroke {
     pub points: Vec<(f64, f64)>,
     /// As written in the picture ("red", "#ff8800"), if it says one.
     pub color: Option<String>,
+    /// The colour inside a closed shape, if the picture asks for one.
+    pub fill: Option<String>,
 }
 
 const MOST_STROKES: usize = 400;
 const MOST_POINTS: usize = 40_000;
 const LONGEST_SVG: usize = 60_000;
 
-/// Read the shapes of an SVG. Fills, texts and pictures inside are left
-/// out: a pen cannot draw them.
+/// Read the shapes of an SVG. Texts and pictures inside are left out: a
+/// pen cannot draw them. A fill colour is kept for the paint bucket.
 pub fn from_svg(text: &str) -> Result<Vec<Stroke>, String> {
     if text.len() > LONGEST_SVG {
         return Err("The picture is too large. Use fewer lines.".into());
@@ -30,21 +32,29 @@ pub fn from_svg(text: &str) -> Result<Vec<Stroke>, String> {
         path(text, None, &mut out)?;
     }
     let mut inherited: Option<String> = None;
+    let mut inherited_fill: Option<String> = None;
     for tag in text.split('<').skip(1) {
         let tag = tag.split('>').next().unwrap_or("");
         let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_lowercase();
         let color = attribute(tag, "stroke")
             .or_else(|| style(tag, "stroke"))
             .filter(|c| c != "none" && c != "currentColor");
+        let fill = attribute(tag, "fill")
+            .or_else(|| style(tag, "fill"))
+            .filter(|c| c != "currentColor");
         if name == "svg" || name == "g" {
             inherited = color.or(inherited);
+            inherited_fill = fill.or(inherited_fill);
             continue;
         }
+        // "none" on a shape wins over the colour of its group.
+        let fill = fill.or_else(|| inherited_fill.clone()).filter(|c| c != "none");
+        let first = out.len();
         let color = color.or_else(|| inherited.clone());
         let n = |key: &str| attribute(tag, key).and_then(|v| number(&v));
         let mut add = |points: Vec<(f64, f64)>| {
             if points.len() > 1 {
-                out.push(Stroke { points, color: color.clone() });
+                out.push(Stroke { points, color: color.clone(), fill: None });
             }
         };
         match name.as_str() {
@@ -79,6 +89,11 @@ pub fn from_svg(text: &str) -> Result<Vec<Stroke>, String> {
                 add(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]);
             }
             _ => {}
+        }
+        if name != "line" {
+            for stroke in &mut out[first..] {
+                stroke.fill = fill.clone();
+            }
         }
     }
     let points: usize = out.iter().map(|s| s.points.len()).sum();
@@ -290,7 +305,7 @@ fn path(d: &str, color: Option<String>, out: &mut Vec<Stroke>) -> Result<(), Str
 fn finish(points: &mut Vec<(f64, f64)>, color: &Option<String>, out: &mut Vec<Stroke>) {
     let points = std::mem::take(points);
     if points.len() > 1 {
-        out.push(Stroke { points, color: color.clone() });
+        out.push(Stroke { points, color: color.clone(), fill: None });
     }
 }
 
@@ -395,6 +410,7 @@ pub fn fit(strokes: &[Stroke], rect: (i64, i64, i64, i64)) -> Vec<Vec<(i64, i64)
 
 /// The colours of Paint's own row.
 const COLORS: &[(&str, (i32, i32, i32), &[&str])] = &[
+    ("White", (255, 255, 255), &["white", "সাদা"]),
     ("Black", (0, 0, 0), &["black", "কালো"]),
     ("Gray", (127, 127, 127), &["gray", "grey", "ধূসর"]),
     ("Dark red", (136, 0, 21), &["darkred", "maroon"]),

@@ -698,6 +698,83 @@ async fn undo_reverses_create_rename_zip() {
     assert!(result.message.contains("not empty"), "{}", result.message);
     assert!(filled.join("keep.txt").exists());
 
+    // A new file: undo takes it away, but not once the user wrote in it.
+    for changed in [false, true] {
+        let note = dir.join("note.txt");
+        let result = dispatcher
+            .execute_structured(
+                "create_file",
+                json!({"name": "note.txt", "parent": dir.to_string_lossy(), "text": "সালাম"}).as_object().unwrap().clone(),
+                "phone",
+            )
+            .await;
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "সালাম\n");
+        if changed {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(&note, "my own words").unwrap();
+        }
+        let result = dispatcher.execute_structured("undo_last", Map::new(), "phone").await;
+        assert_eq!(result.ok, !changed, "{}", result.message);
+        assert_eq!(note.exists(), changed);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_files_go_where_they_belong() {
+    use agent_core::platform::shared::{create_file, create_folder};
+    let dir = std::env::temp_dir().join(format!("saydesk-files-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Work")).unwrap();
+    let make = |name: &str, parent: Option<&str>, text: &str| {
+        let mut params = json!({"name": name, "text": text});
+        if let Some(parent) = parent {
+            params["parent"] = json!(parent);
+        }
+        create_file(params.as_object().unwrap())
+    };
+    let here = dir.to_string_lossy().to_string();
+    let work = dir.join("Work").to_string_lossy().to_string();
+    let fails = |result: agent_core::protocol::CmdResult| result.err().map(|e| e.code).unwrap_or_default();
+
+    // No ending means text; a number is no ending.
+    make("Notes", Some(&here), "one").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("Notes.txt")).unwrap(), "one\n");
+    make("Plan 1.5", Some(&work), "").unwrap();
+    assert!(dir.join("Work/Plan 1.5.txt").exists());
+    make("হিসাব.csv", Some(&work), "নাম,টাকা").unwrap();
+    assert!(std::fs::read(dir.join("Work/হিসাব.csv")).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+    make("letter.docx", Some(&here), "").unwrap();
+
+    // Never over a file that is there; asking again for the same is fine.
+    assert_eq!(fails(make("Notes", Some(&here), "two")), "already_exists");
+    assert_eq!(std::fs::read_to_string(dir.join("Notes.txt")).unwrap(), "one\n");
+    make("Notes", Some(&here), "one").unwrap();
+
+    // Made empty first, filled by the next step.
+    make("later.md", Some(&here), "").unwrap();
+    make("later.md", Some(&here), "now").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("later.md")).unwrap(), "now\n");
+
+    // Nothing that runs, no way out of the folder, no odd names.
+    for name in ["run.bat", "a.exe", "x.PS1", "y.js", "z.vbs", "go.lnk", "k.reg", "s.py", "table.xlsx"] {
+        assert_eq!(fails(make(name, Some(&here), "")), "bad_type", "{name}");
+    }
+    assert_eq!(fails(make("letter2.docx", Some(&here), "words")), "bad_type");
+    for name in ["..\\up.txt", "../up.txt", "a:b.txt", "what?.txt", "CON.txt", "nul.txt", "run.bat::$DATA.txt"] {
+        assert_eq!(fails(make(name, Some(&here), "")), "bad_name", "{name}");
+    }
+    assert_eq!(fails(make("a.txt", Some(&dir.join("Nowhere").to_string_lossy()), "")), "folder_not_found");
+    assert_eq!(fails(make("a.txt", Some("no such folder 7f3a91"), "")), "folder_not_found");
+
+    let folder = |name: &str, parent: &str| {
+        create_folder(json!({"name": name, "parent": parent}).as_object().unwrap())
+    };
+    folder("Bills", &work).unwrap();
+    assert!(dir.join("Work/Bills").is_dir());
+    assert_eq!(fails(folder("Bills", "no such folder 7f3a91")), "folder_not_found");
+    assert_eq!(fails(folder("../Bills", &work)), "bad_name");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

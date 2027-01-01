@@ -180,8 +180,25 @@ impl ActionExecutor for MockExecutor {
         let answer = self.answers.lock().unwrap().pop_front().unwrap_or_else(|| Ok("Exit code 0, 1 s.".into()));
         Box::pin(async move { answer })
     }
-    fn look_at(&self, path: &str) -> Result<Capture, String> {
-        self.scripts.lock().unwrap().push(format!("look {path}"));
+    fn app_tool<'a>(
+        &'a self,
+        app: &'a str,
+        tool: &'a str,
+        args: &'a serde_json::Map<String, serde_json::Value>,
+        _cancel: &'a CancelToken,
+    ) -> BoxFuture<'a, Result<(String, Option<(Capture, String)>), String>> {
+        self.scripts.lock().unwrap().push(format!("{app} {tool} {}", serde_json::Value::Object(args.clone())));
+        let picture = (tool == "render").then(|| (self.look_at("frame", None).unwrap(), "C:\\w\\frame.png".to_string()));
+        Box::pin(async move { Ok(("layer 4".to_string(), picture)) })
+    }
+    fn find_media<'a>(&'a self, what: &'a str, kind: &'a str) -> BoxFuture<'a, Result<(String, Option<Capture>), String>> {
+        Box::pin(async move { Ok((format!("saved assets/{what}-1.svg ({kind})"), None)) })
+    }
+    fn look_at(&self, path: &str, beside: Option<&str>) -> Result<Capture, String> {
+        self.scripts.lock().unwrap().push(match beside {
+            Some(model) => format!("look {path} beside {model}"),
+            None => format!("look {path}"),
+        });
         Ok(Capture { bytes: vec![9; 64], format: "jpeg".into(), width: 1280, height: 720, masked: false, mask_reason: None })
     }
 }
@@ -379,7 +396,7 @@ fn small_flickers_are_not_a_change() {
 
 #[tokio::test]
 async fn multi_step_success_with_progress_and_recipe_save() {
-    let planner = chatgpt(vec![
+    let way = || vec![
         decision(BrainAction::OpenApp { name: "Chrome".into() }),
         decision(BrainAction::OpenUrl { url: "https://www.youtube.com".into() }),
         decision(click("the search box")),
@@ -387,7 +404,8 @@ async fn multi_step_success_with_progress_and_recipe_save() {
         decision(BrainAction::Done {
             message: "YouTube is open and the song search is typed.".into(),
         }),
-    ]);
+    ];
+    let planner = chatgpt([way(), way()].concat());
     let harness = Harness::new(planner.clone());
     // Messy roundabout Banglish goal, as spoken.
     let outcome = harness
@@ -402,10 +420,44 @@ async fn multi_step_success_with_progress_and_recipe_save() {
     assert!(!harness.phone.saw("Looking at the screen"), "only what matters is told");
     assert!(harness.phone.saw("Opening Chrome"));
     assert!(harness.phone.saw("Done: YouTube is open"));
-    // Complex success is saved as a recipe.
+    // Once can be luck; the same way a second time becomes a recipe.
+    assert!(!outcome.recipe_saved);
+    let outcome = harness
+        .run("আরে chrome ta khule youtube e giye ekta lofi gaan chalao to")
+        .await;
     assert!(outcome.recipe_saved);
     assert_eq!(harness.recipes.list().len(), 1);
     assert_eq!(harness.recipes.list()[0].steps.len(), 4);
+}
+
+#[tokio::test]
+async fn a_saved_order_is_not_saved_twice() {
+    let save = ScreenItem { name: "Save order".into(), kind: ElementKind::Button, rect: (10, 10, 90, 30), ..Default::default() };
+    let press = || decision(BrainAction::ClickItem { id: 1, button: "left".into(), double: false, risky: false, item: None });
+    let done = || decision(BrainAction::Done { message: "Saved.".into() });
+    let harness = Harness::new(chatgpt(vec![press(), press(), done()]));
+    *harness.screen.items.lock().unwrap() = vec![save.clone()];
+    let outcome = harness.run("save the order").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(harness.executor.actions.lock().unwrap().len(), 1, "one order, not two");
+    // Asked for once more after that, it is meant.
+    let harness = Harness::new(chatgpt(vec![press(), press(), press(), done()]));
+    *harness.screen.items.lock().unwrap() = vec![save];
+    harness.run("save the order").await;
+    assert_eq!(harness.executor.actions.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_placeholder_is_never_written() {
+    let box_ = ScreenItem { name: "Phone".into(), kind: ElementKind::Field, rect: (10, 10, 90, 30), ..Default::default() };
+    let fill = |text: &str| decision(BrainAction::Fill { id: 1, text: text.into(), enter: false, append: None, item: None });
+    let harness = Harness::new(chatgpt(vec![
+        fill("[previously used phone number]"), fill("<your number>"), fill("01555000333"),
+        decision(BrainAction::Done { message: "Written.".into() }),
+    ]));
+    *harness.screen.items.lock().unwrap() = vec![box_];
+    harness.run("write the phone number").await;
+    assert_eq!(harness.executor.actions.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -528,12 +580,13 @@ async fn risky_click_needs_confirmation_even_if_model_forgets() {
 #[tokio::test]
 async fn recipe_replay_runs_locally_with_first_run_confirm() {
     // First run: brain does the task, recipe is saved.
-    let planner = chatgpt(vec![
+    let way = || vec![
         decision(BrainAction::OpenApp { name: "Chrome".into() }),
         decision(BrainAction::OpenUrl { url: "https://www.youtube.com".into() }),
         decision(BrainAction::Done { message: "YouTube is open.".into() }),
-    ]);
-    let harness = Harness::new(planner);
+    ];
+    let harness = Harness::new(chatgpt([way(), way()].concat()));
+    harness.run("open chrome and open youtube").await;
     let outcome = harness.run("open chrome and open youtube").await;
     assert_eq!(outcome.status, BrainStatus::Done);
     assert!(outcome.recipe_saved);
@@ -1811,7 +1864,7 @@ async fn deleting_is_always_asked_and_submit_only_when_the_user_did_not_say_it()
 }
 
 #[tokio::test]
-async fn an_ai_that_saves_twice_is_told_it_already_did() {
+async fn an_ai_that_submits_twice_is_held_back_and_told() {
     let (ai, harness) = answering(&[
         r#"{"action":"click","id":3}"#,
         r#"{"action":"click","id":3}"#,
@@ -1819,8 +1872,9 @@ async fn an_ai_that_saves_twice_is_told_it_already_did() {
     ]);
     harness.run("submit it").await;
     let seen = ai.seen.lock().unwrap();
-    assert!(!seen[1].user_prompt(true).contains("already did"));
-    assert!(seen[2].user_prompt(true).contains("already did this at step 1"));
+    assert!(!seen[1].user_prompt(true).contains("second time"));
+    assert!(seen[2].user_prompt(true).contains("Not pressed a second time"));
+    assert_eq!(deeds(&harness).len(), 1);
 }
 
 /// Writes its answers slowly, in the pieces given, like a real AI.
@@ -1996,4 +2050,67 @@ async fn a_mark_on_a_number_that_is_not_there_is_not_drawn() {
     assert!(deeds(&harness).is_empty());
     let seen = ai.seen.lock().unwrap();
     assert!(seen[1].history[0].result.contains("no number 77"), "{}", seen[1].history[0].result);
+}
+
+#[tokio::test]
+async fn an_ai_that_draws_the_same_again_and_again_is_done() {
+    let one = r#"{"action":"draw","marks":[{"shape":"box","id":2,"text":"Notes go here"}]}"#;
+    let other = r#"{"action":"draw","marks":[{"shape":"box","id":2,"text":"1. Notes"}]}"#;
+    let (ai, harness) = answering(&[one, other, one, one, one]);
+    let outcome = harness.run("what is this").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(outcome.message, "It is marked on your screen.");
+    assert_eq!(harness.executor.actions.lock().unwrap().len(), 1);
+    let seen = ai.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[2].history[1].result.contains("Not drawn again"), "{}", seen[2].history[1].result);
+}
+
+#[tokio::test]
+async fn a_different_drawing_is_drawn() {
+    let (_, harness) = answering(&[
+        r#"{"action":"draw","marks":[{"shape":"box","id":2,"text":"First this"}]}"#,
+        r#"{"action":"draw","marks":[{"shape":"box","id":3,"text":"Then this"}]}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    let outcome = harness.run("show me both").await;
+    assert_eq!(outcome.message, "ok");
+    assert_eq!(harness.executor.actions.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn working_inside_a_program_is_asked_once_and_its_picture_is_seen() {
+    let (ai, mut harness) = answering(&[
+        r#"{"action":"guide","name":"design"}"#,
+        r#"{"action":"find","what":"fish","kind":"vector"}"#,
+        r##"{"action":"app","app":"Studio","tool":"new_text","args":{"text":"HELLO"},"then":[{"action":"app","app":"Studio","tool":"render","args":{}}]}"##,
+        r#"{"action":"look","path":"C:\\w\\new.svg","beside":"C:\\w\\model.png"}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.phone = MockPhone::with_confirms(vec![AskResult::Approved]);
+    let outcome = harness.run("make a title for me").await;
+    assert_eq!(outcome.status, BrainStatus::Done, "{}", outcome.message);
+    assert_eq!(harness.phone.confirm_messages.lock().unwrap().len(), 1);
+    let scripts = harness.executor.scripts.lock().unwrap();
+    assert_eq!(*scripts, [
+        r#"Studio new_text {"text":"HELLO"}"#, "Studio render {}", "look frame", r"look C:\w\new.svg beside C:\w\model.png",
+    ]);
+    let seen = ai.seen.lock().unwrap();
+    assert!(seen[1].guides.iter().any(|g| g.starts_with("Guide design")), "{:?}", seen[1].guides);
+    assert!(!seen[0].hard && seen[1].hard, "a stronger model takes over");
+    assert!(seen[2].history.iter().any(|h| h.result.contains("assets/fish-1.svg")));
+    // The picture the program showed is the next one the AI gets.
+    assert_eq!(seen[3].screen.as_ref().unwrap().bytes, vec![9; 64]);
+    assert!(seen[3].history.last().unwrap().result.contains("frame.png"));
+}
+
+#[tokio::test]
+async fn nothing_is_done_inside_a_program_without_a_yes() {
+    let (_, harness) = answering(&[
+        r#"{"action":"app","app":"Studio","tool":"new_text","args":{"text":"HELLO"}}"#,
+        r#"{"action":"app","app":"Studio","tool":"delete_project","args":{}}"#,
+        r#"{"action":"done","message":"ok"}"#,
+    ]);
+    harness.run("make a title for me").await;
+    assert!(harness.executor.scripts.lock().unwrap().is_empty());
 }

@@ -357,6 +357,12 @@ pub trait CoreAdapter: Send + Sync {
         Vec::new()
     }
     fn forget_jobs(&self) {}
+    /// What the user may want after the last job.
+    fn offers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// A voice tool did something; keep it in the user's memory.
+    fn remember_command(&self, _said: &str) {}
     /// Take back the last file action; the answer in words.
     fn undo_last_file(&self) -> String {
         "There is no file change to undo.".into()
@@ -376,6 +382,15 @@ pub trait CoreAdapter: Send + Sync {
     /// Phones that use this PC, newest first.
     fn phones(&self) -> Vec<agent_core::phones::Phone> {
         Vec::new()
+    }
+    /// What went to and from the phone.
+    #[cfg(feature = "core")]
+    fn files(&self) -> Option<&agent_core::files::FileDesk> {
+        None
+    }
+    /// Send a file to the phone, now or as soon as it is there.
+    fn send_to_phone(&self, _file: &std::path::Path) -> Result<String, String> {
+        Err("Files go only from the real app.".into())
     }
     /// Shut one phone out; the pairing code changes.
     fn remove_phone(&self, _id: &str) -> Result<String, String> {
@@ -753,7 +768,7 @@ impl CoreAdapter for MockAdapter {
         // dispatcher governs the real app (same command mapping).
         let perm_id = match req.name.as_str() {
             "open_app" | "open_folder" | "open_url" | "search_file"
-            | "open_task_manager" | "open_settings" | "create_folder"
+            | "open_task_manager" | "open_settings" | "create_folder" | "create_file"
             | "zip_path" | "rename_path" | "show_desktop" => Some("open_apps"),
             "send_file" => Some("files"),
             "type_text" | "key_press" | "mouse_move" | "mouse_click"
@@ -820,7 +835,7 @@ impl CoreAdapter for MockAdapter {
             | "clipboard_set" | "clipboard_get" | "disk_space"
             | "battery_status" | "show_desktop" | "open_task_manager"
             | "open_settings" | "brightness" | "media_control"
-            | "create_folder" | "wifi_status" | "dark_mode" => {
+            | "create_folder" | "create_file" | "wifi_status" | "dark_mode" => {
                 let msg = format!("Done: {}.", req.name.replace('_', " "));
                 self.log(&mut st, &msg, "Built-in command.", "done");
                 CommandOutcome::Done { message: msg }

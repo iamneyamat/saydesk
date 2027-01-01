@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -13,6 +14,69 @@ import '../protocol.dart';
 import '../services/phone_files.dart';
 
 enum MoveState { offered, moving, done, failed }
+
+/// A file that is through, for the list.
+class PastFile {
+  const PastFile({
+    required this.name,
+    required this.size,
+    required this.toPc,
+    required this.when,
+    this.uri,
+  });
+
+  /// So many are kept.
+  static const most = 60;
+
+  final String name;
+  final int size;
+  final bool toPc;
+  final DateTime when;
+
+  /// Where it is on this phone; only for files of the PC.
+  final String? uri;
+
+  bool get canOpen => uri != null;
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'size': size,
+    'toPc': toPc,
+    'when': when.millisecondsSinceEpoch,
+    'uri': ?uri,
+  };
+
+  static PastFile? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final (name, size, at, uri) = (
+      raw['name'],
+      raw['size'],
+      raw['when'],
+      raw['uri'],
+    );
+    if (name is! String || size is! int || at is! int) return null;
+    return PastFile(
+      name: name,
+      size: size,
+      toPc: raw['toPc'] == true,
+      when: DateTime.fromMillisecondsSinceEpoch(at),
+      uri: uri is String ? uri : null,
+    );
+  }
+
+  static List<PastFile> listFrom(String? saved) {
+    if (saved == null) return const [];
+    try {
+      final raw = jsonDecode(saved);
+      return [
+        if (raw is List)
+          for (final one in raw.take(most)) ?fromJson(one),
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+}
 
 class FileMove {
   FileMove._({
@@ -46,6 +110,8 @@ class FileMove {
   /// Why it failed, in the PC's words.
   String message = '';
 
+  /// The other side knows of it.
+  bool _begun = false;
   bool _busy = false;
   final Map<int, Uint8List> _early = {};
 
@@ -61,13 +127,18 @@ class FileTransfers {
     required this.onChange,
     required this.onOver,
     this.slowly = _never,
+    this.takes = _asks,
   });
 
   static bool _never() => false;
+  static bool _asks(FileMove _) => false;
   static const largest = 4 * 1024 * 1024 * 1024;
 
   /// Pieces under way at once.
   static const _window = 4;
+
+  /// Files under way at once, each way; the others wait their turn.
+  static const _atOnce = 3;
 
   final PhoneFiles files;
   final bool Function(Map<String, Object?> message) send;
@@ -77,6 +148,13 @@ class FileTransfers {
 
   /// The relay counts messages; stay well below its limit.
   final bool Function() slowly;
+
+  /// May this file of the PC come in without a question?
+  final bool Function(FileMove move) takes;
+
+  /// Files of the PC that are here already. The PC offers one again when
+  /// it did not hear that it arrived.
+  final Set<int> _got = {};
 
   final List<FileMove> _moves = [];
   final Random _random = Random.secure();
@@ -104,9 +182,27 @@ class FileTransfers {
       key: '$id-${_random.nextInt(0x7fffffff)}',
     );
     _moves.add(move);
-    _announce(move);
+    _next();
     onChange();
     return true;
+  }
+
+  /// Begin those whose turn it is.
+  void _next() {
+    int busy({required bool toPc}) => _moves
+        .where((m) => m.toPc == toPc && m._begun && !m.isOver)
+        .length;
+    for (final move in List.of(_moves)) {
+      if (move._begun || move.isOver || busy(toPc: move.toPc) >= _atOnce) {
+        continue;
+      }
+      if (move.toPc) {
+        move._begun = true;
+        _announce(move);
+      } else if (takes(move)) {
+        unawaited(accept(move));
+      }
+    }
   }
 
   void _announce(FileMove move) => send(
@@ -122,7 +218,9 @@ class FileTransfers {
   /// Take the file the PC offers.
   Future<void> accept(FileMove move) async {
     if (move.state != MoveState.offered) return;
-    move.state = MoveState.moving;
+    move
+      ..state = MoveState.moving
+      .._begun = true;
     onChange();
     move.uri = await files.create(move.name);
     if (move.state != MoveState.moving) return;
@@ -143,6 +241,7 @@ class FileTransfers {
     if (!move.isOver) send(PhoneMessages.file('file_cancel', move.id));
     move.state = MoveState.failed;
     _tidy(move, keep: false);
+    _next();
     onChange();
   }
 
@@ -153,17 +252,23 @@ class FileTransfers {
 
   void onNews(FileNews news) {
     if (news.kind == 'file_offer') {
-      if (_moves.any((m) => !m.toPc && m.id == news.id)) return;
-      _moves.add(
-        FileMove._(
-          id: news.id,
-          name: news.name,
-          size: news.size,
-          toPc: false,
-          state: MoveState.offered,
-        ),
+      if (_got.contains(news.id)) {
+        send(PhoneMessages.file('file_got', news.id));
+        return;
+      }
+      if (_moves.any((m) => !m.toPc && !m.isOver && m.id == news.id)) return;
+      final move = FileMove._(
+        id: news.id,
+        name: news.name,
+        size: news.size,
+        toPc: false,
+        state: MoveState.offered,
       );
+      _moves
+        ..removeWhere((m) => !m.toPc && m.id == news.id)
+        ..add(move);
       onChange();
+      _next();
       return;
     }
     final move = _find(news.id);
@@ -180,6 +285,7 @@ class FileTransfers {
           ..state = MoveState.done;
         _tidy(move, keep: true);
         onOver(move);
+        _next();
         onChange();
       case 'file_failed':
         move.message = news.message;
@@ -267,8 +373,10 @@ class FileTransfers {
       return;
     }
     move.state = MoveState.done;
+    _got.add(move.id);
     send(PhoneMessages.file('file_got', move.id));
     onOver(move);
+    _next();
     onChange();
   }
 
@@ -277,6 +385,7 @@ class FileTransfers {
     move.state = MoveState.failed;
     _tidy(move, keep: false);
     onOver(move);
+    _next();
     onChange();
   }
 
@@ -297,7 +406,7 @@ class FileTransfers {
   /// The PC is back: go on with everything that was under way.
   void connected() {
     for (final move in _moves) {
-      if (move.state != MoveState.moving) continue;
+      if (move.state != MoveState.moving || !move._begun) continue;
       move._early.clear();
       move.ahead = move.safe;
       if (move.toPc) {
@@ -306,11 +415,13 @@ class FileTransfers {
         _ask(move);
       }
     }
+    _next();
   }
 
   /// Forget everything (this PC is removed).
   void clear() {
-    for (final move in List.of(_moves)) {
+    // Those that wait go first, so none of them begins now.
+    for (final move in List.of(_moves.reversed)) {
       cancel(move);
     }
     _moves.clear();

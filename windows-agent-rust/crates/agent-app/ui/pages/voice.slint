@@ -50,11 +50,31 @@ export component TalkBox inherits HorizontalLayout {
     }
 }
 
+// The key is there, but somebody else listens. One press settles it.
+export component GeminiVoiceCard inherits Card {
+    urgent: true;
+    Text {
+        text: @tr("Who should listen to you?");
+        color: Theme.text;
+        font-size: Brand.t-heading;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Hint { text: @tr("Gemini is connected, but a small model on this PC listens. It misses many words. Gemini understands Bangla and English far better. Your voice then goes to Google while you talk."); }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PrimaryButton { text: @tr("Let Gemini listen"); clicked => { Desk.answer-gemini-voice(true); } }
+        GhostButton { text: @tr("Keep it on this PC"); clicked => { Desk.answer-gemini-voice(false); } }
+    }
+}
+
 export component VoicePage inherits Page {
     property <bool> local: Desk.voice-engine != "Gemini Live";
     property <bool> whisper-bengali: Desk.voice-engine == "Whisper Bengali";
     title: @tr("Voice");
     Card { TalkBox { } }
+    if Desk.offer-gemini-voice: GeminiVoiceCard { }
     if !root.local && !Desk.gemini-saved: SettingRow {
         title: @tr("Live voice needs a Gemini key");
         desc: @tr("It is free to get. Or let this PC listen by itself, further down.");
@@ -155,6 +175,39 @@ export component VoicePage inherits Page {
         }
     }
     Section {
+        title: @tr("Call it by name");
+        if !Desk.hears-ahead: SettingRow {
+            title: @tr("Come when I say \"Hey SayDesk\"");
+            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
+            GhostButton {
+                text: Desk.installing-speech ? @tr("Downloading…") : @tr("Download, 141 MB");
+                enabled: !Desk.installing-speech && !Desk.live-on;
+                clicked => { Desk.install-speech("Whisper Base"); }
+            }
+        }
+        if Desk.hears-ahead: ToggleRow {
+            title: @tr("Come when I say \"Hey SayDesk\"");
+            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
+            checked <=> Desk.hey-on;
+            toggled(on) => { Desk.set-hey(on); }
+        }
+        if Desk.hears-ahead && (Desk.hey-on || Desk.hey-teaching): SettingRow {
+            title: Desk.hey-taught ? @tr("It knows your voice") : @tr("Does it not come? Teach it your voice");
+            desc: @tr("Say \"Hey SayDesk\" three times. That is all.");
+            HorizontalLayout {
+                spacing: 12px;
+                if Desk.hey-taught && !Desk.hey-teaching: TextButton { y: 4px; text: @tr("Forget it"); clicked => { Desk.forget-hey(); } }
+                GhostButton {
+                    text: Desk.hey-teaching ? @tr("Listening…") : Desk.hey-taught ? @tr("Teach again") : @tr("Teach it");
+                    enabled: !Desk.hey-teaching && !Desk.live-on;
+                    clicked => { Desk.teach-hey(); }
+                }
+            }
+        }
+        if Desk.hears-ahead && Desk.hey-problem != "": Hint { text: Words.say(Desk.hey-problem); color: Theme.warning; }
+        if Desk.hears-ahead && (Desk.hey-on || Desk.hey-teaching) && Desk.hey-problem == "" && Desk.hey-heard != "": Hint { text: Words.say(Desk.hey-heard); }
+    }
+    Section {
         title: @tr("How it answers");
         SettingRow {
             title: @tr("Answers");
@@ -200,36 +253,10 @@ export component VoicePage inherits Page {
     }
     Section {
         title: @tr("Talk from any app");
-        desc: @tr("Press these keys once to start and once to stop, or hold them while you speak.");
-        HorizontalLayout {
-            spacing: 8px;
-            Field {
-                text <=> Desk.hotkey-text;
-                placeholder-text: "Ctrl+Shift+Space";
-                width: 240px;
-                accepted(text) => { Desk.hotkey-save(text); }
-            }
-            GhostButton {
-                text: @tr("Save");
-                clicked => { Desk.hotkey-save(Desk.hotkey-text); }
-            }
-            Rectangle { }
-        }
-        if Desk.hotkey-status != "": Hint { text: Words.say(Desk.hotkey-status); }
-        if Desk.hears-ahead: ToggleRow {
-            title: @tr("Come when I say \"Hey SayDesk\"");
-            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
-            checked <=> Desk.hey-on;
-            toggled(on) => { Desk.set-hey(on); }
-        }
-        if !Desk.hears-ahead: SettingRow {
-            title: @tr("Come when I say \"Hey SayDesk\"");
-            desc: @tr("The microphone stays on, but nothing leaves this PC until you say the name.");
-            GhostButton {
-                text: Desk.installing-speech ? @tr("Downloading…") : @tr("Download, 141 MB");
-                enabled: !Desk.installing-speech && !Desk.live-on;
-                clicked => { Desk.install-speech("Whisper Base"); }
-            }
+        SettingRow {
+            title: @tr("Shortcut: {}", Desk.hotkey-text);
+            desc: @tr("Press it once to start and once to stop, or hold it while you speak.");
+            GhostButton { text: @tr("Change"); clicked => { Desk.settings-tab = 0; Desk.page = 7; } }
         }
     }
 }

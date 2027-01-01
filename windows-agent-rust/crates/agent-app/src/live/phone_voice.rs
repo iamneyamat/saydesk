@@ -14,8 +14,10 @@
 //! (cap 2 fps): reply audio alone is 1500 msgs/min and the relay cap
 //! is 1800/min/socket, so 2 fps screen (120/min) stays under it.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::adapter::{CoreAdapter, PhoneAudioFrame};
 use crate::providers::secret_store::KEY_GEMINI;
@@ -87,9 +89,109 @@ pub trait VoiceDownlink: Send + Sync {
     fn set_voice_active(&self, active: bool);
 }
 
+/// So much of the reply is on the phone before it is heard.
+const AHEAD: Duration = Duration::from_millis(700);
+
+enum Item {
+    Text(serde_json::Value),
+    Sound(Vec<i16>, bool),
+}
+
+/// The way to the phone. Gemini sends a reply much faster than it is
+/// spoken. Sent on at once it did not fit in the queue, and pieces were
+/// lost; over the internet it was more than the relay allows in a minute.
+/// So the sound goes at the speed of speech, a little ahead, and what
+/// belongs after it waits for it.
+struct Line {
+    downlink: Arc<dyn VoiceDownlink>,
+    session_id: u32,
+    queue: Mutex<VecDeque<Item>>,
+    bell: Condvar,
+    over: AtomicBool,
+    state: Mutex<Option<serde_json::Value>>,
+}
+
+impl Line {
+    fn open(downlink: Arc<dyn VoiceDownlink>, session_id: u32) -> Arc<Self> {
+        let line = Arc::new(Self {
+            downlink,
+            session_id,
+            queue: Mutex::default(),
+            bell: Condvar::new(),
+            over: AtomicBool::new(false),
+            state: Mutex::default(),
+        });
+        let sends = line.clone();
+        std::thread::spawn(move || sends.run());
+        line
+    }
+
+    fn run(&self) {
+        let mut number = 0;
+        // Everything up to here has been heard by then.
+        let mut heard_by = Instant::now();
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            let early = match queue.front() {
+                None if self.over.load(Ordering::SeqCst) => return,
+                None => Duration::from_secs(1),
+                Some(Item::Text(_)) => Duration::ZERO,
+                Some(Item::Sound(..)) => heard_by.saturating_duration_since(Instant::now() + AHEAD),
+            };
+            if !early.is_zero() {
+                queue = self.bell.wait_timeout(queue, early).unwrap().0;
+                continue;
+            }
+            let item = queue.pop_front();
+            drop(queue);
+            match item {
+                Some(Item::Text(text)) => self.downlink.send_text(text.to_string()),
+                Some(Item::Sound(pcm, last)) => {
+                    let flags = last as u8;
+                    self.downlink.send_binary(encode_frame(KIND_REPLY, flags, number, self.session_id, &pcm));
+                    number += 1;
+                    heard_by = heard_by.max(Instant::now()) + Duration::from_millis(40);
+                }
+                None => {}
+            }
+            queue = self.queue.lock().unwrap();
+        }
+    }
+
+    fn put(&self, item: Item) {
+        self.queue.lock().unwrap().push_back(item);
+        self.bell.notify_all();
+    }
+
+    /// A state is told once, not again with every piece of sound.
+    fn state(&self, state: &str, message: Option<&str>) {
+        let mut v = serde_json::json!({ "type": "voice_state", "sessionId": self.session_id, "state": state });
+        if let Some(m) = message {
+            v["message"] = serde_json::json!(m);
+        }
+        let mut last = self.state.lock().unwrap();
+        if last.as_ref() != Some(&v) {
+            *last = Some(v.clone());
+            self.put(Item::Text(v));
+        }
+    }
+
+    /// Nobody wants to hear the rest.
+    fn hush(&self) {
+        self.queue.lock().unwrap().retain(|item| matches!(item, Item::Text(_)));
+        self.bell.notify_all();
+    }
+
+    fn close(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.bell.notify_all();
+    }
+}
+
 struct BridgeSession {
     id: u32,
     handle: Arc<LiveSessionHandle>,
+    line: Arc<Line>,
 }
 
 pub struct PhoneVoiceBridge {
@@ -193,6 +295,7 @@ impl PhoneVoiceBridge {
     pub fn on_disconnect(&self) {
         if let Some(s) = self.session.lock().unwrap().take() {
             s.handle.stop();
+            s.line.hush();
         }
         self.downlink.set_voice_active(false);
     }
@@ -207,6 +310,7 @@ impl PhoneVoiceBridge {
         };
         if let Some(s) = taken {
             s.handle.stop();
+            s.line.hush();
             self.downlink.set_voice_active(false);
             if reply_ended {
                 self.send_state(session_id, "ended", None);
@@ -218,6 +322,7 @@ impl PhoneVoiceBridge {
         // One session per phone connection: a second start replaces it.
         if let Some(old) = self.session.lock().unwrap().take() {
             old.handle.stop();
+            old.line.hush();
         }
         if session_id == 0 {
             self.send_error(
@@ -248,32 +353,29 @@ impl PhoneVoiceBridge {
         self.downlink.set_voice_active(true);
         let bridge = self.clone();
         let ready = Arc::new(AtomicBool::new(false));
-        let reply_seq = Arc::new(AtomicU32::new(0));
+        let line = Line::open(self.downlink.clone(), session_id);
+        let to_phone = line.clone();
         let reply_buffer: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
         let user_text: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
         let assistant_text: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
         let last_status: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
 
         let on_event: super::EventFn = Arc::new(move |event: LiveEvent| {
+            let line = &to_phone;
             match event {
                 LiveEvent::Ready => {
                     ready.store(true, Ordering::SeqCst);
-                    bridge.send_json(serde_json::json!({
+                    line.put(Item::Text(serde_json::json!({
                         "type": "voice_ready",
                         "sessionId": session_id,
-                    }));
-                    bridge.send_state(session_id, "listening", None);
+                    })));
+                    line.state("listening", None);
                 }
                 LiveEvent::State(state) => match state {
                     LiveState::Stopped => {
                         // Flush any partial reply chunk + transcripts.
-                        flush_reply(&bridge, session_id, &reply_seq, &reply_buffer, true);
-                        flush_transcripts(
-                            &bridge,
-                            session_id,
-                            &user_text,
-                            &assistant_text,
-                        );
+                        flush_reply(line, &reply_buffer);
+                        flush_transcripts(line, &user_text, &assistant_text);
                         let status = last_status.lock().unwrap().clone();
                         let still_current = bridge
                             .session
@@ -286,8 +388,7 @@ impl PhoneVoiceBridge {
                             *bridge.session.lock().unwrap() = None;
                             bridge.downlink.set_voice_active(false);
                             if ready.load(Ordering::SeqCst) {
-                                bridge.send_state(
-                                    session_id,
+                                line.state(
                                     "ended",
                                     if status.is_empty() {
                                         None
@@ -306,37 +407,31 @@ impl PhoneVoiceBridge {
                                 );
                             }
                         }
+                        line.close();
                     }
                     // Phone protocol states are fixed
                     // (listening|thinking|speaking|ended); Connecting
                     // rides as thinking with a clear message.
-                    LiveState::Connecting => bridge.send_state(
-                        session_id,
+                    LiveState::Connecting => line.state(
                         "thinking",
                         Some("Connecting to Gemini Live..."),
                     ),
                     LiveState::Listening => {
-                        flush_reply(&bridge, session_id, &reply_seq, &reply_buffer, true);
-                        flush_transcripts(
-                            &bridge,
-                            session_id,
-                            &user_text,
-                            &assistant_text,
-                        );
+                        flush_reply(line, &reply_buffer);
+                        flush_transcripts(line, &user_text, &assistant_text);
                         if ready.load(Ordering::SeqCst) {
-                            bridge.send_state(session_id, "listening", None);
+                            line.state("listening", None);
                         }
                     }
                     LiveState::Thinking => {
-                        bridge.send_state(session_id, "thinking", None)
+                        line.state("thinking", None)
                     }
-                    LiveState::Working => bridge.send_state(
-                        session_id,
+                    LiveState::Working => line.state(
                         "thinking",
                         Some("Working on it"),
                     ),
                     LiveState::Speaking => {
-                        bridge.send_state(session_id, "speaking", None)
+                        line.state("speaking", None)
                     }
                 },
                 LiveEvent::UserText(t) => {
@@ -351,18 +446,12 @@ impl PhoneVoiceBridge {
                     while buf.len() >= REPLY_SAMPLES_40MS {
                         let chunk: Vec<i16> =
                             buf.drain(..REPLY_SAMPLES_40MS).collect();
-                        let seq = reply_seq.fetch_add(1, Ordering::SeqCst);
-                        bridge.downlink.send_binary(encode_frame(
-                            KIND_REPLY,
-                            0,
-                            seq,
-                            session_id,
-                            &chunk,
-                        ));
+                        line.put(Item::Sound(chunk, false));
                     }
                 }
                 LiveEvent::Flush => {
                     reply_buffer.lock().unwrap().clear();
+                    line.hush();
                     bridge.send_json(serde_json::json!({
                         "type": "voice_flush",
                         "sessionId": session_id,
@@ -373,7 +462,7 @@ impl PhoneVoiceBridge {
                 }
                 // "Yes" can be said on the phone too.
                 LiveEvent::ConfirmationNeeded { prompt } => {
-                    bridge.send_state(session_id, "listening", Some(&prompt));
+                    line.state("listening", Some(&prompt));
                 }
                 LiveEvent::ConfirmationDone
                 | LiveEvent::Level(_)
@@ -390,22 +479,18 @@ impl PhoneVoiceBridge {
             false, // phone mic, not PC mic
             // The reply plays on the phone, or is only written there.
             msg["quiet"].as_bool().unwrap_or(false),
+            None,
             on_event,
         );
         *self.session.lock().unwrap() = Some(BridgeSession {
             id: session_id,
             handle,
+            line,
         });
     }
 }
 
-fn flush_reply(
-    bridge: &Arc<PhoneVoiceBridge>,
-    session_id: u32,
-    reply_seq: &Arc<AtomicU32>,
-    reply_buffer: &Arc<Mutex<Vec<i16>>>,
-    end_of_turn: bool,
-) {
+fn flush_reply(line: &Line, reply_buffer: &Mutex<Vec<i16>>) {
     let chunk: Vec<i16> = reply_buffer.lock().unwrap().drain(..).collect();
     if chunk.is_empty() {
         return;
@@ -415,33 +500,21 @@ fn flush_reply(
     if chunk.len() < REPLY_SAMPLES_40MS {
         chunk.resize(REPLY_SAMPLES_40MS, 0);
     }
-    let seq = reply_seq.fetch_add(1, Ordering::SeqCst);
-    bridge.downlink.send_binary(encode_frame(
-        KIND_REPLY,
-        if end_of_turn { 1 } else { 0 },
-        seq,
-        session_id,
-        &chunk,
-    ));
+    line.put(Item::Sound(chunk, true));
 }
 
-fn flush_transcripts(
-    bridge: &Arc<PhoneVoiceBridge>,
-    session_id: u32,
-    user_text: &Arc<Mutex<String>>,
-    assistant_text: &Arc<Mutex<String>>,
-) {
+fn flush_transcripts(line: &Line, user_text: &Mutex<String>, assistant_text: &Mutex<String>) {
     for (role, buf) in [("user", user_text), ("assistant", assistant_text)] {
         let text = std::mem::take(&mut *buf.lock().unwrap());
         let text = text.trim();
         if !text.is_empty() {
-            bridge.send_json(serde_json::json!({
+            line.put(Item::Text(serde_json::json!({
                 "type": "voice_transcript",
-                "sessionId": session_id,
+                "sessionId": line.session_id,
                 "role": role,
                 "text": text,
                 "final": true,
-            }));
+            })));
         }
     }
 }
@@ -477,6 +550,63 @@ mod tests {
         let reply = encode_frame(KIND_REPLY, 1, 0, 1, &vec![0; REPLY_SAMPLES_40MS]);
         assert_eq!(reply.len(), 16 + 1920);
         assert_eq!(reply[5], 1);
+    }
+
+    #[derive(Default)]
+    struct Phone {
+        got: Mutex<Vec<(Instant, String)>>,
+    }
+
+    impl VoiceDownlink for Phone {
+        fn send_text(&self, json: String) {
+            let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let what = v["state"].as_str().unwrap_or(v["type"].as_str().unwrap()).to_string();
+            self.got.lock().unwrap().push((Instant::now(), what));
+        }
+        fn send_binary(&self, frame: Vec<u8>) {
+            let frame = decode_frame(&frame).unwrap();
+            self.got.lock().unwrap().push((Instant::now(), format!("sound {}", frame.seq)));
+        }
+        fn set_voice_active(&self, _: bool) {}
+    }
+
+    /// Two seconds of reply come at once. The phone gets them at the
+    /// speed of speech, all of them, and "listening" comes after them.
+    #[test]
+    fn the_phone_gets_the_reply_at_the_speed_of_speech() {
+        let phone = Arc::new(Phone::default());
+        let line = Line::open(phone.clone(), 5);
+        let began = Instant::now();
+        for _ in 0..50 {
+            line.state("speaking", None);
+            line.put(Item::Sound(vec![1; REPLY_SAMPLES_40MS], false));
+        }
+        line.state("listening", None);
+        line.close();
+        std::thread::sleep(Duration::from_millis(1_800));
+        let got = phone.got.lock().unwrap();
+        let names: Vec<&str> = got.iter().map(|(_, what)| what.as_str()).collect();
+        assert_eq!(names.len(), 52, "a state is told once: {names:?}");
+        assert_eq!((names[0], names[1], names[50], names[51]), ("speaking", "sound 0", "sound 49", "listening"));
+        let early = got.iter().filter(|(at, _)| *at - began < Duration::from_millis(100)).count();
+        assert!((15..=25).contains(&early), "{early} at once");
+        assert!(got[51].0 - began > Duration::from_millis(1_100));
+    }
+
+    #[test]
+    fn after_an_interruption_the_rest_is_not_sent() {
+        let phone = Arc::new(Phone::default());
+        let line = Line::open(phone.clone(), 5);
+        for _ in 0..50 {
+            line.put(Item::Sound(vec![1; REPLY_SAMPLES_40MS], false));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        line.hush();
+        line.state("listening", None);
+        std::thread::sleep(Duration::from_millis(1_500));
+        let got = phone.got.lock().unwrap();
+        assert!(got.len() < 25, "{}", got.len());
+        assert_eq!(got.last().unwrap().1, "listening");
     }
 
     #[test]

@@ -26,14 +26,19 @@ class PhoneFile {
       size: size,
     );
   }
+
+  static List<PhoneFile> listFrom(Object? raw) => [
+    if (raw is List)
+      for (final one in raw) ?from(one),
+  ];
 }
 
 /// How the app was opened: with something shared to it, or by a button
 /// of the home-screen widget.
 class Opened {
-  const Opened({this.file, this.text, this.open, this.button});
+  const Opened({this.files = const [], this.text, this.open, this.button});
 
-  final PhoneFile? file;
+  final List<PhoneFile> files;
   final String? text;
 
   /// "talk" or "screen".
@@ -46,12 +51,12 @@ class Opened {
     if (raw is! Map) return null;
     String? word(String key) => raw[key] is String ? raw[key] as String : null;
     final opened = Opened(
-      file: PhoneFile.from(raw['file']),
+      files: PhoneFile.listFrom(raw['files']),
       text: word('text'),
       open: word('open'),
       button: word('button'),
     );
-    return opened.file == null &&
+    return opened.files.isEmpty &&
             opened.text == null &&
             opened.open == null &&
             opened.button == null
@@ -83,8 +88,8 @@ class PhoneFiles {
     if (opened != null) onOpened?.call(opened);
   }
 
-  Future<PhoneFile?> pick() async =>
-      PhoneFile.from(await _call<Object>('pick'));
+  Future<List<PhoneFile>> pick() async =>
+      PhoneFile.listFrom(await _call<Object>('pick'));
 
   /// Null when the file cannot be read any more.
   Future<Uint8List?> read(String uri, int offset, int length) =>

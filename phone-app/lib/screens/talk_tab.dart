@@ -10,6 +10,7 @@ import '../state/own_buttons.dart';
 import '../theme/app_theme.dart';
 import '../widgets/brand_widgets.dart';
 import 'commands_page.dart';
+import 'files_page.dart';
 import 'own_buttons_page.dart';
 
 class TalkTab extends StatefulWidget {
@@ -262,9 +263,13 @@ class _TalkTabState extends State<TalkTab> {
               SizedBox(
                 height: 56,
                 child: IconButton(
-                  tooltip: s.sendFile,
+                  tooltip: s.files,
                   icon: Icon(Icons.attach_file, color: c.dim),
-                  onPressed: () async => _say(await _c.pickAndSendFile()),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => FilesPage(controller: _c),
+                    ),
+                  ),
                 ),
               ),
               Expanded(

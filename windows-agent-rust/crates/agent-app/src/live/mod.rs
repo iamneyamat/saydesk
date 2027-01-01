@@ -30,6 +30,8 @@ mod ahead;
 pub mod called;
 mod ear;
 mod early;
+mod honest;
+mod own_voice;
 mod state;
 pub mod audio;
 pub mod phone_voice;
@@ -64,8 +66,11 @@ const WARN_BEFORE: Duration = Duration::from_secs(60);
 const SIGN_OF_LIFE: Duration = Duration::from_secs(90);
 /// So much quiet ends a short command that is complete.
 const SHORT_QUIET: Duration = Duration::from_millis(300);
-/// While SayDesk talks, softer sounds are what is left of its echo.
-const OVER_ITSELF: f32 = 0.008;
+/// SayDesk's own voice comes back to the microphone for so long after
+/// its last word: the speaker and the room, or the phone and the way
+/// there and back.
+const LATE_HERE: Duration = Duration::from_millis(450);
+const LATE_ON_PHONE: Duration = Duration::from_millis(1_400);
 pub use crate::adapter::DEFAULT_VOICE;
 /// After the main model turned a session away (its free limit is
 /// used up), start with the backup one for this long.
@@ -82,6 +87,8 @@ pub struct Replies {
 
 use ear::Ear;
 use early::HeadStart;
+use honest::Honest;
+use own_voice::OwnVoice;
 pub use ahead::Listener;
 pub use state::LiveState;
 
@@ -335,14 +342,53 @@ const ANSWER_WAIT: Duration = Duration::from_secs(12);
 /// The same when no word was heard at all.
 const NO_WORDS_WAIT: Duration = Duration::from_secs(5);
 
-/// The room still rings a little after the speaker goes quiet.
-const ROOM_ECHO: Duration = Duration::from_millis(300);
-
 /// Words said before Gemini is ready. The newest are kept.
 fn keep_early(early: &mut Vec<i16>, pcm: &[i16]) {
     early.extend_from_slice(pcm);
     if early.len() > EARLY_SPEECH_SAMPLES {
         early.drain(..early.len() - EARLY_SPEECH_SAMPLES);
+    }
+}
+
+/// The sound from "Hey SayDesk" until the next one listens. The
+/// microphone that heard the name fills it until somebody takes it.
+pub struct Overture {
+    sound: Arc<Mutex<Vec<i16>>>,
+    taken: Arc<AtomicBool>,
+}
+
+/// The other end of it.
+pub struct Keeper {
+    sound: Arc<Mutex<Vec<i16>>>,
+    taken: Arc<AtomicBool>,
+}
+
+impl Overture {
+    pub fn new(first: Vec<i16>) -> (Self, Keeper) {
+        let (sound, taken) = (Arc::new(Mutex::new(first)), Arc::new(AtomicBool::new(false)));
+        (Self { sound: sound.clone(), taken: taken.clone() }, Keeper { sound, taken })
+    }
+    /// All of it. Call this when the own microphone is open.
+    pub fn take(self) -> Vec<i16> {
+        std::mem::take(&mut self.sound.lock().unwrap())
+    }
+}
+
+impl Drop for Overture {
+    fn drop(&mut self) {
+        self.taken.store(true, Ordering::Release);
+    }
+}
+
+impl Keeper {
+    /// Until it was taken, and never longer than somebody waits.
+    pub fn keep(self, mic: &Receiver<audio::MicChunk>) {
+        let until = Instant::now() + Duration::from_secs(12);
+        while !self.taken.load(Ordering::Acquire) && Instant::now() < until {
+            if let Ok(part) = mic.recv_timeout(Duration::from_millis(50)) {
+                keep_early(&mut self.sound.lock().unwrap(), &part);
+            }
+        }
     }
 }
 
@@ -352,6 +398,8 @@ struct Early {
     /// Google's name for this talk. With it the next connection goes on
     /// where the last one was cut.
     session: Option<String>,
+    /// Who asked for what, also over a new connection.
+    honest: Honest,
     /// The speech model on this PC, listening along.
     ahead: Option<ahead::Ahead>,
     words: Vec<i16>,
@@ -508,6 +556,7 @@ pub fn start_session(
     adapter: Arc<dyn CoreAdapter>,
     use_pc_mic: bool,
     quiet: bool,
+    head: Option<Overture>,
     on_event: EventFn,
 ) -> Arc<LiveSessionHandle> {
     let on_event = logged(if use_pc_mic { "pc" } else { "phone" }, on_event);
@@ -524,13 +573,28 @@ pub fn start_session(
         gate: gate.clone(),
     });
     std::thread::spawn(move || {
-        run_session(api_key, adapter, use_pc_mic, Replies { on_pc: use_pc_mic && !quiet, quiet }, on_event, stop, hold, interrupt, phone_rx, gate);
+        run_session(api_key, adapter, use_pc_mic, Replies { on_pc: use_pc_mic && !quiet, quiet }, head, on_event, stop, hold, interrupt, phone_rx, gate);
     });
     handle
 }
 
+/// The names of the apps the user connected. Gemini hears a name it was
+/// told far better than one it never met.
+fn app_names() -> String {
+    #[cfg(all(feature = "core", not(test)))]
+    return agent_core::my_apps::names();
+    #[cfg(any(not(feature = "core"), test))]
+    std::env::var("SAYDESK_MY_APPS").unwrap_or_default()
+}
+
 fn setup_message(model: &str, voice: &str, quiet: bool, own_rules: &str, session: Option<&str>) -> String {
     let mut instruction = tools::SYSTEM_INSTRUCTION.to_string();
+    let apps = app_names();
+    if !apps.is_empty() {
+        instruction.push_str("\n\nApps the user works with; a word that sounds like one of them means it: ");
+        instruction.push_str(&apps);
+        instruction.push('.');
+    }
     if quiet {
         instruction.push_str(tools::QUIET_INSTRUCTION);
     }
@@ -562,16 +626,36 @@ fn setup_message(model: &str, voice: &str, quiet: bool, own_rules: &str, session
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
             "realtimeInputConfig": {
-                // Google waits about 800 ms by itself. 500 is the
-                // shortest it advises: less cuts sentences in two.
+                // The end of a sentence is found here (see pause_for).
+                // With a short limit Google cut a command of twelve
+                // steps in six pieces and began on the first one.
                 "automaticActivityDetection": {
                     "disabled": false,
-                    "silenceDurationMs": 500
+                    "silenceDurationMs": GOOGLE_WAITS_MS
                 }
             }
         }
     })
     .to_string()
+}
+
+/// How long a pause may get before Google ends the sentence by itself.
+const GOOGLE_WAITS_MS: u64 = 5_000;
+
+/// How long a pause may get before the sentence counts as over. Who
+/// gives a short command wants it done at once; who explains a long job
+/// stops to think between its parts.
+fn pause_for(spoken: Duration, said: &str, key_down: bool) -> Duration {
+    if key_down {
+        return Duration::from_secs(120);
+    }
+    let pause = match spoken.as_millis() {
+        0..2_000 => 800,
+        2_000..5_000 => 1_200,
+        5_000..10_000 => 1_700,
+        _ => 2_200,
+    };
+    Duration::from_millis(if early::unfinished(said) { pause.max(1_500) } else { pause })
 }
 
 fn audio_message(pcm16k: &[i16]) -> String {
@@ -739,12 +823,21 @@ fn tool_response_message(id: &str, name: &str, result: &str) -> String {
     serde_json::json!({ "toolResponse": { "functionResponses": [response] } }).to_string()
 }
 
+/// Something only Gemini is told, in writing. It answers to it.
+fn note_message(note: &str) -> String {
+    serde_json::json!({
+        "clientContent": { "turns": [{ "role": "user", "parts": [{ "text": note }] }], "turnComplete": true }
+    })
+    .to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_session(
     api_key: String,
     adapter: Arc<dyn CoreAdapter>,
     use_pc_mic: bool,
     replies: Replies,
+    head: Option<Overture>,
     on_event: EventFn,
     stop: Arc<AtomicBool>,
     hold: Arc<HoldToTalk>,
@@ -784,8 +877,9 @@ fn run_session(
     let mut last_error = String::new();
     let mut early = Early {
         session: None,
+        honest: Honest::default(),
         ahead: crate::speech::quick_listener().map(ahead::Ahead::new),
-        words: Vec::new(),
+        words: head.map(Overture::take).unwrap_or_default(),
         again: 2,
     };
     let url = live_ws_url(&api_key);
@@ -978,7 +1072,22 @@ fn run_attempt(
     let mut head_start = HeadStart::default();
     // "Ask me before everything" also means: do not run ahead.
     let runs_ahead = adapter.settings().autonomy_level != "ask-every-action";
-    let echo_free = audio_io.as_ref().is_some_and(|io| io.echo_free());
+    // The answer is heard here or on the phone, and the microphone next
+    // to it hears it too.
+    let mut own = OwnVoice::new(if audio_io.is_some() { LATE_HERE } else { LATE_ON_PHONE });
+    let spoken = !replies.quiet && (replies.on_pc || audio_io.is_none());
+    let mut deaf = false;
+    // Gemini has begun an answer that is not over.
+    let mut answering = false;
+    // The rest of this answer is not wanted any more.
+    let mut hush = false;
+    // This turn answers to SayDesk's own voice.
+    let mut echo_turn = false;
+    let mut guess: Option<(String, serde_json::Value)> = None;
+    // Is there a voice in what waits for the connection?
+    // "Hey SayDesk" and what came with it belong to the same sentence.
+    let mut early_over = ear.hear(&early.words).ended;
+    let mut early_voice = early.words.chunks(3_200).any(|part| audio::level(part) > DeafCheck::VOICE_LEVEL);
     let mut ready = false;
     let mut last_level_sent = Instant::now();
     // Tools run on their own thread, one at a time. The socket
@@ -994,6 +1103,8 @@ fn run_attempt(
         std::collections::VecDeque::new();
     let mut recent_calls = std::collections::VecDeque::<String>::new();
     let mut user_turn_text = String::new();
+    // Long jobs in the user's own words, by the id of the call.
+    let mut in_full = std::collections::HashMap::<String, String>::new();
     // Hold-to-talk: closed = the key is up, end_sent = Gemini knows.
     let mut closed = false;
     let mut end_sent = false;
@@ -1003,9 +1114,6 @@ fn run_attempt(
     let mut heard_words = false;
     // A longer job reports back in a second turn of its own.
     let mut long_job = false;
-    // The PC speaker is talking until then. The microphone next to it
-    // hears that too, and Gemini would take it for the user.
-    let mut speaking_until: Option<Instant> = None;
     let screen = watch_screen(adapter);
     let mut last_picture: Option<Instant> = None;
     let mut told_it_sees = false;
@@ -1015,7 +1123,8 @@ fn run_attempt(
 
     loop {
         if interrupt.swap(false, Ordering::SeqCst) {
-            speaking_until = None;
+            own.stops(Instant::now());
+            hush = answering;
             if let Some(io) = &audio_io {
                 io.clear_playback();
             }
@@ -1031,7 +1140,8 @@ fn run_attempt(
             return AttemptOutcome::Finished;
         }
         let elapsed = started.elapsed();
-        if tool_busy || speaking_until.is_some_and(|end| Instant::now() < end) {
+        let talks = own.talks(Instant::now()) || audio_io.as_ref().is_some_and(|io| io.is_playing());
+        if tool_busy || talks {
             last_talk = Instant::now();
         }
         let left = STOP_WHEN_QUIET.saturating_sub(last_talk.elapsed());
@@ -1040,8 +1150,7 @@ fn run_attempt(
             finish("Nobody spoke for 10 minutes, so I stopped listening. Press Talk to begin again.");
             return AttemptOutcome::Finished;
         }
-        let quiet_now = !tool_busy && tool_queue.is_empty() && !ear.open()
-            && speaking_until.is_none_or(|end| Instant::now() > end);
+        let quiet_now = !tool_busy && tool_queue.is_empty() && !ear.open() && !talks;
         if leave_by.is_some_and(|by| quiet_now || Instant::now() > by) {
             let _ = socket.close(None);
             early.words = ear.rest();
@@ -1084,6 +1193,9 @@ fn run_attempt(
             last_talk = Instant::now();
             typed.after(&name, ran.ok);
             if id == EARLY_CALL {
+                if ran.ok {
+                    early.honest.helped();
+                }
                 // Google did not ask for this one yet.
                 head_start.finished(ran.ok, &ran.said);
                 if let Some(picture) = ran.picture {
@@ -1092,6 +1204,7 @@ fn run_attempt(
                 on_event(LiveEvent::State(if ear.open() { LiveState::Listening } else { LiveState::Thinking }));
                 continue;
             }
+            early.honest.ends(ran.ok);
             // What the screen looks like now goes before the result, so
             // the next step is chosen on the new picture.
             if let Some(picture) = ran.picture {
@@ -1120,8 +1233,14 @@ fn run_attempt(
                 ));
                 None
             });
-            if let Some((id, name, args)) = next {
+            if let Some((id, name, mut args)) = next {
                 tool_busy = true;
+                if id != EARLY_CALL {
+                    early.honest.begins(&name, &args);
+                }
+                if let Some(goal) = in_full.remove(&id) {
+                    args["goal"] = goal.into();
+                }
                 on_event(LiveEvent::State(LiveState::Working));
                 let adapter = adapter.clone();
                 let gate = gate.clone();
@@ -1141,8 +1260,9 @@ fn run_attempt(
             }
         }
 
-        // The screen goes before the words about it.
-        if ready && last_picture.is_none_or(|at| at.elapsed() >= PICTURE_EVERY) {
+        // The screen goes before the words about it. Not while SayDesk
+        // talks: a picture is large, and the reply would wait behind it.
+        if ready && (!talks || ear.open()) && last_picture.is_none_or(|at| at.elapsed() >= PICTURE_EVERY) {
             if let Some(picture) = screen.take() {
                 if !told_it_sees && !closed && !goes_on {
                     on_event(LiveEvent::Status(SEES_SCREEN.into()));
@@ -1163,7 +1283,8 @@ fn run_attempt(
             if let Some(io) = &audio_io {
                 io.clear_playback();
             }
-            speaking_until = None;
+            own.stops(Instant::now());
+            hush = answering;
             on_event(LiveEvent::State(if ready {
                 LiveState::Listening
             } else {
@@ -1172,57 +1293,70 @@ fn run_attempt(
         }
         let mut outgoing = Vec::new();
         let (mut began, mut ended) = (false, false);
-        while let Ok(mut chunk) = mic_rx.try_recv() {
-            if closed {
-                continue;
-            }
-            // Without echo cancellation SayDesk is deaf while it talks.
-            // With it, only what is louder than the rest of its own
-            // voice counts, and the user can talk over it.
-            if speaking_until.is_some_and(|end| Instant::now() < end + ROOM_ECHO)
-                && !(echo_free && audio::level(&chunk) > OVER_ITSELF)
-            {
-                chunk.fill(0);
-            }
+        let mut chunks: Vec<Vec<i16>> = mic_rx.try_iter().filter(|_| !closed).collect();
+        chunks.extend(phone_rx.try_iter().map(|frame| audio::resample(&frame.pcm16, frame.sample_rate, 16_000)));
+        for mut chunk in chunks {
             if last_level_sent.elapsed() > Duration::from_millis(80) {
                 last_level_sent = Instant::now();
                 on_event(LiveEvent::Level(audio::level(&chunk)));
             }
+            // While SayDesk talks nothing goes to Gemini but the voice
+            // of somebody who talks over it.
+            let now = Instant::now();
+            if own.talks(now) || audio_io.as_ref().is_some_and(|io| io.is_playing()) {
+                match own.over(&chunk, now) {
+                    Some(voice) => {
+                        own.stops(now);
+                        hush = answering;
+                        deaf = false;
+                        if let Some(io) = &audio_io {
+                            io.clear_playback();
+                        }
+                        on_event(LiveEvent::Flush);
+                        on_event(LiveEvent::State(LiveState::Listening));
+                        chunk = voice;
+                    }
+                    None => {
+                        deaf = true;
+                        chunk.fill(0);
+                    }
+                }
+            } else if std::mem::take(&mut deaf) {
+                let mut voice = own.rest(now);
+                voice.append(&mut chunk);
+                chunk = voice;
+            }
+            let key_down = !closed && crate::hotkey::is_down();
+            ear.wait_for(pause_for(ear.spoken(), &user_turn_text, key_down));
             let heard = ear.hear(&chunk);
             if ready {
                 outgoing.extend(heard.send);
                 (began, ended) = (began || heard.began, heard.ended);
             } else {
+                early_voice |= heard.began;
+                early_over = heard.ended || (early_over && !heard.began);
                 keep_early(&mut early.words, &chunk);
-            }
-        }
-        while let Ok(frame) = phone_rx.try_recv() {
-            let pcm = audio::resample(&frame.pcm16, frame.sample_rate, 16_000);
-            if last_level_sent.elapsed() > Duration::from_millis(80) {
-                last_level_sent = Instant::now();
-                on_event(LiveEvent::Level(audio::level(&pcm)));
-            }
-            let heard = ear.hear(&pcm);
-            if ready {
-                outgoing.extend(heard.send);
-                (began, ended) = (began || heard.began, heard.ended);
-            } else {
-                keep_early(&mut early.words, &pcm);
             }
         }
         if let Some(ahead) = &mut early.ahead {
             if began {
                 ahead.begin();
+                guess = None;
             }
             if runs_ahead && ear.open() && !head_start.busy() {
                 ahead.hear(&outgoing);
                 let step = ahead
                     .words()
                     .filter(|_| !tool_busy && tool_queue.is_empty() && !gate.is_waiting())
-                    .and_then(|said| early::first_step(&said, true))
-                    .filter(|step| head_start.begin(step));
-                if let Some((name, args)) = step {
-                    tool_queue.push_back((EARLY_CALL.into(), name, args));
+                    .and_then(|said| early::first_step(&said, true));
+                // A small model makes words of anything, but seldom the
+                // same ones twice.
+                if let Some(step) = step {
+                    if guess.as_ref() == Some(&step) && head_start.begin(&step) {
+                        tool_queue.push_back((EARLY_CALL.into(), step.0, step.1));
+                    } else {
+                        guess = Some(step);
+                    }
                 }
             }
         }
@@ -1231,8 +1365,13 @@ fn run_attempt(
             last_picture = None;
             last_talk = Instant::now();
         }
-        if let_go && !closed {
+        if let_go && !closed && ready {
             outgoing.extend(ear.rest());
+        }
+        if began || (let_go && !closed && !outgoing.is_empty() && !ear.open()) {
+            early.honest.voice(answering);
+        } else if !outgoing.is_empty() && ear.quiet_for() < SHORT_QUIET {
+            early.honest.goes_on(answering);
         }
         if !alive && ready && deaf_check.is_deaf() {
             early.again -= 1;
@@ -1274,7 +1413,7 @@ fn run_attempt(
                     tool_queue.push_back((EARLY_CALL.into(), name, args));
                 }
             }
-            if short_quiet && !let_go && early::complete(&user_turn_text) {
+            if short_quiet && !let_go && !crate::hotkey::is_down() && early::complete(&user_turn_text) {
                 ear.close();
                 ended = true;
                 on_event(LiveEvent::State(LiveState::Thinking));
@@ -1344,7 +1483,15 @@ fn run_attempt(
                     }
                     // Then what the user already said. All of it was
                     // kept, so nothing from before is sent twice.
-                    let _ = ear.rest();
+                    // With the key held it is meant for SayDesk, clear or not.
+                    if early_voice || closed {
+                        let _ = ear.rest();
+                        early.honest.voice(false);
+                    } else {
+                        // Somebody may just be beginning: the ear still has
+                        // that and sends it when it is sure.
+                        early.words.clear();
+                    }
                     for part in std::mem::take(&mut early.words).chunks(3_200) {
                         deaf_check.sent(part);
                         if socket
@@ -1353,6 +1500,10 @@ fn run_attempt(
                         {
                             break;
                         }
+                    }
+                    // A short command may be over before Gemini is there.
+                    if early_over && !closed {
+                        let _ = socket.send(tungstenite::Message::Text(AUDIO_STREAM_END.into()));
                     }
                     if closed {
                         on_event(LiveEvent::Status("One moment.".into()));
@@ -1430,6 +1581,11 @@ fn run_attempt(
                     alive = true;
                     deaf_check = DeafCheck::new();
                 }
+                // The user talked over it: what has not begun is not wanted.
+                if let Some(ids) = msg["toolCallCancellation"]["ids"].as_array() {
+                    tool_queue.retain(|(id, ..)| !ids.iter().any(|gone| gone == id.as_str()));
+                    continue;
+                }
                 if let Some(calls) = msg["toolCall"]["functionCalls"].as_array() {
                     heard_words = true;
                     for call in calls {
@@ -1443,6 +1599,13 @@ fn run_attempt(
                                     tool_response_message(&pending, &tool, "Cancelled by the user's updated instruction.").into(),
                                 ));
                             }
+                        }
+                        let waiting = tool_queue.iter().map(|(id, name, args)| (id != EARLY_CALL, name, args));
+                        if let Some(no) = early.honest.refuses(&name, &args, waiting) {
+                            let _ = socket.send(tungstenite::Message::Text(
+                                tool_response_message(&id, &name, no).into(),
+                            ));
+                            continue;
                         }
                         if tool_queue.len() >= 32 {
                             let _ = socket.send(tungstenite::Message::Text(
@@ -1465,11 +1628,16 @@ fn run_attempt(
                             continue;
                         }
                         long_job |= name == "do_task";
+                        if name == "do_task" {
+                            let goal = args["goal"].as_str().unwrap_or_default();
+                            in_full.insert(id.clone(), early::in_full(goal, &user_turn_text));
+                        }
                         tool_queue.push_back((id, name, args));
                     }
                     continue;
                 }
                 let content = &msg["serverContent"];
+                let mut note = None;
                 if let Some(t) = content["inputTranscription"]["text"].as_str() {
                     if !t.trim().is_empty() {
                         heard_words = true;
@@ -1477,6 +1645,18 @@ fn run_attempt(
                         last_talk = Instant::now();
                         typed.user_spoke();
                         user_turn_text.push_str(t);
+                        early.honest.hears(t);
+                        if !gate.is_waiting() && early.honest.hears_itself() {
+                            early.honest.was_echo();
+                            echo_turn = true;
+                            user_turn_text.clear();
+                            own.stops(Instant::now());
+                            if let Some(io) = &audio_io {
+                                io.clear_playback();
+                            }
+                            on_event(LiveEvent::Flush);
+                            continue;
+                        }
                         // Say-Allow: while a Yes/No question is
                         // waiting (live housekeeping gate, or the
                         // brain loop's desk/phone confirm), a short
@@ -1517,13 +1697,16 @@ fn run_attempt(
                     }
                 }
                 if let Some(t) = content["outputTranscription"]["text"].as_str() {
-                    if !t.trim().is_empty() {
+                    answering = true;
+                    if !t.trim().is_empty() && !hush && !echo_turn {
                         on_event(LiveEvent::AssistantText(t.to_string()));
+                        note = early.honest.says(t);
                     }
                 }
                 if content["interrupted"].as_bool() == Some(true) {
                     typed.turn_over();
-                    speaking_until = None;
+                    hush = false;
+                    own.stops(Instant::now());
                     if let Some(io) = &audio_io {
                         io.clear_playback();
                     }
@@ -1534,10 +1717,21 @@ fn run_attempt(
                         LiveState::Listening
                     }));
                 }
+                if let Some(note) = note {
+                    // Nobody has to hear what is not true.
+                    hush = true;
+                    own.stops(Instant::now());
+                    if let Some(io) = &audio_io {
+                        io.clear_playback();
+                    }
+                    on_event(LiveEvent::Flush);
+                    let _ = socket.send(tungstenite::Message::Text(note_message(note).into()));
+                }
                 if let Some(parts) = content["modelTurn"]["parts"].as_array() {
+                    answering = true;
                     for part in parts {
                         // Quiet: the same words are on the screen.
-                        if replies.quiet {
+                        if replies.quiet || hush || echo_turn {
                             continue;
                         }
                         if let Some(data) = part["inlineData"]["data"].as_str() {
@@ -1554,12 +1748,10 @@ fn run_attempt(
                                 // Settings: "Speak replies on this PC".
                                 // Phone sessions pass false: the reply
                                 // plays on the phone, not both places.
+                                if spoken {
+                                    own.says(&pcm, Instant::now());
+                                }
                                 if replies.on_pc {
-                                    let now = Instant::now();
-                                    speaking_until = Some(
-                                        speaking_until.map_or(now, |end| end.max(now))
-                                            + Duration::from_millis(pcm.len() as u64 / 24),
-                                    );
                                     if let Some(io) = &audio_io {
                                         io.play(&pcm);
                                     }
@@ -1568,7 +1760,24 @@ fn run_attempt(
                         }
                     }
                 }
+                if content["generationComplete"].as_bool() == Some(true) {
+                    hush = false;
+                    if let Some(io) = &audio_io {
+                        io.whole_reply();
+                    }
+                }
                 if content["turnComplete"].as_bool() == Some(true) {
+                    (answering, hush, echo_turn) = (false, false, false);
+                    if let Some(io) = &audio_io {
+                        io.whole_reply();
+                    }
+                    // It only takes a breath and works on.
+                    let works = content["interactionStatus"].as_str().is_some_and(|s| s.contains("IN_PROGRESS"));
+                    if let Some(note) = early.honest.turn_over(works) {
+                        last_news = Instant::now();
+                        let _ = socket.send(tungstenite::Message::Text(note_message(note).into()));
+                        continue;
+                    }
                     typed.turn_over();
                     user_turn_text.clear();
                     head_start.next_sentence();
@@ -1919,11 +2128,12 @@ fn run_tool(
             return (false, "Please say the whole job again.".into());
         }
         return match adapter.execute_goal_from(&goal, GoalSourceKind::DeskVoice) {
-            Ok(said) => (true, said),
+            Ok(said) => (true, with_offer(adapter, said)),
             Err(said) => (false, said),
         };
     }
     let (name, args) = tools::as_command(name, args);
+    let said = in_words(&name, &args);
     let outcome = adapter.dispatch_command(CommandRequest {
         name,
         args,
@@ -1938,7 +2148,36 @@ fn run_tool(
         }
         other => other,
     };
-    (matches!(outcome, CommandOutcome::Done { .. }), outcome.message().to_string())
+    let ok = matches!(outcome, CommandOutcome::Done { .. });
+    match said.filter(|_| ok) {
+        Some(said) => {
+            adapter.remember_command(&said);
+            (ok, with_offer(adapter, outcome.message().to_string()))
+        }
+        None => (ok, outcome.message().to_string()),
+    }
+}
+
+/// The tools that are a job of their own, as the user would say them.
+fn in_words(name: &str, args: &serde_json::Value) -> Option<String> {
+    let of = |key: &str| args[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+    match name {
+        "open_app" => of("name").map(|v| format!("open {v}")),
+        "open_url" => of("url").map(|v| format!("open {v}")),
+        "web_search" | "google_search" | "youtube_search" => of("query").map(|v| format!("search {v}")),
+        "draw_picture" => of("what").map(|v| format!("draw {v}")),
+        _ => None,
+    }
+}
+
+fn with_offer(adapter: &Arc<dyn CoreAdapter>, said: String) -> String {
+    match adapter.offers().first() {
+        Some(next) => format!(
+            "{said}\n(After this the user often wants: \"{next}\". If their request is finished, ask in a few words \
+             whether you should do that. Do it only after they say yes.)"
+        ),
+        None => said,
+    }
 }
 
 /// How a command went, and the screen after it.
@@ -2226,6 +2465,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_job_gets_longer_pauses_than_a_short_command() {
+        use super::*;
+        let pause = |ms, said| pause_for(Duration::from_millis(ms), said, false).as_millis();
+        assert!(pause(900, "volume up") <= 800);
+        assert!(pause(900, "নোটপ্যাড খোলো আর") >= 1_500);
+        assert!(pause(3_000, "") >= 1_000);
+        assert!(pause(15_000, "") >= 2_000);
+        assert!(pause(15_000, "") + 1_000 < GOOGLE_WAITS_MS as u128);
+        assert!(pause_for(Duration::from_secs(1), "", true) > Duration::from_secs(60));
+    }
+
+    #[test]
     fn voice_tools_become_commands() {
         use serde_json::json;
         let run = |name: &str, args| super::tools::as_command(name, args);
@@ -2315,8 +2566,8 @@ mod tests {
         let (mic, mic_rx) = channel();
         let (_phone, phone_rx) = channel();
         let hold = Arc::new(HoldToTalk::default());
-        for _ in 0..10 {
-            mic.send(vec![500i16; 1_600]).unwrap();
+        for part in super::ear::voice_like(1_000).chunks(1_600) {
+            mic.send(part.to_vec()).unwrap();
         }
         let key = hold.clone();
         let later = std::thread::spawn(move || {
@@ -2324,7 +2575,7 @@ mod tests {
             key.let_go.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(250));
             // The room after the key came up.
-            let _ = mic.send(vec![500i16; 1_600]);
+            let _ = mic.send(super::ear::voice_like(100));
             std::thread::sleep(Duration::from_millis(800));
         });
         let outcome = run_attempt(
@@ -2383,8 +2634,10 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let stopper = stop.clone();
         std::thread::spawn(move || {
-            for i in 0..tenths {
-                if mic.send(vec![if i < voice { 1_500i16 } else { 0 }; 1_600]).is_err() {
+            let mut sound = super::ear::voice_like(voice * 100);
+            sound.resize(tenths * 1_600, 0);
+            for part in sound.chunks(1_600) {
+                if mic.send(part.to_vec()).is_err() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -2443,7 +2696,7 @@ mod tests {
             ahead: Some(super::ahead::Ahead::new(std::sync::Arc::new(|_| Some("Open Notepad and".into())))),
             ..Default::default()
         };
-        let (_, events) = talk(&url, 25, 24, &mut early);
+        let (_, events) = talk(&url, 35, 34, &mut early);
         server.join().unwrap();
         let at = events.iter().position(|e| e == "Working").expect("nothing was opened");
         assert_eq!(events[at + 1], "Listening", "and it still listens: {events:?}");
@@ -2524,79 +2777,171 @@ mod tests {
         assert!(events[events.len() - 2].starts_with("I did not hear any words"), "{events:?}");
     }
 
-    /// Reply for one second through the PC speaker while the microphone
-    /// stays open: Gemini must get silence, not its own voice.
-    #[test]
-    fn it_does_not_listen_to_itself() {
+    /// What Gemini got of the voice of the user and of its own voice, as
+    /// a room or a phone gives it back.
+    struct Room {
+        /// How loud and how late the reply comes back.
+        echo: Option<(f32, usize)>,
+        /// When the user begins to talk, in tenths of a second.
+        user: Option<usize>,
+        noise: i16,
+    }
+
+    /// Gemini says a sentence of some seconds at once. Returns how much
+    /// sound came back to it and when, in tenths of a second, and what
+    /// the app was told.
+    fn conversation(room: Room, quiet: bool) -> (Vec<usize>, Vec<String>) {
         use super::*;
         use tungstenite::Message;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut ws = tungstenite::accept(stream).unwrap();
-            let _setup = ws.read().unwrap();
-            ws.send(Message::Binary(r#"{"setupComplete":{}}"#.into())).unwrap();
-            let voice = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 48_000]);
-            ws.send(Message::Binary(
-                serde_json::json!({ "serverContent": { "modelTurn": { "parts": [
-                    { "inlineData": { "data": voice } }
-                ] } } })
-                .to_string()
-                .into_bytes()
-                .into(),
-            ))
-            .unwrap();
+        let (reply, user) = super::ear::spoken().expect("Windows has no voice");
+        let to_say = audio::resample(&reply, 16_000, 24_000);
+        let (said, begins) = channel();
+        let (url, server) = quick_gemini(move |ws, _| {
+            let bytes: Vec<u8> = to_say.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let voice = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let part = serde_json::json!({ "serverContent": { "modelTurn": { "parts": [{ "inlineData": { "data": voice } }] } } });
+            ws.send(Message::Text(part.to_string().into())).unwrap();
+            said.send(()).unwrap();
+            ws.send(Message::Text(r#"{"serverContent":{"turnComplete":true}}"#.into())).unwrap();
             let began = Instant::now();
-            let (mut during, mut after) = (false, false);
+            let mut got = Vec::new();
             while let Ok(message) = ws.read() {
-                let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&message.into_data()) else {
-                    continue;
-                };
+                let msg: serde_json::Value = serde_json::from_slice(&message.into_data()).unwrap_or_default();
                 let Some(data) = msg["realtimeInput"]["audio"]["data"].as_str() else { continue };
-                let sound = base64::engine::general_purpose::STANDARD
-                    .decode(data)
-                    .unwrap()
-                    .iter()
-                    .any(|b| *b != 0);
-                match began.elapsed().as_millis() {
-                    300..=1_000 => during |= sound,
-                    1_600.. => after |= sound,
-                    _ => {}
+                let sound = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                if sound.iter().any(|b| *b != 0) {
+                    got.push(began.elapsed().as_millis() as usize / 100);
                 }
             }
-            (during, after)
+            got
         });
-        let adapter: Arc<dyn CoreAdapter> = Arc::new(crate::adapter::MockAdapter::new());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let on_event: EventFn = Arc::new(move |event| match event {
+            LiveEvent::Flush => seen.lock().unwrap().push("flush".to_string()),
+            LiveEvent::State(s) => seen.lock().unwrap().push(s.label().to_string()),
+            _ => {}
+        });
         let (mic, mic_rx) = channel();
         let (_phone, phone_rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_later = stop.clone();
         std::thread::spawn(move || {
-            for _ in 0..25 {
-                let _ = mic.send(vec![500i16; 1_600]);
-                std::thread::sleep(Duration::from_millis(100));
+            begins.recv().unwrap();
+            let mut seed = 5u32;
+            let sound: Vec<i16> = (0..16_000usize * 9)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let mut x = (seed >> 16) as f32 / 32_768.0 * room.noise as f32;
+                    if let Some((loud, late)) = room.echo {
+                        let of = |late: usize| i.checked_sub(late).and_then(|i| reply.get(i)).map_or(0.0, |s| *s as f32);
+                        x += loud * (of(late) + 0.4 * of(late + 370) - 0.3 * of(late + 911) + 0.2 * of(late + 1_760));
+                    }
+                    if let Some(at) = room.user {
+                        x += i.checked_sub(at * 1_600).and_then(|i| user.get(i)).map_or(0.0, |s| *s as f32);
+                    }
+                    x.clamp(-32_768.0, 32_767.0) as i16
+                })
+                .collect();
+            // By the clock: on a busy PC every sleep is a little too long.
+            let began = Instant::now();
+            for (i, part) in sound.chunks(640).enumerate() {
+                let _ = mic.send(part.to_vec());
+                let next = began + Duration::from_millis(40 * (i as u64 + 1));
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
             stop_later.store(true, Ordering::SeqCst);
         });
-        let on_event: EventFn = Arc::new(|_| {});
+        let adapter: Arc<dyn CoreAdapter> = Arc::new(crate::adapter::MockAdapter::new());
         run_attempt(
-            LIVE_MODEL,
-            &url,
-            "",
-            &adapter,
-            Replies { on_pc: true, quiet: std::env::var("SAYDESK_QUIET").is_ok() },
-            &on_event,
-            &stop,
-            &HoldToTalk::default(),
-            &mut Early::default(),
-            &Arc::new(AtomicBool::new(false)),
-            &mic_rx,
-            &phone_rx,
-            &ConfirmationGate::new(),
-            &None,
+            LIVE_MODEL, &url, "", &adapter, Replies { on_pc: false, quiet }, &on_event, &stop,
+            &HoldToTalk::default(), &mut Early::default(), &Arc::new(AtomicBool::new(false)),
+            &mic_rx, &phone_rx, &ConfirmationGate::new(), &None,
         );
-        assert_eq!(server.join().unwrap(), (false, true));
+        let events = events.lock().unwrap().clone();
+        (server.join().unwrap(), events)
+    }
+
+    /// The fault the user met: it answered its own voice. Loud, soft and
+    /// late echoes, with and without a noisy room: nothing may get through.
+    #[test]
+    fn it_does_not_listen_to_itself() {
+        let rooms = [(1.5, 1_000, 0), (0.1, 1_000, 200), (0.3, 11_000, 0), (0.05, 6_000, 60)];
+        let runs: Vec<_> = rooms
+            .into_iter()
+            .map(|(loud, late, noise)| {
+                std::thread::spawn(move || conversation(Room { echo: Some((loud, late)), user: None, noise }, false))
+            })
+            .collect();
+        for (run, room) in runs.into_iter().zip(rooms) {
+            let (got, events) = run.join().unwrap();
+            assert!(got.is_empty(), "echo {room:?} came through at {got:?}");
+            assert!(!events.contains(&"flush".to_string()), "it cut itself off: {room:?}");
+        }
+    }
+
+    /// But a person is heard, over the reply and right after it, and
+    /// then SayDesk stops talking at once.
+    #[test]
+    fn a_person_can_talk_over_it() {
+        let over = std::thread::spawn(|| conversation(Room { echo: Some((0.02, 1_000)), user: Some(10), noise: 30 }, false));
+        let length = super::ear::spoken().unwrap().0.len() / 1_600;
+        let after = std::thread::spawn(move || conversation(Room { echo: None, user: Some(length + 1), noise: 30 }, false));
+        let (got, events) = over.join().unwrap();
+        assert!(events.contains(&"flush".to_string()), "{events:?}");
+        assert!(got.first().is_some_and(|at| (13..=19).contains(at)), "{got:?}");
+        let (got, _) = after.join().unwrap();
+        assert!(got.first().is_some_and(|at| (length..=length + 9).contains(at)), "{got:?} after {length}");
+    }
+
+    /// Gemini does something with a fan, and says "done" without having
+    /// done it. Both are stopped here.
+    #[test]
+    fn what_gemini_makes_up_is_stopped() {
+        use tungstenite::Message;
+        // Nobody spoke, and it asks for something.
+        let (url, server) = quick_gemini(|ws, _| {
+            let call = r#"{"toolCall":{"functionCalls":[{"id":"1","name":"open_app","args":{"name":"Notepad"}}]}}"#;
+            ws.send(Message::Text(call.into())).unwrap();
+            loop {
+                let Ok(message) = ws.read() else { return String::new() };
+                let msg: serde_json::Value = serde_json::from_slice(&message.into_data()).unwrap_or_default();
+                if msg["toolResponse"].is_object() {
+                    return msg["toolResponse"]["functionResponses"][0]["response"]["result"].as_str().unwrap().into();
+                }
+            }
+        });
+        let (_, events) = talk(&url, 0, 10, &mut super::Early::default());
+        assert!(server.join().unwrap().starts_with("Not done: the user has not said anything"));
+        assert!(!events.contains(&"Working".to_string()), "{events:?}");
+
+        // It says that it did it. Then it is told, and does it.
+        let (url, server) = quick_gemini(|ws, _| {
+            let (mut told, mut lied) = (String::new(), false);
+            while let Ok(message) = ws.read() {
+                let msg: serde_json::Value = serde_json::from_slice(&message.into_data()).unwrap_or_default();
+                if msg["realtimeInput"]["audioStreamEnd"] == true && !lied {
+                    lied = true;
+                    for part in [
+                        r#"{"serverContent":{"inputTranscription":{"text":"please send salam to my brother Rahim"}}}"#,
+                        r#"{"serverContent":{"outputTranscription":{"text":"Okay, I've sent it to Rahim."}}}"#,
+                        r#"{"serverContent":{"interrupted":true}}"#,
+                        r#"{"serverContent":{"turnComplete":true}}"#,
+                    ] {
+                        ws.send(Message::Text(part.into())).unwrap();
+                    }
+                }
+                if let Some(note) = msg["clientContent"]["turns"][0]["parts"][0]["text"].as_str() {
+                    told += note;
+                    let call = r#"{"toolCall":{"functionCalls":[{"id":"1","name":"do_task","args":{"goal":"send salam to Rahim"}}]}}"#;
+                    ws.send(Message::Text(call.into())).unwrap();
+                }
+            }
+            told
+        });
+        let (_, events) = talk(&url, 12, 45, &mut super::Early::default());
+        assert_eq!(server.join().unwrap().matches("no tool ran").count(), 1, "told once");
+        assert!(events.contains(&"Working".to_string()), "and then it is done: {events:?}");
     }
 
     /// A connection that never reacts is given up, and every word is
@@ -2605,7 +2950,7 @@ mod tests {
     fn a_deaf_connection_is_replaced() {
         use super::*;
         use tungstenite::Message;
-        for (loudness, deaf) in [(3_000i16, true), (40, false)] {
+        for (loudness, deaf) in [(true, true), (false, false)] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("ws://{}", listener.local_addr().unwrap());
             std::thread::spawn(move || {
@@ -2621,8 +2966,10 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_later = stop.clone();
             std::thread::spawn(move || {
-                for i in 0..50 {
-                    let _ = mic.send(vec![if i < 10 { loudness } else { 0 }; 1_600]);
+                let mut sound = if loudness { super::ear::voice_like(1_000) } else { vec![40; 16_000] };
+                sound.resize(80_000, 0);
+                for part in sound.chunks(1_600) {
+                    let _ = mic.send(part.to_vec());
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 stop_later.store(true, Ordering::SeqCst);
@@ -2636,7 +2983,9 @@ mod tests {
             );
             assert_eq!(matches!(outcome, AttemptOutcome::Deaf), deaf);
             if deaf {
-                assert_eq!(early.words.iter().filter(|s| **s == loudness).count(), 16_000);
+                let voice = super::ear::voice_like(1_000);
+                assert!(early.words.windows(1_600).any(|w| w == &voice[1_000..2_600]), "its beginning");
+                assert!(early.words.windows(1_600).any(|w| w == &voice[14_000..15_600]), "and its end");
                 assert_eq!(early.again, 0, "the next one is the last");
             }
         }
@@ -2693,7 +3042,7 @@ mod tests {
         let adapter: Arc<dyn CoreAdapter> = mock.clone();
         let (mic, mic_rx) = channel();
         let (_phone, phone_rx) = channel();
-        mic.send(vec![500i16; 1_600]).unwrap();
+        mic.send(super::ear::voice_like(1_000)).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_later = stop.clone();
         std::thread::spawn(move || {
@@ -2733,7 +3082,9 @@ mod tests {
             "contents": [{ "parts": [{ "text": std::env::var("SAYDESK_SPEECH_TEXT").unwrap() }] }],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
-                "speechConfig": { "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": "Kore" } } }
+                "speechConfig": { "voiceConfig": { "prebuiltVoiceConfig": {
+                    "voiceName": std::env::var("SAYDESK_SPEECH_VOICE").unwrap_or("Kore".into())
+                } } }
             }
         });
         let answer: serde_json::Value = crate::providers::call_with_retry("Gemini", &key, &|_| {}, || {
@@ -2829,6 +3180,11 @@ mod tests {
             }
             Arc::new(mock)
         };
+        // SAYDESK_HEAD: so many tenths of a second were caught together
+        // with "Hey SayDesk", before this talk began.
+        let head: usize = std::env::var("SAYDESK_HEAD").map_or(0, |s| s.parse().unwrap());
+        let (first, speech) = speech.split_at((head * 1_600).min(speech.len()));
+        let (first, speech) = (first.to_vec(), speech.to_vec());
         let (mic, mic_rx) = channel();
         let (_phone, phone_rx) = channel();
         let hold = Arc::new(HoldToTalk::default());
@@ -2873,7 +3229,7 @@ mod tests {
             &on_event,
             &stop,
             &hold,
-            &mut Early::default(),
+            &mut Early { words: first, ..Default::default() },
             &Arc::new(AtomicBool::new(false)),
             &mic_rx,
             &phone_rx,

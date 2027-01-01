@@ -10,9 +10,11 @@
 @Tags(['golden'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -20,12 +22,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_pc_agent/l10n/strings.dart';
 import 'package:remote_pc_agent/protocol.dart';
 import 'package:remote_pc_agent/screens/commands_page.dart';
+import 'package:remote_pc_agent/screens/files_page.dart';
 import 'package:remote_pc_agent/screens/home_screen.dart';
 import 'package:remote_pc_agent/screens/live_full_screen.dart';
 import 'package:remote_pc_agent/screens/own_buttons_page.dart';
 import 'package:remote_pc_agent/screens/pairing_screen.dart';
 import 'package:remote_pc_agent/screens/voice_setup_screen.dart';
 import 'package:remote_pc_agent/state/app_controller.dart';
+import 'package:remote_pc_agent/state/file_transfers.dart';
 import 'package:remote_pc_agent/state/own_buttons.dart';
 import 'package:remote_pc_agent/theme/app_theme.dart';
 import 'package:remote_pc_agent/widgets/brand_widgets.dart';
@@ -202,7 +206,64 @@ void main() {
     });
   }
 
-  testWidgets('strips: news, a shared file, one from the PC', (tester) async {
+  const channel = MethodChannel('remote_pc_agent/files');
+
+  /// A phone that can keep files.
+  void android(WidgetTester tester) {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.method == 'create' ? 'content://new' : null,
+    );
+  }
+
+  testWidgets('files that came and went', (tester) async {
+    android(tester);
+    PastFile file(String name, int size, bool toPc, int hour) => PastFile(
+      name: name,
+      size: size,
+      toPc: toPc,
+      when: DateTime(2026, 12, 30, hour, 5),
+      uri: toPc ? null : 'content://x',
+    );
+    SharedPreferences.setMockInitialValues({
+      'pastFiles': jsonEncode([
+        for (final f in [
+          file('budget-2027.xlsx', 48213, false, 18),
+          file('IMG_20261230_171200.jpg', 3816582, true, 17),
+          file('একটা অনেক লম্বা নামের file যা এক লাইনে ধরে না.pdf', 912000, false, 9),
+        ])
+          f.toJson(),
+      ]),
+    });
+    final c = await show(
+      tester,
+      (c) => FilesPage(controller: c),
+      bangla: true,
+      before: (c) => c
+        ..debugMarkConnected()
+        ..debugHandleEvent(
+          const FileNews(
+            kind: 'file_offer',
+            id: 3,
+            name: 'plan-2027.pdf',
+            size: 2516582,
+          ),
+        ),
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('remote_pc_agent/overlay_events'),
+      (_) async => null,
+    );
+    // Not the whole phone: only what was kept.
+    debugDefaultTargetPlatformOverride = null;
+    await tester.runAsync(c.init);
+    await picture(tester, 'files-bn');
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('strips: news and a file from the PC', (tester) async {
+    android(tester);
     final c = await show(
       tester,
       home,
@@ -223,6 +284,7 @@ void main() {
     );
     await picture(tester, 'strips-bn');
     c.dismissNotice();
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('what can be done to the PC', (tester) async {

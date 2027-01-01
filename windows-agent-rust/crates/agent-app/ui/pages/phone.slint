@@ -96,6 +96,13 @@ export component AwaySwitch inherits VerticalLayout {
 
 export component PhonePage inherits Page {
     title: @tr("Phone");
+    SettingRow {
+        title: Desk.running ? @tr("Your phone can reach this PC") : @tr("Your phone cannot reach this PC");
+        GhostButton {
+            text: Desk.running ? @tr("Switch off") : @tr("Switch on");
+            clicked => { Desk.start-stop(); }
+        }
+    }
     PairCode { }
     if Desk.phones.length > 0: VerticalLayout {
         Text {
@@ -122,7 +129,8 @@ export component PhonePage inherits Page {
         }
         SettingRow {
             title: @tr("Files");
-            desc: @tr("From the phone: press Share and choose SayDesk. From here: say \"send report.pdf to my phone\".");
+            desc: @tr("From the phone: press Share and choose SayDesk. From here: drop them on the Files page.");
+            GhostButton { text: @tr("Open Files"); clicked => { Desk.page = 6; } }
         }
     }
     Section {

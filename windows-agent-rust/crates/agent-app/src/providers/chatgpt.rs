@@ -619,8 +619,15 @@ pub fn plan_text(
     let record = fresh_record(store, false)?;
     let body = plan_body(&plan_model(), instructions, input);
     let url = format!("{RESOURCE}/responses");
-    let send = |access: &str| ask_patiently(&url, access, &body, [20, 60]);
+    let quiet = if super::is_hard() { [40, 90] } else { [20, 60] };
+    let send = |access: &str| ask_patiently(&url, access, &body, quiet);
     match send(&record.access_token) {
+        // Not every plan has every model: then the everyday one does it.
+        Err(e) if body["model"] != CHATGPT_PLAN_MODEL && super::is_hard() && no_such_model(&e)
+            && !NO_STRONG.swap(true, std::sync::atomic::Ordering::Relaxed) =>
+        {
+            plan_text(store, body["instructions"].as_str().unwrap_or(""), body["input"].clone())
+        }
         // The token ended early: take a new one once, then ask again.
         Err(e) if e.contains("error 401") => {
             let record = fresh_record(store, true)?;
@@ -630,6 +637,23 @@ pub fn plan_text(
         }
         other => other,
     }
+}
+
+/// The line to the service stays open from step to step. How long it may
+/// be silent belongs to the line, so there is one for each patience.
+fn line_for(quiet: u64) -> ureq::Agent {
+    static LINES: std::sync::Mutex<Vec<(u64, ureq::Agent)>> = std::sync::Mutex::new(Vec::new());
+    let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, line)) = lines.iter().find(|(q, _)| *q == quiet) {
+        return line.clone();
+    }
+    let line = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(quiet))
+        .timeout_write(Duration::from_secs(60))
+        .build();
+    lines.push((quiet, line.clone()));
+    line
 }
 
 /// Now and then the service takes a question and then says nothing. An
@@ -642,18 +666,14 @@ fn ask_patiently(
     quiet: [u64; 2],
 ) -> Result<String, String> {
     let ask = |quiet: u64| {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(quiet))
-            .timeout_write(Duration::from_secs(60))
-            .build();
+        let agent = line_for(quiet);
         let resp = super::call_with_retry("ChatGPT", access, &super::log_provider_error, || {
             agent.post(url).set("Authorization", &format!("Bearer {access}")).send_json(body.clone())
         })?;
         read_answer(BufReader::new(resp.into_reader()))
     };
     match ask(quiet[0]) {
-        Err(e) if e.contains("stopped early") || e.contains("timed out") => {
+        Err(e) if ["stopped early", "timed out", "did not answer in time"].iter().any(|w| e.contains(w)) => {
             super::log_provider_error("ChatGPT went quiet; asking again");
             ask(quiet[1])
         }
@@ -665,8 +685,9 @@ fn plan_body(model: &str, instructions: &str, input: serde_json::Value) -> serde
     let mut body = serde_json::json!({
         "model": model,
         "input": input,
-        // One small step at a time needs no long thinking.
-        "reasoning": { "effort": "low" },
+        // One small step at a time needs no long thinking; a design,
+        // a film or a job that got stuck does.
+        "reasoning": { "effort": if super::is_hard() { "medium" } else { "low" } },
         "store": false,
         "stream": true,
     });
@@ -676,9 +697,27 @@ fn plan_body(model: &str, instructions: &str, input: serde_json::Value) -> serde
     body
 }
 
-/// The model the user picked, or the everyday one.
+/// For design, films, 3D and jobs that got stuck: made for seeing and
+/// for working on a computer.
+pub const CHATGPT_STRONG_MODEL: &str = "gpt-6.1-terra";
+
+fn no_such_model(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("model") && ["not supported", "not found", "does not exist", "not available", "no access", "not have access", "unsupported"].iter().any(|w| error.contains(w))
+}
+
+/// This account may not use the strong one.
+static NO_STRONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The model the user picked, or the everyday one. Hard work gets the
+/// strong one, unless the user picked something else than usual.
 pub fn plan_model() -> String {
-    super::model_choice("chatgpt").unwrap_or_else(|| CHATGPT_PLAN_MODEL.to_string())
+    let picked = super::model_choice("chatgpt").unwrap_or_else(|| CHATGPT_PLAN_MODEL.to_string());
+    let strong = super::is_hard() && picked == CHATGPT_PLAN_MODEL && !NO_STRONG.load(std::sync::atomic::Ordering::Relaxed);
+    match strong {
+        true => super::model_choice("chatgpt_strong").unwrap_or_else(|| CHATGPT_STRONG_MODEL.to_string()),
+        false => picked,
+    }
 }
 
 /// The saved sign-in with an access token that still works. Refreshing
@@ -732,7 +771,7 @@ fn read_answer(reader: impl BufRead) -> Result<String, String> {
     let began = std::time::Instant::now();
     for line in reader.lines() {
         // Signs of life without an answer do not count for ever.
-        if began.elapsed() > Duration::from_secs(120) {
+        if began.elapsed() > Duration::from_secs(if super::is_hard() { 300 } else { 120 }) {
             return Err("ChatGPT took too long. Try again.".into());
         }
         let line = line.map_err(|_| "The ChatGPT answer stopped early. Try again.".to_string())?;

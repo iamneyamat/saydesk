@@ -574,7 +574,7 @@ pub fn chat_completion(
     let mut tries = 0;
     let resp = loop {
         let answer = super::call_with_retry(&detected.name, key, &|_| {}, || {
-            auth_headers(ureq::post(&url), &detected, key)
+            auth_headers(super::web().post(&url), &detected, key)
                 .timeout(timeout)
                 .send_json(body.clone())
         });

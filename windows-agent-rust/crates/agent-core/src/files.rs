@@ -30,8 +30,10 @@ pub const PIECE: usize = 256 * 1024;
 pub const LARGEST: u64 = 4 * 1024 * 1024 * 1024;
 /// A file the phone stopped sending is thrown away after this.
 const FORGOTTEN: Duration = Duration::from_secs(15 * 60);
-/// The phone can take an offered file this long.
-const OFFERED: Duration = Duration::from_secs(60 * 60);
+/// A file waits this long for the phone to come.
+const OFFERED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// So many are kept in the list of what went to and fro.
+const REMEMBERED: usize = 200;
 const MOST_AT_ONCE: usize = 8;
 
 pub fn piece(id: u32, offset: u64, data: &[u8]) -> Vec<u8> {
@@ -67,6 +69,39 @@ struct Offer {
     path: PathBuf,
     size: u64,
     at: Instant,
+    /// A phone has it. Another one may still be busy with it.
+    taken: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveState {
+    /// For the phone, which is not here or has not begun.
+    Waiting,
+    Moving,
+    Done,
+    Failed,
+}
+
+/// One file that went, or goes, to or from the phone.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    pub id: u32,
+    pub name: String,
+    /// Where it is on this PC; empty until a file of the phone is whole.
+    #[serde(default)]
+    pub path: PathBuf,
+    pub size: u64,
+    #[serde(default)]
+    pub done: u64,
+    pub to_phone: bool,
+    pub state: MoveState,
+    /// Seconds since 1970.
+    pub when: i64,
+    /// Why it did not work.
+    #[serde(default)]
+    pub why: String,
 }
 
 /// All files on their way.
@@ -74,6 +109,12 @@ pub struct FileDesk {
     coming: Mutex<HashMap<u32, Coming>>,
     offers: Mutex<HashMap<u32, Offer>>,
     folder: Mutex<PathBuf>,
+    /// Newest first.
+    moved: Mutex<Vec<Moved>>,
+    /// Where that list is kept. Names of files, so only on this PC.
+    list: Mutex<Option<PathBuf>>,
+    /// Goes up with every change, for who shows the list.
+    change: std::sync::atomic::AtomicU64,
 }
 
 impl Default for FileDesk {
@@ -84,7 +125,85 @@ impl Default for FileDesk {
 
 impl FileDesk {
     pub fn into_folder(folder: PathBuf) -> Self {
-        Self { coming: Mutex::default(), offers: Mutex::default(), folder: Mutex::new(folder) }
+        Self {
+            coming: Mutex::default(),
+            offers: Mutex::default(),
+            folder: Mutex::new(folder),
+            moved: Mutex::default(),
+            list: Mutex::default(),
+            change: Default::default(),
+        }
+    }
+
+    /// Keep the list in this file, and go on with what stands in it: a
+    /// file that waited for the phone still waits.
+    pub fn remember_in(&self, file: PathBuf) {
+        let mut old: Vec<Moved> =
+            std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        for one in &mut old {
+            if one.to_phone && matches!(one.state, MoveState::Waiting | MoveState::Moving) {
+                match may_leave(&one.path) {
+                    Ok(meta) => {
+                        (one.state, one.done, one.size) = (MoveState::Waiting, 0, meta.len());
+                        let offer = Offer { path: one.path.clone(), size: meta.len(), at: Instant::now(), taken: false };
+                        self.offers.lock().unwrap().insert(one.id, offer);
+                    }
+                    Err(why) => (one.state, one.why) = (MoveState::Failed, why.message),
+                }
+            } else if one.state == MoveState::Moving {
+                (one.state, one.why) = (MoveState::Failed, "SayDesk was closed in between.".into());
+            }
+        }
+        *self.moved.lock().unwrap() = old;
+        *self.list.lock().unwrap() = Some(file);
+        self.changed(true);
+    }
+
+    /// What went to and fro, newest first.
+    pub fn moved(&self) -> Vec<Moved> {
+        self.moved.lock().unwrap().clone()
+    }
+
+    pub fn change(&self) -> u64 {
+        self.change.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Take the finished ones off the list. The files stay.
+    pub fn forget_moved(&self) {
+        self.moved.lock().unwrap().retain(|m| matches!(m.state, MoveState::Waiting | MoveState::Moving));
+        self.changed(true);
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.folder.lock().unwrap().clone()
+    }
+
+    fn changed(&self, keep: bool) {
+        self.change.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !keep {
+            return;
+        }
+        if let Some(file) = &*self.list.lock().unwrap() {
+            if let Ok(text) = serde_json::to_string(&*self.moved.lock().unwrap()) {
+                let _ = std::fs::write(file, text);
+            }
+        }
+    }
+
+    fn note(&self, one: Moved) {
+        let mut moved = self.moved.lock().unwrap();
+        moved.insert(0, one);
+        moved.truncate(REMEMBERED);
+        drop(moved);
+        self.changed(true);
+    }
+
+    /// Change the newest one with this id.
+    fn on(&self, id: u32, to_phone: bool, keep: bool, change: impl FnOnce(&mut Moved)) {
+        if let Some(one) = self.moved.lock().unwrap().iter_mut().find(|m| m.id == id && m.to_phone == to_phone) {
+            change(one);
+        }
+        self.changed(keep);
     }
 
     /// Where files of the phone go.
@@ -97,7 +216,10 @@ impl FileDesk {
         let id = number(msg, "id") as u32;
         match self.begin(id, msg) {
             Ok(offset) => json!({"type": "file_next", "id": id, "offset": offset}),
-            Err(why) => failed(id, why),
+            Err(why) => {
+                self.on(id, false, true, |m| (m.state, m.why) = (MoveState::Failed, why.clone()));
+                failed(id, why)
+            }
         }
     }
 
@@ -125,6 +247,9 @@ impl FileDesk {
                 known.last = Instant::now();
                 let got = known.got;
                 coming.insert(id, known);
+                if let Some(old) = before {
+                    self.on(old, false, false, |m| m.id = id);
+                }
                 return Ok(got);
             }
             let _ = std::fs::remove_file(&known.part);
@@ -147,6 +272,9 @@ impl FileDesk {
             return Err(no_room());
         }
         let name = safe_name(&word("name"));
+        self.note(Moved {
+            id, name: name.clone(), path: PathBuf::new(), size, done: 0, to_phone: false, state: MoveState::Moving, when: now(), why: String::new(),
+        });
         coming.insert(id, Coming { key, file, part, name, size, got: 0, last: Instant::now() });
         Ok(0)
     }
@@ -162,12 +290,15 @@ impl FileDesk {
                 let gone = coming.remove(&id)?;
                 drop(gone.file);
                 let _ = std::fs::remove_file(&gone.part);
+                self.on(id, false, true, |m| (m.state, m.why) = (MoveState::Failed, no_room()));
                 return Some(failed(id, no_room()));
             }
             one.got += data.len() as u64;
         }
-        if one.got < one.size {
-            return Some(json!({"type": "file_next", "id": id, "offset": one.got}));
+        let got = one.got;
+        if got < one.size {
+            self.on(id, false, false, |m| m.done = got);
+            return Some(json!({"type": "file_next", "id": id, "offset": got}));
         }
         Some(self.save(id, coming.remove(&id)?))
     }
@@ -189,9 +320,14 @@ impl FileDesk {
         let place = free_name(&folder, &one.name);
         if written.is_err() || std::fs::rename(&one.part, &place).is_err() {
             let _ = std::fs::remove_file(&one.part);
+            self.on(id, false, true, |m| (m.state, m.why) = (MoveState::Failed, no_room()));
             return failed(id, no_room());
         }
         mark_as_from_outside(&place);
+        self.on(id, false, true, |m| {
+            (m.state, m.done, m.path, m.when) = (MoveState::Done, m.size, place.clone(), now());
+            m.name = place.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        });
         let name = place.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let folder = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         json!({"type": "file_saved", "id": id, "name": name, "folder": folder,
@@ -203,8 +339,20 @@ impl FileDesk {
         if let Some(one) = self.coming.lock().unwrap().remove(&id) {
             drop(one.file);
             let _ = std::fs::remove_file(&one.part);
+            self.on(id, false, true, |m| (m.state, m.why) = (MoveState::Failed, "Cancelled.".into()));
         }
-        self.offers.lock().unwrap().remove(&id);
+        if self.offers.lock().unwrap().remove(&id).is_some_and(|o| !o.taken) {
+            self.on(id, true, true, |m| (m.state, m.why) = (MoveState::Failed, "Cancelled.".into()));
+        }
+    }
+
+    /// The offers a phone has not taken yet, for one that just came.
+    pub fn open_offers(&self) -> Vec<Value> {
+        let mut offers = self.offers.lock().unwrap();
+        offers.retain(|_, o| o.at.elapsed() < OFFERED);
+        let name = |o: &Offer| o.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        offers.iter().filter(|(_, o)| !o.taken)
+            .map(|(id, o)| json!({"type": "file_offer", "id": id, "name": name(o), "size": o.size})).collect()
     }
 
     /// Offer a file to the phones.
@@ -219,8 +367,12 @@ impl FileDesk {
                 break id;
             }
         };
-        offers.insert(id, Offer { path: path.to_path_buf(), size: meta.len(), at: Instant::now() });
+        offers.insert(id, Offer { path: path.to_path_buf(), size: meta.len(), at: Instant::now(), taken: false });
+        drop(offers);
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.note(Moved {
+            id, name: name.clone(), path: path.to_path_buf(), size: meta.len(), done: 0, to_phone: true, state: MoveState::Waiting, when: now(), why: String::new(),
+        });
         Ok(json!({"type": "file_offer", "id": id, "name": name, "size": meta.len()}))
     }
 
@@ -242,14 +394,32 @@ impl FileDesk {
             Ok(data)
         };
         match read() {
-            Ok(data) => Ok(piece(id, offset, &data)),
-            Err(_) => Err(failed(id, "The file changed or is gone.".into())),
+            Ok(data) => {
+                // The phone asks a little ahead; what it asks for after
+                // that, it has.
+                self.on(id, true, false, |m| if m.state != MoveState::Done {
+                    (m.state, m.done) = (MoveState::Moving, m.done.max(offset));
+                });
+                Ok(piece(id, offset, &data))
+            }
+            Err(_) => {
+                let why = "The file changed or is gone.";
+                self.on(id, true, true, |m| (m.state, m.why) = (MoveState::Failed, why.into()));
+                Err(failed(id, why.into()))
+            }
         }
     }
 
     pub fn got(&self, id: u32) {
-        self.offers.lock().unwrap().remove(&id);
+        if let Some(offer) = self.offers.lock().unwrap().get_mut(&id) {
+            offer.taken = true;
+        }
+        self.on(id, true, true, |m| (m.state, m.done, m.when) = (MoveState::Done, m.size, now()));
     }
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
 fn rand_id() -> u32 {
@@ -547,8 +717,16 @@ mod tests {
         assert_eq!(read_piece(&first).unwrap().2.len(), PIECE);
         let second = desk.get(id, PIECE as u64).unwrap();
         assert_eq!(read_piece(&second), Some((id, PIECE as u64, [7u8; 10].as_slice())));
+        assert_eq!(desk.open_offers().len(), 1);
+        // One phone has it. It is offered to no other one, but one that
+        // is in the middle of it may finish.
         desk.got(id);
-        assert_eq!(desk.get(id, 0).unwrap_err()["type"], "file_failed");
+        assert!(desk.open_offers().is_empty() && desk.get(id, 0).is_ok());
+        assert_eq!(desk.moved()[0].state, MoveState::Done);
+        let again = desk.offer(&file).unwrap()["id"].as_u64().unwrap() as u32;
+        desk.cancel(again);
+        assert_eq!(desk.get(again, 0).unwrap_err()["type"], "file_failed");
+        assert_eq!((desk.moved()[0].state, desk.moved()[1].state), (MoveState::Failed, MoveState::Done));
         assert_eq!(desk.offer(&here).unwrap_err().code, "not_allowed", "a folder");
         assert_eq!(desk.offer(&here.join("no.txt")).unwrap_err().code, "not_found");
         let _ = std::fs::remove_dir_all(here);

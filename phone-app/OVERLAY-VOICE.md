@@ -47,9 +47,10 @@ source of truth is `lib/protocol.dart` (`VoiceFrame`,
     streams audio to a server, and words fall into restart gaps.
     Future path: train a custom openWakeWord model (licence-clean)
     and run it with ONNX Runtime in the same service.
-- **Barge-in:** while a reply plays, a clearly louder voice for
-  ~160 ms flushes phone playback immediately and sends
-  `voice_interrupt` to the PC. Capture uses `VOICE_COMMUNICATION`
+- **Barge-in:** the PC decides (since 1.5.1). The phone keeps sending
+  the microphone while a reply plays; the PC compares it with what it
+  said and sends `voice_flush` when somebody else talks. Loudness
+  alone took the speaker of the phone for the user. Capture uses `VOICE_COMMUNICATION`
   with echo cancellation / noise suppression / gain control when the
   phone offers them, speakerphone routing, and transient audio
   focus, all restored when the session ends.
@@ -122,8 +123,10 @@ Rules for the PC side:
   end must release the session; send `voice_state:"ended"` when the
   PC ends it by itself.
 - On `voice_interrupt`, stop the current Gemini reply turn and send
-  `voice_flush` (the phone has already flushed locally; this covers
+  `voice_flush` (phone apps before 1.5.1 have flushed already; this covers
   audio still in flight).
+- Reply frames go out at the speed of speech, about 0.7 s ahead, and
+  messages that belong after them wait for them.
 - `voice_transcript` with `final:true` is shown in the phone log
   and bubble panel. Partial transcripts (`final:false`) are
   accepted and ignored for now.

@@ -28,6 +28,8 @@ Usage:
   saydesk try \"<request>\"  Run one request now, without the window
   saydesk \"<request>\"      Same as try
   saydesk mcp              Run as an MCP server (stdio) for other AI assistants
+  saydesk add-app <text>   Let SayDesk work inside a program: its MCP start
+                           line, its address, or its \"mcpServers\" text
   saydesk --help           This help
   saydesk --version        Version
 
@@ -64,6 +66,28 @@ pub fn dispatch() -> Option<i32> {
         }
         "doctor" => Some(doctor()),
         "mcp" => Some(crate::mcp::run_stdio()),
+        #[cfg(feature = "core")]
+        "add-app" => Some(match agent_core::apps::add(&args[1..].join(" ")) {
+            Ok(names) => {
+                println!("SayDesk can work inside {names} from now on.");
+                0
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                2
+            }
+        }),
+        // "Send to" in the Explorer. The running app sends them; when
+        // none runs, this one opens and does it.
+        #[cfg(feature = "core")]
+        "--send-to-phone" => {
+            crate::shelf::hand_over(&args[1..]);
+            if crate::instance::held(crate::instance::APP) {
+                crate::instance::show_the_other();
+                return Some(0);
+            }
+            None
+        }
         // Not in the help: mcp.rs starts it to ask the person here.
         #[cfg(feature = "core")]
         "ask-user" => Some(crate::ask::run_window()),
@@ -404,7 +428,7 @@ pub fn doctor() -> i32 {
         .and_then(|c| c["hotkey"].as_str())
         .unwrap_or("Ctrl+Shift+Space")
         .to_string();
-    match crate::hotkey::parse_hotkey(&hotkey) {
+    match crate::hotkey::keys_of(&hotkey) {
         Ok(_) => r.line(
             Level::Pass,
             "Push-to-talk hotkey",

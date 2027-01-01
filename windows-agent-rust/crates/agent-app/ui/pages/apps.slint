@@ -1,0 +1,93 @@
+// Apps: every app of this PC. One press connects one.
+
+import { Brand, Theme, Words } from "../theme.slint";
+import { Page, Section, Field, GhostButton, PrimaryButton, TextButton, Hint, Line, AppItem, StatusLine } from "../controls.slint";
+import { Desk } from "../state.slint";
+
+component AppRow inherits VerticalLayout {
+    in property <AppItem> app;
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: root.app.has-icon ? transparent : Theme.ghost;
+                if root.app.has-icon: Image {
+                    source: root.app.icon;
+                    width: 32px;
+                    height: 32px;
+                }
+                if !root.app.has-icon: Image {
+                    source: @image-url("../icons/window.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: Theme.dim;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.app.name;
+                color: Theme.text;
+                font-size: Brand.t-body;
+                overflow: elide;
+            }
+            Hint {
+                text: root.app.way == "inside" ? @tr("Works inside it, with its own commands")
+                    : root.app.way == "scripts" ? @tr("Works by scripts, fast and exact")
+                    : @tr("Sees it, clicks and types in it");
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 12px;
+                if root.app.connected: TextButton {
+                    y: 4px;
+                    text: @tr("Disconnect");
+                    clicked => { Desk.app-connect(root.app.name, false); }
+                }
+                if root.app.connected: GhostButton {
+                    text: @tr("Open");
+                    clicked => { Desk.app-open(root.app.name); }
+                }
+                if !root.app.connected: GhostButton {
+                    text: @tr("Connect");
+                    clicked => { Desk.app-connect(root.app.name, true); }
+                }
+            }
+        }
+    }
+    Line { }
+}
+
+export component AppsPage inherits Page {
+    title: @tr("Apps");
+    desc: @tr("Press Connect beside the apps you use. Nothing to set up. Then say what to do in them.");
+    init => { Desk.apps-wanted(); }
+    if Desk.my-apps.length > 0: Section {
+        title: @tr("Connected");
+        VerticalLayout { for app in Desk.my-apps: AppRow { app: app; } }
+    }
+    Section {
+        title: @tr("Apps on this PC");
+        search := Field {
+            placeholder-text: @tr("Find an app");
+            edited(text) => { Desk.apps-search(text); }
+        }
+        if Desk.apps-loading: Hint { text: @tr("Looking for your apps…"); }
+        if !Desk.apps-loading && Desk.apps.length == 0: Hint {
+            text: search.text == "" ? @tr("All of them are connected.") : @tr("No app with that name.");
+        }
+        VerticalLayout { for app in Desk.apps: AppRow { app: app; } }
+    }
+    Hint { text: @tr("Apps that are not connected work too. A connected one comes first when you do not say which."); }
+}

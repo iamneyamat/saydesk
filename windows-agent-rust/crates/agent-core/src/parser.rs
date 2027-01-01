@@ -630,6 +630,14 @@ fn try_parse_brightness(t: &str) -> Option<ParsedCommand> {
 /// create folder / zip / rename — only with an explicit name or path.
 /// Zip and rename are permission-gated in the dispatcher.
 fn try_parse_file_ops(original: &str, t: &str) -> Option<ParsedCommand> {
+    // "copy all pictures into a new folder" is more than a new folder.
+    let other_work = ["copy", "কপি", "move", "মুভ", "সরাও", "সরিয়ে", "রাখো", "রেখে", "delete", "ডিলিট", "মুছো", "মুছে", "খুঁজে", "খোঁজো", "find"];
+    if contains_any(t, &["folder", "ফোল্ডার", "file", "ফাইল"]) && contains_any(t, &["new", "নতুন", "create", "বানাও", "তৈরি"])
+        && payload_after_colon(original).is_none()
+        && tokens(t).iter().any(|word| other_work.contains(word))
+    {
+        return None;
+    }
     // "folder বানাও: Reports" / "create folder Reports" / "নতুন folder বানাও Reports"
     if contains_any(t, &["folder বানাও", "folder তৈরি", "create folder", "new folder",
             "ফোল্ডার বানাও", "ফোল্ডার তৈরি", "নতুন ফোল্ডার"])
@@ -648,7 +656,7 @@ fn try_parse_file_ops(original: &str, t: &str) -> Option<ParsedCommand> {
                         )
                     })
                     .collect();
-                let joined = kept.join(" ");
+                let joined = kept.join(" ").trim_end_matches(['।', '.', ',', '!', '?']).to_string();
                 if joined.is_empty() { None } else { Some(joined) }
             })
             .unwrap_or_default();
@@ -656,6 +664,34 @@ fn try_parse_file_ops(original: &str, t: &str) -> Option<ParsedCommand> {
             return Some(cmd("create_folder", &[("name", json!(name.trim()))]));
         }
         return None;
+    }
+    // "file বানাও: notes.txt" / "create file notes.txt" / "notes.txt নামে একটা ফাইল বানাও"
+    if contains_any(t, &["file বানাও", "file তৈরি", "create file", "create a file", "new file",
+            "ফাইল বানাও", "ফাইল তৈরি", "নতুন ফাইল"])
+    {
+        let name = payload_after_colon(original)
+            .or_else(|| {
+                let kept: Vec<&str> = original
+                    .split_whitespace()
+                    .filter(|word| {
+                        !matches!(
+                            word.to_lowercase().as_str(),
+                            "file" | "ফাইল" | "বানাও" | "তৈরি" | "করো" | "নামে" | "একটা" | "একটি"
+                                | "create" | "make" | "a" | "new" | "named" | "called" | "নতুন"
+                        )
+                    })
+                    .collect();
+                Some(kept.join(" "))
+            })
+            .unwrap_or_default();
+        let name = name.trim();
+        // Only a name with its ending is sure. "create file in Work
+        // and write ..." is for the AI.
+        let sure = name.split_whitespace().count() <= 4
+            && std::path::Path::new(name).extension().is_some_and(|end| {
+                (1..=5).contains(&end.len()) && end.to_string_lossy().chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        return sure.then(|| cmd("create_file", &[("name", json!(name))]));
     }
     // Zip: needs an explicit path token (drive path, ~/ or a name with
     // an extension / slash) so we never guess what to archive.
@@ -1465,7 +1501,8 @@ fn try_parse_folder(t: &str) -> Option<ParsedCommand> {
         let mut words: Vec<&str> = vec!["folder", "ফোল্ডার"];
         words.extend_from_slice(OPEN_VERBS);
         let name = clean_name(&remove_words(t, &words));
-        if !name.is_empty() {
+        // More words than a name has are an instruction.
+        if !name.is_empty() && tokens(&name).len() <= 4 {
             return Some(cmd("open_folder", &[("path", json!(name))]));
         }
         return None;

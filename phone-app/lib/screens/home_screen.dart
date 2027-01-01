@@ -12,6 +12,7 @@ import '../state/file_transfers.dart';
 import '../theme/app_theme.dart';
 import '../widgets/brand_widgets.dart';
 import '../widgets/job_bar.dart';
+import 'files_page.dart';
 import 'live_tab.dart';
 import 'settings_tab.dart';
 import 'talk_tab.dart';
@@ -446,6 +447,9 @@ class _PcSheet extends StatelessWidget {
 /// What needs a look now, one under the other: no connection, a locked
 /// PC, news, a mark on the screen, files.
 class _Strips extends StatelessWidget {
+  /// So many files at once are still a help and no wall.
+  static const _strips = 2;
+
   const _Strips({required this.controller, required this.onSeeScreen});
 
   final AppController controller;
@@ -465,7 +469,6 @@ class _Strips extends StatelessWidget {
     final notice = controller.notice;
     final news = notice?.message?.trim() ?? '';
     final mark = controller.annotation;
-    final shared = controller.sharedFile;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -505,23 +508,18 @@ class _Strips extends StatelessWidget {
             ],
             child: Text(s.marked(mark.label), style: type.titleSmall),
           ),
-        if (shared != null)
-          Strip(
-            actions: [
-              FilledButton(
-                onPressed: () =>
-                    _say(context, controller.answerSharedFile(send: true)),
-                child: Text(s.sendIt),
-              ),
-              TextButton(
-                onPressed: () => controller.answerSharedFile(send: false),
-                child: Text(s.cancel),
-              ),
-            ],
-            child: Text(s.sendThisFile(shared.name)),
-          ),
-        for (final move in controller.fileMoves)
+        // A few; the rest is on the page of files.
+        for (final move in controller.fileMoves.take(_strips))
           _FileStrip(controller: controller, move: move),
+        if (controller.fileMoves.length > _strips)
+          TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => FilesPage(controller: controller),
+              ),
+            ),
+            child: Text(s.moreFiles(controller.fileMoves.length - _strips)),
+          ),
       ],
     );
   }
@@ -595,7 +593,9 @@ class _FileStrip extends StatelessWidget {
               LinearProgressIndicator(value: move.part),
               const SizedBox(height: Gap.xs),
               Text(
-                '${sizeInWords(move.safe)} / ${sizeInWords(move.size)}',
+                controller.isConnected
+                    ? '${sizeInWords(move.safe)} / ${sizeInWords(move.size)}'
+                    : s.waitsForPc,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],

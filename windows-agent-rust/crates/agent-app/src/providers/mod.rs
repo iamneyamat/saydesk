@@ -6,12 +6,15 @@
 
 pub mod chatgpt;
 pub mod claude_code;
+pub mod gemini_models;
 pub mod listen;
 pub mod ollama;
 pub mod openai_compat;
 pub mod planner;
 #[cfg(all(test, windows, feature = "core"))]
 mod real_tasks;
+#[cfg(all(test, windows, feature = "core"))]
+mod hidden_tasks;
 pub mod secret_store;
 
 use std::io::Read;
@@ -59,6 +62,33 @@ pub fn app_config_dir() -> PathBuf {
 
 pub fn config_path() -> PathBuf {
     app_config_dir().join("config.json")
+}
+
+/// Calls to an AI over one line that stays open. Knocking anew for every
+/// step cost up to half a second each time.
+pub fn web() -> &'static ureq::Agent {
+    static WEB: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .max_idle_connections_per_host(3)
+            .build()
+    });
+    &WEB
+}
+
+/// AIs on this PC that the user told SayDesk not to use.
+static LEFT_OUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn left_out(brain: &str) -> bool {
+    LEFT_OUT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|b| b == brain)
+}
+
+pub fn leave_out(brain: &str, on: bool) {
+    let mut list = LEFT_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|b| b != brain);
+    if on {
+        list.push(brain.to_string());
+    }
 }
 
 /// Raw `config.json` as JSON, if present and readable. Provider code
@@ -240,6 +270,22 @@ pub fn model_choice(brain: &str) -> Option<String> {
     choices.iter().find(|(b, _)| b == brain).map(|(_, m)| m.clone())
 }
 
+thread_local! {
+    static HARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ask with more thinking and a stronger model while `work` runs.
+pub fn with_strength<T>(hard: bool, work: impl FnOnce() -> T) -> T {
+    HARD.with(|h| h.set(hard));
+    let out = work();
+    HARD.with(|h| h.set(false));
+    out
+}
+
+pub fn is_hard() -> bool {
+    HARD.with(|h| h.get())
+}
+
 pub fn set_model_choice(brain: &str, model: &str) {
     let mut choices = MODEL_CHOICES.lock().unwrap();
     choices.retain(|(b, _)| b != brain);
@@ -376,9 +422,13 @@ where
             }
             Err(e) => {
                 let detail = sanitize_provider_text(&e.to_string(), secret);
-                let text = format!(
-                    "Could not reach {provider}. Check your internet connection. ({detail})"
-                );
+                // The internet is only to blame when no line came about.
+                let text = match e.kind() {
+                    ureq::ErrorKind::Io => format!(
+                        "{provider} did not answer in time. It is very busy or the line broke; try again in a minute. ({detail})"
+                    ),
+                    _ => format!("Could not reach {provider}. Check your internet connection. ({detail})"),
+                };
                 log_provider_error(&text);
                 return Err(text);
             }
@@ -395,6 +445,7 @@ pub fn test_gemini_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, St
         return Err("Paste your Gemini key first. Get a key opens the page for it.".into());
     }
     let mut last_err = String::new();
+    let _ = gemini_models::look_up(key);
     for (i, model) in [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL].iter().enumerate() {
         on_status(&format!("Testing Gemini ({model})..."));
         let url = format!(
@@ -405,7 +456,8 @@ pub fn test_gemini_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, St
             "generationConfig": { "maxOutputTokens": 8 }
         });
         match call_with_retry("Gemini", key, on_status, || {
-            ureq::post(&url)
+            web()
+                .post(&url)
                 .set("x-goog-api-key", key)
                 .timeout(Duration::from_secs(30))
                 .send_json(body.clone())
@@ -449,7 +501,7 @@ pub fn test_claude_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, St
         "messages": [{ "role": "user", "content": "Reply with only: OK" }]
     });
     let resp = call_with_retry("Claude", key, on_status, || {
-        ureq::post("https://api.anthropic.com/v1/messages")
+        web().post("https://api.anthropic.com/v1/messages")
             .set("x-api-key", key)
             .set("anthropic-version", "2023-06-01")
             .timeout(Duration::from_secs(30))
@@ -476,7 +528,7 @@ pub fn test_openai_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, St
         "max_output_tokens": 16
     });
     let resp = call_with_retry("OpenAI", key, on_status, || {
-        ureq::post("https://api.openai.com/v1/responses")
+        web().post("https://api.openai.com/v1/responses")
             .set("Authorization", &format!("Bearer {key}"))
             .timeout(Duration::from_secs(30))
             .send_json(body.clone())
@@ -499,6 +551,9 @@ pub fn test_openai_key(key: &str, on_status: &dyn Fn(&str)) -> Result<String, St
 /// not running / has no model. Used by brain routing (no side
 /// effects: this never starts Ollama).
 pub fn ollama_models() -> Option<Vec<String>> {
+    if left_out("ollama") {
+        return None;
+    }
     ollama::models()
 }
 

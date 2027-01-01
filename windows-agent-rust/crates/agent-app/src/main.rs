@@ -16,6 +16,7 @@ mod cli;
 mod core_adapter;
 mod crash;
 mod hotkey;
+mod hotkey_hook;
 mod instance;
 mod jobs;
 mod language;
@@ -26,11 +27,14 @@ mod mcp;
 mod notch;
 mod pointer;
 mod prefs;
+#[cfg(feature = "core")]
+mod shelf;
 mod speech;
 mod update;
 mod drawing;
 mod providers;
 mod qr;
+mod whisper;
 mod wizard;
 
 use std::sync::{Arc, Mutex};
@@ -75,6 +79,25 @@ where
 
 fn notice(weak: &Weak<AppWindow>, msg: String) {
     ui(weak, move |app| app.set_notice(msg.into()));
+}
+
+/// The AI works on what lies below: SayDesk's own window goes down before
+/// the first look, else "this screen" would be SayDesk and every drawing
+/// would lie on it. The bar goes on showing what happens; without the
+/// bar the window has to stay.
+fn step_aside(w: &Weak<AppWindow>) {
+    if float_style() == "Off" || !pointer::own_window_in_front() {
+        return;
+    }
+    ui(w, |app| app.window().set_minimized(true));
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if !pointer::own_window_in_front() {
+            // Windows still draws the window going down.
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            return;
+        }
+    }
 }
 
 fn fmt_remaining(seconds: u64) -> String {
@@ -268,6 +291,9 @@ fn refresh(app: &AppWindow, state: &AppState) {
     if let Some(rows) = fresh(app.get_phones(), phones) {
         app.set_phones(rows);
     }
+    if let Some(rows) = fresh(app.get_offers(), state.adapter.offers().into_iter().map(SharedString::from).collect()) {
+        app.set_offers(rows);
+    }
     if let Some(rows) = fresh(app.get_activity(), activity_rows(state.adapter.activity())) {
         app.set_activity(rows);
     }
@@ -399,6 +425,10 @@ fn key_action(
                 set_status(&weak, msg.clone(), true);
                 state.adapter.refresh_providers();
                 notice(&weak, msg);
+                if provider == "gemini" {
+                    let state = state.clone();
+                    ui(&weak, move |app| speech::offer_gemini(app, &state));
+                }
             }
             Err(e) => {
                 // Exact provider error in the card + notice + log (already
@@ -413,12 +443,17 @@ fn key_action(
 /// Desk mode + Live voice page: PC mic -> Gemini Live session
 /// (same session engine as phone voice; phone audio can join it).
 fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
+    start_live_with(w, st, None);
+}
+
+/// `head`: what the user said already, right after "Hey SayDesk".
+fn start_live_with(w: &Weak<AppWindow>, st: &Arc<AppState>, mut head: Option<live::Overture>) {
     if st.live.lock().unwrap().is_some() {
         return;
     }
     if drawing::active() { notch::error("Finish drawing before starting voice."); return; }
     if st.recording.lock().unwrap().is_none() { st.adapter.get_ready(); }
-    if st.recording.lock().unwrap().is_some() || speech::start(w, st) { return; }
+    if st.recording.lock().unwrap().is_some() || speech::start(w, st, &mut head) { return; }
     // Private mode: live voice is a cloud session, blocked honestly.
     if st.adapter.settings().private_mode {
         ui(w, |app| {
@@ -538,6 +573,7 @@ fn start_live(w: &Weak<AppWindow>, st: &Arc<AppState>) {
         st.adapter.clone(),
         cfg!(windows), // PC mic on Windows; phone audio elsewhere
         quiet,
+        head,
         on_event,
     );
     *st.live.lock().unwrap() = Some(handle);
@@ -772,6 +808,9 @@ fn save_floating_pos(x: i32, y: i32) {
 /// "Floating bar" (draggable anywhere), "Follow cursor", "Top bar"
 /// (anchored top-centre, always open) and "Off". A saved choice is
 /// always respected; only a missing/unknown pref gets the default.
+/// Under an AI the user disconnected.
+const NOT_USED: &str = "Disconnected. SayDesk does not use it until you connect it again.";
+
 const FLOAT_STYLES: [&str; 6] = [
     "Minimal",
     "Notch pill",
@@ -1029,6 +1068,15 @@ fn main() {
     language::teach(&app.global::<Words>());
     app.set_ui_language(language::picked().into());
     let secrets = providers::default_store();
+    if !mock {
+        for brain in ["ollama", "agy"] {
+            providers::leave_out(brain, load_pref(&format!("{brain}_off")).as_deref() == Some("1"));
+        }
+        // It worked the last time, so the first job need not wait until
+        // it has been looked at again.
+        let claude = load_pref("claude_code").as_deref() == Some("1") && providers::find_binary("claude").is_some();
+        providers::CLAUDE_READY.store(claude, std::sync::atomic::Ordering::Release);
+    }
     let adapter: Arc<dyn CoreAdapter> = if mock {
         Arc::new(MockAdapter::new())
     } else {
@@ -1072,7 +1120,7 @@ fn main() {
         app.set_set_start_windows(s.start_with_windows);
         app.set_set_hide_private(s.hide_private_screen);
         app.set_set_close_tray(s.close_to_tray);
-        app.set_hotkey_text(s.hotkey.clone().into());
+        app.set_hotkey_text(hotkey::offered_name(&s.hotkey).into());
         app.set_set_speak_replies(s.speak_replies);
         app.set_live_voice(s.live_voice.into());
         app.set_set_live_sees_screen(s.live_sees_screen);
@@ -1107,8 +1155,9 @@ fn main() {
             std::thread::spawn(move || {
                 let status =
                     providers::ollama::detect(std::time::Duration::from_millis(800));
-                let line = status.line();
-                let ready = status.running && !status.models.is_empty();
+                let off = providers::left_out("ollama");
+                let line = if off { NOT_USED.to_string() } else { status.line() };
+                let ready = !off && status.running && !status.models.is_empty();
                 ui(&w, move |app| {
                     app.set_ollama_status(line.into());
                     app.set_ollama_found(ready);
@@ -1198,6 +1247,9 @@ fn main() {
         pointer::attach(overlay);
         marks::attach();
         state.adapter.set_brain_event_sink(Some(Arc::new(move |event| {
+            if matches!(event, BrainUiEvent::Started) {
+                step_aside(&w);
+            }
             let (w, st) = (w.clone(), st.clone());
             let _ = slint::invoke_from_event_loop(move || match event {
                 BrainUiEvent::Annotation(a) => {
@@ -1266,7 +1318,7 @@ fn main() {
         match hotkey::register(&hotkey_text, talk_key(&app.as_weak(), &state, &talk_bar)) {
             Ok(msg) => app.set_hotkey_status(msg.into()),
             Err(e) => {
-                let msg = format!("{hotkey_text} is unavailable. Use Talk, or choose other keys under Voice. {e}");
+                let msg = format!("{hotkey_text} is unavailable. Use Talk, or choose another shortcut in Settings. {e}");
                 app.set_hotkey_status(msg.clone().into());
                 app.set_notice(msg.clone().into());
                 if float_style() != "Off" {
@@ -1378,6 +1430,14 @@ fn main() {
     }
     app.set_update_check(update::wanted());
     app.global::<Desk>().on_open_update(|| { let _ = providers::open_url(update::PAGE); });
+    #[cfg(feature = "core")]
+    shelf::bind(&app, &state);
+    // A try-out mode is for now, not for ever. Left on by accident it
+    // makes SayDesk look broken: it says what it would do and does
+    // nothing.
+    if !state.mock && state.adapter.settings().dry_run {
+        let _ = state.adapter.set_setting("dry_run", false);
+    }
     if !state.mock {
         let w = weak.clone();
         update::watch(move |version| ui(&w, move |app| app.set_new_version(version.into())));
@@ -1479,6 +1539,20 @@ fn main() {
         providers::set_model_choice(brain, &model);
         if brain == "chatgpt" { app.set_chatgpt_model(model.into()) } else { app.set_claude_code_model(model.into()) }
     }
+    let speed = load_pref("gemini_model").unwrap_or_default();
+    providers::set_model_choice("gemini", &speed);
+    app.set_gemini_model(speed.into());
+    if !state.mock {
+        // Google brings new models every few weeks; ask which ones this
+        // key may use. The names stay in memory only.
+        let (w, st) = (weak.clone(), state.clone());
+        std::thread::spawn(move || {
+            let Some(key) = st.secrets.get(KEY_GEMINI).filter(|_| !providers::private_mode()) else { return };
+            let _ = providers::gemini_models::look_up(&key);
+            ui(&w, |app| app.set_gemini_now(providers::gemini_models::in_order()[0].clone().into()));
+        });
+    }
+    app.set_gemini_now(providers::gemini_models::in_order()[0].clone().into());
     let first = load_pref("first_brain").unwrap_or_default();
     providers::set_model_choice("first", &first);
     app.set_first_brain(first.into());
@@ -1488,7 +1562,14 @@ fn main() {
             save_pref(&format!("{brain}_model"), &model);
             providers::set_model_choice(&brain, &model);
             let Some(app) = w.upgrade() else { return };
-            if brain == "chatgpt" { app.set_chatgpt_model(model) } else { app.set_claude_code_model(model) }
+            match brain.as_str() {
+                "chatgpt" => app.set_chatgpt_model(model),
+                "gemini" => {
+                    app.set_gemini_model(model);
+                    app.set_gemini_now(providers::gemini_models::in_order()[0].clone().into());
+                }
+                _ => app.set_claude_code_model(model),
+            }
         });
         let (w, st) = (weak.clone(), state.clone());
         app.global::<Desk>().on_pick_first(move |brain| {
@@ -1542,19 +1623,52 @@ fn main() {
         let pressed = STARTED.swap(true, std::sync::atomic::Ordering::AcqRel)
             || load_pref("claude_code").as_deref() != Some("1");
         ui(w, |app| app.set_claude_code_status("Asking Claude Code…".into()));
-        let s = if pressed { providers::test_claude_code() } else { providers::check_claude_code() };
+        let mut s = if pressed { providers::test_claude_code() } else { providers::check_claude_code() };
+        if !pressed && !s.found {
+            // Windows has just started and everything is slow: look again.
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            s = providers::check_claude_code();
+        }
         providers::CLAUDE_READY.store(s.found, std::sync::atomic::Ordering::Release);
-        save_pref("claude_code", if s.found { "1" } else { "0" });
+        // Only a press decides for the next time, never one slow start.
+        if pressed || s.found { save_pref("claude_code", if s.found { "1" } else { "0" }); }
         st.adapter.refresh_providers();
         ui(w, move |app| {
             app.set_claude_code_status(s.detail.into());
             app.set_claude_code_found(s.found);
         });
     });
+    {
+        let (w, st) = (weak.clone(), state.clone());
+        app.global::<Desk>().on_disconnect_brain(move |brain| {
+            save_pref(if brain == "claude_code" { "claude_code".into() } else { format!("{brain}_off") }.as_str(), if brain == "claude_code" { "0" } else { "1" });
+            if brain == "claude_code" {
+                providers::CLAUDE_READY.store(false, std::sync::atomic::Ordering::Release);
+                providers::claude_code::let_go();
+            } else {
+                providers::leave_out(&brain, true);
+            }
+            let (w, st) = (w.clone(), st.clone());
+            std::thread::spawn(move || {
+                st.adapter.refresh_providers();
+                ui(&w, move |app| {
+                    match brain.as_str() {
+                        "claude_code" => { app.set_claude_code_found(false); app.set_claude_code_status(NOT_USED.into()); }
+                        "ollama" => { app.set_ollama_found(false); app.set_ollama_status(NOT_USED.into()); }
+                        _ => { app.set_agy_found(false); app.set_agy_status(NOT_USED.into()); }
+                    }
+                    app.set_notice(NOT_USED.into());
+                    refresh(app, &st);
+                });
+            });
+        });
+    }
     if !state.mock && load_pref("claude_code").as_deref() == Some("1") {
         app.global::<Desk>().invoke_claude_code_check();
     }
     simple_action!(on_agy_check, |w, st| {
+        providers::leave_out("agy", false);
+        save_pref("agy_off", "0");
         let s = providers::check_agy();
         if s.found {
             st.adapter.refresh_providers();
@@ -1565,6 +1679,8 @@ fn main() {
         });
     });
     simple_action!(on_ollama_check, |w, st| {
+        providers::leave_out("ollama", false);
+        save_pref("ollama_off", "0");
         match providers::check_ollama() {
             Ok(msg) => {
                 // Ready only when a model is downloaded; then the
@@ -1756,6 +1872,8 @@ fn main() {
         });
         let (w, st) = (weak.clone(), state.clone());
         app.global::<Desk>().on_ollama_download(move || {
+            providers::leave_out("ollama", false);
+            save_pref("ollama_off", "0");
             let (w, st) = (w.clone(), st.clone());
             std::thread::spawn(move || {
                 let w2 = w.clone();
@@ -1883,7 +2001,12 @@ fn main() {
         let (w, st) = (weak.clone(), state.clone());
         app.global::<Desk>().on_hotkey_save(move |text: SharedString| {
             let text = text.trim().to_string();
-            let msg = match hotkey::register(&text, talk_key(&w, &st, &talk_bar)) {
+            let registered = hotkey::register(&text, talk_key(&w, &st, &talk_bar));
+            if registered.is_ok() {
+                let now = hotkey::offered_name(&text);
+                ui(&w, move |app| app.set_hotkey_text(now.into()));
+            }
+            let msg = match registered {
                 Ok(msg) => {
                     match st.adapter.set_setting_text("hotkey", &text) {
                         Ok(_) => msg,
@@ -2059,6 +2182,8 @@ fn main() {
     if !state.mock {
         let (w, st) = (weak.clone(), state.clone());
         instance::on_show(move || {
+            #[cfg(feature = "core")]
+            shelf::take_over(&w, &st);
             wake(&st);
             ui(&w, |app| {
                 let _ = app.show();

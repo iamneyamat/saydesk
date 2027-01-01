@@ -73,6 +73,30 @@ export struct StepItem {
     has-picture: bool,
 }
 
+// An app of this PC.
+export struct AppItem {
+    name: string,
+    // "inside", "scripts" or "screen"
+    way: string,
+    connected: bool,
+    icon: image,
+    has-icon: bool,
+}
+
+// A file that went to or from the phone.
+export struct FileItem {
+    id: string,
+    name: string,
+    // "From your phone, 2.4 MB, today 14:05"
+    facts: string,
+    to-phone: bool,
+    // "waiting", "moving", "done" or "failed"
+    state: string,
+    part: float,
+    // It is on this PC and can be opened.
+    here: bool,
+}
+
 // Whatever can be pressed, with the mouse or the keyboard. The ring
 // shows only for the keyboard.
 component PressArea inherits Rectangle {
@@ -277,6 +301,8 @@ export component NavButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> active;
+    // So many new things are there.
+    in property <int> count: 0;
     callback clicked();
     height: 36px;
     border-radius: Brand.r-sm;
@@ -301,6 +327,22 @@ export component NavButton inherits Rectangle {
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.count > 0: Rectangle {
+            width: max(20px, number.preferred-width + 10px);
+            height: 20px;
+            y: 8px;
+            border-radius: 10px;
+            background: Theme.primary;
+            number := Text {
+                text: root.count;
+                color: Theme.on-primary;
+                font-size: Brand.t-small;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
     touch := Press {
@@ -399,7 +441,7 @@ export component KeyRow inherits HorizontalLayout {
         }
     }
     if root.saved: GhostButton {
-        text: @tr("Remove key");
+        text: @tr("Disconnect");
         clicked => { root.remove(); }
     }
 }
@@ -547,6 +589,107 @@ export component Segments inherits Rectangle {
                 round: 6px;
                 clicked => { root.picked(i); }
             }
+        }
+    }
+}
+
+// A shortcut, drawn as the keys to press. One click takes it.
+export component KeyTile inherits Rectangle {
+    in property <[string]> keys;
+    in property <string> name;
+    in property <bool> selected;
+    callback clicked();
+    height: 56px;
+    // All of one size, so they stand in straight rows.
+    width: max(264px, caps.preferred-width);
+    border-radius: Brand.r-sm;
+    background: root.selected ? Theme.raised : touch.has-hover ? Theme.ghost-hover : Theme.ghost;
+    border-width: root.selected ? 2px : 0px;
+    border-color: Theme.accent;
+    caps := HorizontalLayout {
+        padding: 12px;
+        spacing: 6px;
+        alignment: center;
+        for key[i] in root.keys: HorizontalLayout {
+            spacing: 6px;
+            if i > 0: Text {
+                text: "+";
+                color: Theme.faint;
+                font-size: Brand.t-small;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 32px;
+                width: max(32px, word.preferred-width + 18px);
+                border-radius: 6px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.border;
+                word := Text {
+                    text: key;
+                    color: Theme.text;
+                    font-size: Brand.t-small;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    touch := Press {
+        label: root.name;
+        round: Brand.r-sm;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A long part that stays shut until it is wanted.
+export component Fold inherits VerticalLayout {
+    in property <string> title;
+    in property <string> desc;
+    in-out property <bool> open: false;
+    spacing: 12px;
+    Rectangle {
+        border-radius: Brand.r-sm;
+        background: touch.has-hover ? Theme.ghost.with-alpha(0.6) : transparent;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: Brand.t-heading;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if root.desc != "": Hint { text: root.desc; }
+            }
+            Rectangle {
+                width: 18px;
+                Image {
+                    source: root.open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                    width: 18px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.dim;
+                }
+            }
+        }
+        touch := Press {
+            label: root.title;
+            round: Brand.r-sm;
+            clicked => { root.open = !root.open; }
+        }
+    }
+    Rectangle {
+        height: root.open ? body.preferred-height : 0px;
+        visible: root.open;
+        clip: true;
+        body := VerticalLayout {
+            spacing: 12px;
+            @children
         }
     }
 }

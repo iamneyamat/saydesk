@@ -16,7 +16,7 @@
 
 #define MyAppName "SayDesk"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.5.0"
+  #define MyAppVersion "2.6.0"
 #endif
 #define MyAppExeName "saydesk.exe"
 
@@ -87,10 +87,13 @@ Name: "autostart"; Description: "Start SayDesk automatically when I sign in to W
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+; Right click on a file > Send to > My phone.
+Name: "{usersendto}\My phone (SayDesk)"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--send-to-phone"; IconFilename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 
 [Registry]
 ; Autostart for the current user only; removed on uninstall.

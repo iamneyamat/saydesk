@@ -192,17 +192,23 @@ void main() {
       app.dispose();
     });
 
-    test('a shared file waits for a yes', () async {
+    test('shared files wait for the PC and then go by themselves', () async {
+      final pc = await FakePc.start();
       final app = await openedWith({
-        'file': {'uri': 'content://x', 'name': 'a.jpg', 'size': 12},
+        'files': [
+          {'uri': 'content://x', 'name': 'a.jpg', 'size': 12},
+          {'uri': 'content://y', 'name': 'b.jpg', 'size': 7},
+          {'uri': '', 'name': 'broken', 'size': 7},
+        ],
       });
-      expect(app.sharedFile!.name, 'a.jpg');
-      expect(app.fileMoves, isEmpty);
-      expect(app.answerSharedFile(send: true), app.strings.connectFirst);
-      expect(app.sharedFile, isNotNull, reason: 'still there to send later');
-      app.answerSharedFile(send: false);
-      expect(app.sharedFile, isNull);
+      expect(app.fileMoves.map((m) => m.name), ['a.jpg', 'b.jpg']);
+      expect(app.fileMoves.every((m) => m.state == MoveState.moving), isTrue);
+      await app.tryPair(wifi(pc));
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(pc.filesPut, ['a.jpg', 'b.jpg']);
       app.dispose();
+      await pc.stop();
     });
 
     test('an answer that makes no sense is nothing', () {
@@ -299,7 +305,13 @@ void main() {
     });
   });
 
-  testWidgets('a file offered by the PC shows as a question', (tester) async {
+  testWidgets('a file of the PC comes in without a question', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    messenger.setMockMethodCallHandler(
+      _files,
+      (call) async => call.method == 'create' ? 'content://new' : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(_files, null));
     final app = AppController()..debugMarkConnected();
     addTearDown(app.dispose);
     await tester.pumpWidget(MaterialApp(home: HomeScreen(controller: app)));
@@ -312,11 +324,12 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('The PC sends plan.pdf (2.4 MB).'), findsOneWidget);
-    expect(app.fileMoves.single.state, MoveState.offered);
-    await tester.tap(find.text('No thanks'));
+    expect(find.text('Getting plan.pdf'), findsOneWidget);
+    expect(app.fileMoves.single.state, MoveState.moving);
+    await tester.tap(find.byTooltip('Cancel'));
     await tester.pump();
     expect(app.fileMoves, isEmpty);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('the language changes at once, and is remembered', (

@@ -5,6 +5,7 @@
 // SHOT_EMPTY=1 to render the empty states instead.
 // SHOT_ALPHA=1 writes RGBA .pam files, see-through where the window is.
 // SHOT_PICTURES=<dir> with a.png, b.png, c.png: what the jobs show.
+// SHOT_ICONS=<dir> with <name of the app>.png: the pictures of the apps.
 use std::cell::RefCell;
 use std::rc::Rc;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -181,6 +182,47 @@ fn sample_data(app: &AppWindow) {
     let _ = SharedString::default();
 }
 
+fn one_app(name: &str, way: &str, connected: bool) -> AppItem {
+    let icon = std::env::var_os("SHOT_ICONS")
+        .and_then(|d| slint::Image::load_from_path(&std::path::Path::new(&d).join(format!("{name}.png"))).ok());
+    AppItem {
+        name: name.into(),
+        way: way.into(),
+        connected,
+        has_icon: icon.is_some(),
+        icon: icon.unwrap_or_default(),
+    }
+}
+
+fn one_file(name: &str, facts: &str, to_phone: bool, state: &str, part: f32) -> FileItem {
+    FileItem { id: name.into(), name: name.into(), facts: facts.into(), to_phone, state: state.into(), part, here: !to_phone }
+}
+
+/// The pages "Apps" and "Files".
+fn shelf(desk: &Desk) {
+    desk.set_my_apps(ModelRc::new(VecModel::from(vec![
+        one_app("Blender", "inside", true),
+        one_app("Google Chrome", "screen", true),
+        one_app("Notepad", "screen", true),
+    ])));
+    desk.set_apps(ModelRc::new(VecModel::from(vec![
+        one_app("Calculator", "screen", false),
+        one_app("File Explorer", "screen", false),
+        one_app("Microsoft Edge", "screen", false),
+        one_app("Paint", "screen", false),
+        one_app("Snipping Tool", "screen", false),
+    ])));
+    desk.set_files_moving(ModelRc::new(VecModel::from(vec![
+        one_file("holiday.mp4", "On its way: 30 MB of 48 MB", true, "moving", 0.62),
+    ])));
+    desk.set_files(ModelRc::new(VecModel::from(vec![
+        one_file("report.pdf", "Sent to your phone. 1.2 MB, 14:05", true, "done", 1.0),
+        one_file("IMG_2041.jpg", "From your phone. 3.4 MB, 13:48", false, "done", 1.0),
+        one_file("notes.txt", "From your phone. 2 KB, 11:20", false, "done", 1.0),
+    ])));
+    desk.set_files_folder("Downloads\\SayDesk".into());
+}
+
 fn main() {
     slint::platform::set_platform(Box::new(ShotPlatform)).unwrap();
     let outdir = std::env::args().nth(1).unwrap_or_else(|| "/tmp/saydesk-shots".into());
@@ -263,6 +305,11 @@ fn main() {
         app.set_page(page);
         render(&format!("{outdir}/{name}.ppm"), w, h);
         render(&format!("{outdir}/{name}-tall.ppm"), w, 1700);
+    }
+    shelf(&app.global::<Desk>());
+    for (page, name) in [(4, "apps"), (6, "files")] {
+        app.set_page(page);
+        render(&format!("{outdir}/{name}.ppm"), w, h);
     }
     app.set_page(7);
     for (tab, name) in ["general", "safety", "work", "look"].iter().enumerate() {

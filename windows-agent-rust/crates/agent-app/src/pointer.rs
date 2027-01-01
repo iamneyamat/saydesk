@@ -17,7 +17,7 @@ use crate::AnnotationOverlay;
 
 #[cfg(windows)]
 #[allow(unused_imports)] // an example uses only a part
-pub use win::{on_top, screen_at, window_below, work_area};
+pub use win::{on_top, screen_at, own_window_in_front, window_below, work_area};
 #[cfg(windows)]
 use crate::notch::animations_off;
 
@@ -27,6 +27,7 @@ mod plain {
     pub fn screen_at(_: (i32, i32)) -> (i32, i32, i32, i32) { (0, 0, 1920, 1080) }
     pub fn on_top(_: &slint::Window, _: bool) {}
     pub fn window_below() -> (isize, [i32; 4]) { (0, [0; 4]) }
+    pub fn own_window_in_front() -> bool { false }
     pub fn animations_off() -> bool { false }
 }
 #[cfg(not(windows))]
@@ -440,6 +441,16 @@ mod win {
             let _ = GetWindowRect(front, &mut rect);
             (front.0 as isize, [rect.left, rect.top, rect.right, rect.bottom])
         }
+    }
+
+    /// Does the user look at a window of SayDesk?
+    pub fn own_window_in_front() -> bool {
+        let mut process = 0;
+        // SAFETY: `process` outlives the call.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+        }
+        process == std::process::id()
     }
 
     /// Left, top, width, height of the screen this place is on.

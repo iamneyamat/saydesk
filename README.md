@@ -57,13 +57,21 @@ Windows 10 or 11, 64-bit. Phone app for Android 7 or newer.
 
 *Both apps speak Bangla and English.*
 
-More pages: [Phone](docs/screenshots/pc-phone.png), [AI](docs/screenshots/pc-ai.png), [Voice](docs/screenshots/pc-voice.png), [Safety](docs/screenshots/pc-safety.png). The pictures are the real apps with sample data.
+![The Apps page: every app on the PC, with a Connect button](docs/screenshots/pc-apps.png)
+
+*Apps: everything installed on your PC. One press connects it.*
+
+![The Files page: drop a file, and it is on the phone](docs/screenshots/pc-files.png)
+
+*Files: drop them here and they are on your phone.*
+
+More pages: [Settings](docs/screenshots/pc-settings.png), [Phone](docs/screenshots/pc-phone.png), [AI](docs/screenshots/pc-ai.png), [Voice](docs/screenshots/pc-voice.png), [Safety](docs/screenshots/pc-safety.png). The pictures are the real apps with sample data.
 
 ## How it works
 
-1. **You say it.** At the PC, press Talk or `Ctrl+Shift+Space` and speak, or type. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
+1. **You say it.** At the PC, say "Hey SayDesk", press Talk or `Ctrl+Shift+Space` and speak, or type. You can choose another shortcut with one click. From the phone, speak or type the same way. Bangla, English, and Banglish all work, including messy, roundabout sentences.
 2. **It understands.** Everyday commands like "Notepad kholo", "volume 50", or "Recycle Bin clear koro" are built in (79 of them) and need no AI when you type them. To speak at the PC, use a free Gemini key, or download a Whisper model that listens on the PC itself. Bigger jobs go to the AI you connected.
-3. **It does it.** It looks at the screen, takes one step, checks the result, and continues until the job is done. Progress shows in plain words.
+3. **It does it.** It looks at the screen, takes one step, checks the result, and continues until the job is done. One request can hold 12, 15 or 20 steps. Progress shows in plain words.
 4. **It tells you** what happened, out loud or only in writing. You choose on the **Voice** page.
 
 ## You stay in control
@@ -97,6 +105,8 @@ Step-by-step instructions for every option, including what to do when a key is r
 
 **Updating?** Run the new installer over the old one. Settings, sign-ins, and the paired phone stay. The APK from Releases goes over an older one from Releases; over one you built yourself, remove the old app first and scan the QR code again.
 
+**"SayDesk only shows the steps" at the top of the window?** Press **Let it work** there.
+
 Guides in Bangla: [how to use it, with example commands](docs/HOW-TO-USE.md), and [voice and the drawing pen](docs/VOICE-GUIDE-BN.md).
 
 ### Using it away from home
@@ -125,7 +135,9 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **Can I speak without a Gemini key?** Yes, at the PC. Open **Voice**, choose **This PC**, and download a model: Whisper Bengali (424 MiB) for Bangla, Whisper Base (141 MiB) for English. The model only writes down what you say; the AI you connected does the work.
 
-**Is there a wake word?** Yes, on the PC: "Hey SayDesk", with the small Whisper model (141 MiB). The PC itself listens for the name. What you say after it has to be English for now.
+**Is there a wake word?** Yes, on the PC: "Hey SayDesk", with the small Whisper model (141 MiB). The PC itself listens for the name; nothing leaves it before that. With Gemini you can go on in Bangla or English. If it does not come, teach it your voice on the **Voice** page: say the name three times.
+
+**How do I send a file to my phone?** Drop it on the **Files** page, or right-click it and choose **Send to > My phone (SayDesk)**. From the phone, press Share in any app and choose SayDesk.
 
 **Can it work when I am outside?** Yes, through your own relay (see above). It works on mobile data and needs no router settings or port forwarding.
 
@@ -133,16 +145,17 @@ Honest limits: masking of sensitive screens is a safety net, not a guarantee. A 
 
 **Why does Windows warn about the installer?** It is not code-signed yet. The project has no signing certificate so far. The APK is not from the Play Store either, so Android asks before installing it.
 
-## What is new in 2.5.0
+## What is new in 2.6.0
 
-- **A new look and a new icon**, light and dark, on the PC and the phone. Every screen is in Bangla or English.
-- **Bigger jobs.** It works through many steps to the end, opens menus inside menus, finds things in long lists, and can write and run a small script after your Yes.
-- **It draws and points.** "Draw a cat in Paint", or "where is the Export button?" and it marks the place on the screen.
-- **Voice.** "Hey SayDesk" without a key press, "SayDesk stop" and "SayDesk on", and Mute beside Stop.
-- **Phone.** The PC's screen as smooth video while you talk, files both ways, shared copy and paste, your own buttons, a widget, and waking the PC on the same Wi-Fi.
-- **History** with the steps and pictures of each job.
+- **It understands you through Gemini.** A long request is no longer cut into pieces at the first short pause.
+- **"Hey SayDesk" comes when you call**, and what follows the name can be Bangla.
+- **Long jobs.** 12, 15 and 20 steps in one request, done to the end in our tests.
+- **Apps.** A page with every app on your PC and a Connect button. Nothing to set up.
+- **Files.** Drop a file on the Files page and it is on the phone. If the phone is away, the file waits for it.
+- **Shortcut.** Choose Ctrl+Shift+Space, Ctrl+Space, Ctrl+Windows or Windows+Space with one click.
+- **Settings** in four short tabs.
 
-The full list, with what was tested and what was not: [docs/CHANGES-2.5.0.md](docs/CHANGES-2.5.0.md). Before that: [2.4.4](docs/WINDOWS-2.4.4.md).
+The full list, with what was tested and what was not: [docs/CHANGES-2.6.0.md](docs/CHANGES-2.6.0.md). Before that: [2.5.0](docs/CHANGES-2.5.0.md), [2.4.4](docs/WINDOWS-2.4.4.md).
 
 ## Build it yourself
 

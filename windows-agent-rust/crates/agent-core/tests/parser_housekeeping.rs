@@ -60,6 +60,9 @@ fn housekeeping_variants() {
     check("folder বানাও: Reports", "create_folder", Some(("name", "Reports")));
     check("create folder Reports", "create_folder", Some(("name", "Reports")));
     check("নতুন ফোল্ডার বানাও ছবি", "create_folder", None);
+    check("file বানাও: notes.txt", "create_file", Some(("name", "notes.txt")));
+    check("create file Todo.md", "create_file", Some(("name", "Todo.md")));
+    check("notes.txt নামে একটা ফাইল বানাও", "create_file", Some(("name", "notes.txt")));
     // Empty temp (gated)
     check("temp files clear করো", "empty_temp_files", None);
     check("টেম্প ফাইল মুছে দাও", "empty_temp_files", None);

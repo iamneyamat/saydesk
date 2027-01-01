@@ -68,6 +68,7 @@ class FakePc {
   final List<String> readable = [];
   final List<Map<String, dynamic>> answersGiven = [];
   final List<List<int>> heard = [];
+  final List<String> filesPut = [];
   void Function(Map<String, Object?>)? sayNow;
   final Set<String> ran = {};
   bool asRelay = false;
@@ -156,6 +157,8 @@ class FakePc {
           });
         case 'confirm_result':
           answersGiven.add(message);
+        case 'file_put':
+          filesPut.add(message['name'] as String);
         case 'ping' when answers:
           say({'type': 'pong', 'id': message['id']});
         case 'command' when message['needAck'] == true:

@@ -91,7 +91,12 @@ fn param_schema(command: &str) -> Vec<(&'static str, &'static str, bool, &'stati
         "media_control" => vec![("action", "string", true, "play_pause, next or previous")],
         "create_folder" => vec![
             ("name", "string", true, "Folder name"),
-            ("parent", "string", false, "Parent path (default: home)"),
+            ("parent", "string", false, "Folder it goes in: a path or a folder's name (default: home)"),
+        ],
+        "create_file" => vec![
+            ("name", "string", true, "File name, for example notes.txt"),
+            ("parent", "string", false, "Folder it goes in: a path or a folder's name (default: Documents)"),
+            ("text", "string", false, "What stands in the file; leave out for an empty file"),
         ],
         "wifi_control" => vec![("action", "string", true, "on or off")],
         "dark_mode" => vec![("action", "string", true, "on, off or toggle")],
@@ -287,7 +292,7 @@ fn execute_tool(
     // by name, no odd paths or addresses.
     if matches!(
         name,
-        "open_app" | "close_app" | "open_folder" | "open_url" | "create_folder" | "zip_path" | "rename_path"
+        "open_app" | "close_app" | "open_folder" | "open_url" | "create_folder" | "create_file" | "zip_path" | "rename_path"
     ) {
         let step = PlanStep { command: name.to_string(), params: params.clone() };
         if let Err(why) = validate_plan(std::slice::from_ref(&step)) {

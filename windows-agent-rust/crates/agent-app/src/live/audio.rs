@@ -38,13 +38,114 @@ pub struct AudioIo {
     _input: Option<cpal::Stream>,
     /// The microphone Windows takes the echo out of, when it can.
     #[cfg(windows)]
-    clean_input: Option<agent_core::win_mic::Mic>,
+    _clean_input: Option<agent_core::win_mic::Mic>,
     #[cfg(windows)]
     _output: Option<cpal::Stream>,
     #[cfg(windows)]
     play_tx: Option<Sender<Vec<i16>>>,
     #[cfg(windows)]
-    waiting: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<f32>>>,
+    waiting: std::sync::Arc<std::sync::Mutex<Playback>>,
+    /// Listens to what this PC plays, to take it out of the microphone.
+    #[cfg(windows)]
+    _played: Option<cpal::Stream>,
+}
+
+/// The reply on its way to the speaker. It comes over the internet in
+/// pieces that are sometimes late. Each hole would cut a word in two, so
+/// it begins with a little in hand, and after a hole it waits again.
+#[derive(Default)]
+pub struct Playback {
+    sound: std::collections::VecDeque<f32>,
+    /// Samples for each second.
+    rate: usize,
+    plays: bool,
+    /// No more comes for now: do not wait for it.
+    whole: bool,
+    /// How loud it is now. It goes up and down quickly, but never jumps:
+    /// a jump is a click in the ear.
+    fade: f32,
+    last: f32,
+}
+
+impl Playback {
+    /// So many thousandths of a second are in hand before it begins.
+    const IN_HAND: usize = 220;
+    /// The longest reply kept. Gemini sends faster than it is spoken, so
+    /// a long answer waits here almost whole. With less room its middle
+    /// was thrown away, and it sounded cut.
+    const LONGEST: usize = 300;
+
+    pub fn new(rate: usize) -> Self {
+        Self { rate, ..Self::default() }
+    }
+
+    pub fn add(&mut self, sound: impl Iterator<Item = f32>) {
+        self.whole = false;
+        self.sound.extend(sound);
+        self.sound.truncate(self.rate * Self::LONGEST);
+    }
+
+    pub fn whole(&mut self) {
+        self.whole = true;
+    }
+
+    pub fn clear(&mut self) {
+        self.sound.clear();
+        self.plays = false;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sound.is_empty()
+    }
+
+    pub fn next(&mut self) -> f32 {
+        if !self.plays {
+            self.plays = !self.sound.is_empty()
+                && (self.whole || self.sound.len() >= self.rate * Self::IN_HAND / 1000);
+        }
+        let step = 1.0 / (self.rate as f32 * 0.005).max(1.0);
+        if let Some(sample) = self.plays.then(|| self.sound.pop_front()).flatten() {
+            self.fade = (self.fade + step).min(1.0);
+            self.last = sample;
+            return sample * self.fade;
+        }
+        self.plays = false;
+        self.fade = (self.fade - step).max(0.0);
+        self.last * self.fade
+    }
+}
+
+/// Changes the number of samples a second, piece after piece, without a
+/// seam between them.
+pub struct Resampler {
+    from: u32,
+    to: u32,
+    last: i16,
+    /// Where the next sample is, counted from `last`.
+    at: f64,
+}
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Self {
+        Self { from, to, last: 0, at: 1.0 }
+    }
+
+    pub fn more(&mut self, input: &[i16]) -> Vec<i16> {
+        let step = self.from as f64 / self.to as f64;
+        let mut out = Vec::with_capacity((input.len() as f64 / step) as usize + 1);
+        while (self.at as usize) < input.len() || (self.at as usize == input.len() && self.at.fract() == 0.0) {
+            let at = self.at as usize;
+            let of = |i: usize| if i == 0 { self.last } else { input[i - 1] } as f64;
+            let b = if at < input.len() { of(at + 1) } else { of(at) };
+            out.push((of(at) + (b - of(at)) * self.at.fract()) as i16);
+            self.at += step;
+        }
+        if let Some(last) = input.last() {
+            self.at -= input.len() as f64;
+            self.last = *last;
+        }
+        out
+    }
 }
 
 impl AudioIo {
@@ -81,12 +182,20 @@ impl AudioIo {
         }
     }
 
-    /// Can the microphone stay open while the speaker talks?
-    pub fn echo_free(&self) -> bool {
+    #[cfg(test)]
+    pub fn windows_cleans(&self) -> bool {
+        self._clean_input.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn hears_speaker(&self) -> bool {
+        self._played.is_some()
+    }
+
+    /// The reply is complete: play the rest without waiting for more.
+    pub fn whole_reply(&self) {
         #[cfg(windows)]
-        return self.clean_input.is_some();
-        #[cfg(not(windows))]
-        false
+        self.waiting.lock().unwrap().whole();
     }
 
     /// Is part of the reply still to be heard?
@@ -136,48 +245,105 @@ pub fn level(pcm: &[i16]) -> f32 {
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{resample, unless_muted, AudioIo, MicChunk};
+    use super::super::own_voice::Cleaner;
+    use super::{unless_muted, AudioIo, MicChunk, Playback, Resampler};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::collections::VecDeque;
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Mutex};
 
+    type Hears = Arc<dyn Fn(Vec<i16>) + Send + Sync>;
+
     pub fn microphone(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
+        open(Arc::new(move |sound| {
+            let _ = mic_tx.try_send(unless_muted(sound));
+        }))
+    }
+
+    fn open(heard: Hears) -> Result<AudioIo, String> {
         let host = cpal::default_host();
 
         // Best is a microphone without the sound of this PC in it: then
         // music does not disturb and the user can talk over the reply.
-        let clean_tx = mic_tx.clone();
-        let clean_input = agent_core::win_mic::open_without_echo(move |sound| {
-            let _ = clean_tx.try_send(unless_muted(sound));
-        });
+        let clean = heard.clone();
+        let clean_input = agent_core::win_mic::open_without_echo(move |sound| clean(sound));
         let input_stream = match clean_input {
             Some(_) => None,
-            None => Some(plain_microphone(&host, mic_tx)?),
+            None => Some(plain_microphone(&host, heard)?),
         };
         Ok(AudioIo {
             _input: input_stream,
-            clean_input,
+            _clean_input: clean_input,
             _output: None,
             play_tx: None,
             waiting: Arc::default(),
+            _played: None,
         })
     }
 
     pub fn start(mic_tx: std::sync::mpsc::SyncSender<MicChunk>) -> Result<AudioIo, String> {
-        let mut io = microphone(mic_tx)?;
+        // Windows may take the echo out, but seldom all of it, so what
+        // the speaker plays is taken out here too.
+        let cleaner = Arc::new(Mutex::new(Cleaner::new()));
+        let of_mic = cleaner.clone();
+        let mut io = open(Arc::new(move |sound| {
+            let sound = of_mic.lock().unwrap().clean(&sound);
+            if !sound.is_empty() {
+                let _ = mic_tx.try_send(unless_muted(sound));
+            }
+        }))?;
+        let host = cpal::default_host();
+        // Everything this PC plays: the reply, but music and films too.
+        io._played = whats_played(&host, cleaner.clone()).ok();
+        let tell = io._played.is_none().then_some(cleaner);
         // A PC without a speaker can still listen; the answer is
         // on screen.
-        if let Ok((stream, tx)) = speaker(&cpal::default_host(), io.waiting.clone()) {
+        if let Ok((stream, tx)) = speaker(&host, io.waiting.clone(), tell) {
             (io._output, io.play_tx) = (Some(stream), Some(tx));
         }
         Ok(io)
     }
 
-    fn plain_microphone(
-        host: &cpal::Host,
-        mic_tx: std::sync::mpsc::SyncSender<MicChunk>,
-    ) -> Result<cpal::Stream, String> {
+    fn mono<T: Copy>(data: &[T], channels: usize, as_f32: fn(T) -> f32) -> Vec<i16> {
+        data.chunks(channels.max(1))
+            .map(|frame| {
+                let sum: f32 = frame.iter().map(|s| as_f32(*s)).sum();
+                ((sum / frame.len() as f32).clamp(-1.0, 1.0) * 32767.0) as i16
+            })
+            .collect()
+    }
+
+    fn of_i16(sample: i16) -> f32 {
+        sample as f32 / 32768.0
+    }
+
+    /// Windows lets a program hear what goes to the speaker.
+    fn whats_played(host: &cpal::Host, cleaner: Arc<Mutex<Cleaner>>) -> Result<cpal::Stream, String> {
+        let device = host.default_output_device().ok_or("")?;
+        let config = device.default_output_config().map_err(|_| "")?;
+        let channels = config.channels() as usize;
+        let mut rate = Resampler::new(config.sample_rate().0, 16_000);
+        let mut tell = move |sound: Vec<i16>| cleaner.lock().unwrap().played(&rate.more(&sound));
+        let stream = match config.sample_format() {
+            cpal::SampleFormat::F32 => device.build_input_stream(
+                &config.config(),
+                move |data: &[f32], _| tell(mono(data, channels, |s| s)),
+                |_| {},
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_input_stream(
+                &config.config(),
+                move |data: &[i16], _| tell(mono(data, channels, of_i16)),
+                |_| {},
+                None,
+            ),
+            _ => return Err(String::new()),
+        }
+        .map_err(|_| String::new())?;
+        stream.play().map_err(|_| String::new())?;
+        Ok(stream)
+    }
+
+    fn plain_microphone(host: &cpal::Host, heard: Hears) -> Result<cpal::Stream, String> {
         // --- Microphone -> 16 kHz mono ---
         let in_device = host
             .default_input_device()
@@ -185,37 +351,19 @@ mod windows_impl {
         let in_config = in_device
             .default_input_config()
             .map_err(|_| "Check the default input device and allow microphone access for desktop apps in Windows Settings.")?;
-        let in_rate = in_config.sample_rate().0;
+        let mut rate = Resampler::new(in_config.sample_rate().0, 16_000);
         let in_channels = in_config.channels() as usize;
         let err_fn = |_| {};
         let input_stream = match in_config.sample_format() {
             cpal::SampleFormat::F32 => in_device.build_input_stream(
                 &in_config.config(),
-                move |data: &[f32], _| {
-                    let mono: Vec<i16> = data
-                        .chunks(in_channels.max(1))
-                        .map(|frame| {
-                            let avg: f32 = frame.iter().sum::<f32>() / frame.len() as f32;
-                            (avg.clamp(-1.0, 1.0) * 32767.0) as i16
-                        })
-                        .collect();
-                    let _ = mic_tx.try_send(unless_muted(resample(&mono, in_rate, 16_000)));
-                },
+                move |data: &[f32], _| heard(rate.more(&mono(data, in_channels, |s| s))),
                 err_fn,
                 None,
             ),
             cpal::SampleFormat::I16 => in_device.build_input_stream(
                 &in_config.config(),
-                move |data: &[i16], _| {
-                    let mono: Vec<i16> = data
-                        .chunks(in_channels.max(1))
-                        .map(|frame| {
-                            (frame.iter().map(|s| *s as i32).sum::<i32>()
-                                / frame.len() as i32) as i16
-                        })
-                        .collect();
-                    let _ = mic_tx.try_send(unless_muted(resample(&mono, in_rate, 16_000)));
-                },
+                move |data: &[i16], _| heard(rate.more(&mono(data, in_channels, of_i16))),
                 err_fn,
                 None,
             ),
@@ -230,7 +378,8 @@ mod windows_impl {
 
     fn speaker(
         host: &cpal::Host,
-        queue: Arc<Mutex<VecDeque<f32>>>,
+        queue: Arc<Mutex<Playback>>,
+        tell: Option<Arc<Mutex<Cleaner>>>,
     ) -> Result<(cpal::Stream, Sender<Vec<i16>>), String> {
         let err_fn = |_| {};
         // --- Speaker <- 24 kHz mono ---
@@ -243,35 +392,44 @@ mod windows_impl {
             .map_err(|_| "The speaker could not be opened.")?;
         let out_rate = out_config.sample_rate().0;
         let out_channels = out_config.channels() as usize;
+        *queue.lock().unwrap() = Playback::new(out_rate as usize);
         // Feeder thread: 24 kHz chunks -> device-rate float queue.
         {
             let queue = queue.clone();
             std::thread::spawn(move || {
+                let mut rate = Resampler::new(24_000, out_rate);
                 while let Ok(chunk) = play_rx.recv() {
                     let mut q = queue.lock().unwrap();
                     if chunk.is_empty() {
                         q.clear();
                         continue;
                     }
-                    for s in resample(&chunk, 24_000, out_rate) {
-                        q.push_back(s as f32 / 32768.0);
-                    }
-                    // A stalled output device must not retain an entire session.
-                    let excess = q.len().saturating_sub(out_rate as usize * 12);
-                    q.drain(..excess);
+                    q.add(rate.more(&chunk).into_iter().map(of_i16));
                 }
             });
         }
+        // Fills one block and tells the cleaner what it was, if nobody
+        // else does.
+        let mut to_mic = Resampler::new(out_rate, 16_000);
+        let mut block = move |many: usize| -> Vec<f32> {
+            let sound: Vec<f32> = {
+                let mut q = queue.lock().unwrap();
+                (0..many).map(|_| q.next()).collect()
+            };
+            if let Some(cleaner) = &tell {
+                let sound: Vec<i16> = sound.iter().map(|s| (s * 32767.0) as i16).collect();
+                cleaner.lock().unwrap().played(&to_mic.more(&sound));
+            }
+            sound
+        };
+        let out_channels = out_channels.max(1);
         let output_stream = match out_config.sample_format() {
             cpal::SampleFormat::F32 => out_device.build_output_stream(
                 &out_config.config(),
                 move |data: &mut [f32], _| {
-                    let mut q = queue.lock().unwrap();
-                    for frame in data.chunks_mut(out_channels.max(1)) {
-                        let s = q.pop_front().unwrap_or(0.0);
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
+                    let sound = block(data.len() / out_channels);
+                    for (frame, s) in data.chunks_mut(out_channels).zip(sound) {
+                        frame.fill(s);
                     }
                 },
                 err_fn,
@@ -280,12 +438,9 @@ mod windows_impl {
             cpal::SampleFormat::I16 => out_device.build_output_stream(
                 &out_config.config(),
                 move |data: &mut [i16], _| {
-                    let mut q = queue.lock().unwrap();
-                    for frame in data.chunks_mut(out_channels.max(1)) {
-                        let s = (q.pop_front().unwrap_or(0.0) * 32767.0) as i16;
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
+                    let sound = block(data.len() / out_channels);
+                    for (frame, s) in data.chunks_mut(out_channels).zip(sound) {
+                        frame.fill((s * 32767.0) as i16);
                     }
                 },
                 err_fn,
@@ -299,5 +454,75 @@ mod windows_impl {
             .map_err(|_| "The speaker could not start.")?;
 
         Ok((output_stream, play_tx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(reply: &mut Playback, ms: usize) -> Vec<f32> {
+        (0..reply.rate * ms / 1000).map(|_| reply.next()).collect()
+    }
+
+    fn holes(heard: &[f32]) -> usize {
+        let first = heard.iter().position(|s| *s > 0.4).unwrap_or(heard.len());
+        let last = heard.iter().rposition(|s| *s > 0.4).unwrap_or(0);
+        heard[first..last.max(first)].windows(2).filter(|w| w[0] > 0.25 && w[1] <= 0.25).count()
+    }
+
+    /// Pieces of 40 ms that are up to 150 ms late, as on a bad line.
+    #[test]
+    fn late_pieces_make_no_holes() {
+        let mut reply = Playback::new(1_000);
+        let mut heard = Vec::new();
+        for late in [0, 80, 150, 0, 120, 0, 90, 150, 0, 0].repeat(4) {
+            heard.extend(play(&mut reply, late));
+            // What was held up comes together with the next.
+            reply.add(std::iter::repeat_n(0.5, 40 + late));
+            heard.extend(play(&mut reply, 40));
+        }
+        reply.whole();
+        heard.extend(play(&mut reply, 2_000));
+        assert_eq!(holes(&heard), 0);
+        assert!(reply.is_empty());
+    }
+
+    /// Gemini sends a minute of speech in a few seconds.
+    #[test]
+    fn nothing_of_a_long_answer_is_thrown_away() {
+        let mut reply = Playback::new(1_000);
+        reply.add((0..60_000).map(|i| i as f32));
+        reply.whole();
+        let heard = play(&mut reply, 60_000);
+        assert_eq!(heard[30_000], 30_000.0);
+        assert_eq!(heard[59_999], 59_999.0);
+    }
+
+    #[test]
+    fn a_short_answer_is_not_kept_waiting() {
+        let mut reply = Playback::new(1_000);
+        reply.add(std::iter::repeat_n(0.5, 100));
+        assert!(play(&mut reply, 50).iter().all(|s| *s == 0.0), "more may come");
+        reply.whole();
+        assert!(play(&mut reply, 100)[50] == 0.5);
+        reply.add(std::iter::repeat_n(0.5, 300));
+        assert!(play(&mut reply, 50)[40] == 0.5);
+        reply.clear();
+        let after = play(&mut reply, 50);
+        assert!(after[0] > 0.0 && after[20] == 0.0, "it fades out instead of a click");
+    }
+
+    #[test]
+    fn pieces_join_without_a_seam() {
+        for (from, to) in [(24_000, 48_000), (24_000, 44_100), (48_000, 16_000), (44_100, 16_000), (16_000, 16_000)] {
+            let line: Vec<i16> = (0..9_600).map(|i| i as i16).collect();
+            let mut rate = Resampler::new(from, to);
+            let out: Vec<i16> = line.chunks(441).flat_map(|part| rate.more(part)).collect();
+            let wanted = line.len() * to as usize / from as usize;
+            assert!(out.len().abs_diff(wanted) <= 2, "{from} to {to}: {} of {wanted}", out.len());
+            let step = from as f32 / to as f32;
+            assert!(out.windows(2).all(|w| ((w[1] - w[0]) as f32 - step).abs() <= 1.0), "{from} to {to}");
+        }
     }
 }

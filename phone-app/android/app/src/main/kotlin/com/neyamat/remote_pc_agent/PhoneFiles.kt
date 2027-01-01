@@ -75,6 +75,7 @@ class PhoneFiles(
                 REQUEST_PICK,
                 Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     .setType("*/*"),
             )
             "read" -> onDisk(result) {
@@ -131,12 +132,14 @@ class PhoneFiles(
                 val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (stream != null) {
-                    describe(stream) { file ->
-                        if (file != null) tell(mapOf("file" to file))
-                    }
+                    share(listOf(stream))
                 } else if (!text.isNullOrBlank()) {
                     tell(mapOf("text" to text.take(20_000)))
                 }
+            }
+            intent.action == Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                share(intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty())
             }
             // Any app can start this activity; only the widget knows the token.
             PadWidget.isOurs(activity, intent) -> tell(
@@ -146,6 +149,10 @@ class PhoneFiles(
                 ),
             )
         }
+    }
+
+    private fun share(uris: List<Uri>) = describe(uris.take(MOST)) { files ->
+        if (files.isNotEmpty()) tell(mapOf("files" to files))
     }
 
     private fun tell(what: Map<String, Any?>) {
@@ -172,35 +179,47 @@ class PhoneFiles(
         if (code != REQUEST_PICK && code != REQUEST_SAVE) return false
         val result = waiting ?: return true
         waiting = null
-        val uri = data?.data?.takeIf { resultCode == Activity.RESULT_OK }
+        val answer = data?.takeIf { resultCode == Activity.RESULT_OK }
+        // Several come as a clip, one as the address itself.
+        val several = answer?.clipData
+        val uris = if (several != null) {
+            (0 until several.itemCount).mapNotNull { several.getItemAt(it).uri }
+        } else {
+            listOfNotNull(answer?.data)
+        }
         when {
-            uri == null -> result.success(null)
-            code == REQUEST_SAVE -> result.success(uri.toString())
-            else -> describe(uri) { result.success(it) }
+            uris.isEmpty() -> result.success(null)
+            code == REQUEST_SAVE -> result.success(uris.first().toString())
+            else -> describe(uris.take(MOST)) { result.success(it) }
         }
         return true
     }
 
-    private fun describe(uri: Uri, then: (Map<String, Any?>?) -> Unit) {
-        // A "file:" address could point into this app's own folder.
-        if (uri.scheme != "content") return then(null)
+    /** Name and size of each; the ones that cannot be read are left out. */
+    private fun describe(uris: List<Uri>, then: (List<Map<String, Any?>>) -> Unit) {
         disk.execute {
-            val file = quietly {
-                var name: String? = null
-                var size = -1L
-                activity.contentResolver.query(uri, null, null, null, null)?.use { row ->
-                    if (row.moveToFirst()) {
-                        val n = row.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val s = row.getColumnIndex(OpenableColumns.SIZE)
-                        if (n >= 0) name = row.getString(n)
-                        if (s >= 0 && !row.isNull(s)) size = row.getLong(s)
-                    }
-                }
-                if (size < 0) size = count(uri)
-                mapOf("uri" to uri.toString(), "name" to name, "size" to size)
-            }
-            main.post { then(file) }
+            val files = uris.mapNotNull { uri -> quietly { describe(uri) } }
+            main.post { then(files) }
         }
+    }
+
+    private fun describe(uri: Uri): Map<String, Any?>? {
+        // A "file:" address could point into this app's own folder, and
+        // so could one of this app's own addresses.
+        if (uri.scheme != "content") return null
+        if (uri.authority.orEmpty().startsWith(activity.packageName)) return null
+        var name: String? = null
+        var size = -1L
+        activity.contentResolver.query(uri, null, null, null, null)?.use { row ->
+            if (row.moveToFirst()) {
+                val n = row.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val s = row.getColumnIndex(OpenableColumns.SIZE)
+                if (n >= 0) name = row.getString(n)
+                if (s >= 0 && !row.isNull(s)) size = row.getLong(s)
+            }
+        }
+        if (size < 0) size = count(uri)
+        return mapOf("uri" to uri.toString(), "name" to name, "size" to size)
     }
 
     /** Some apps share a stream and do not say how long it is. */
@@ -363,5 +382,8 @@ class PhoneFiles(
     companion object {
         private const val REQUEST_PICK = 4110
         private const val REQUEST_SAVE = 4111
+
+        /** At once. */
+        private const val MOST = 50
     }
 }

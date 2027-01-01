@@ -1,7 +1,7 @@
 // Everything the pages show and everything they can ask for. main.rs
 // fills it through the window, which has an alias for each line here.
 
-import { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem } from "controls.slint";
+import { PhoneItem, ActivityItem, PermissionItem, ChecklistItem, VoiceItem, TranscriptItem, TimerItem, MonitorItem, JobItem, StepItem, AppItem, FileItem } from "controls.slint";
 
 export global Desk {
     in-out property <int> page: 0;
@@ -40,6 +40,31 @@ export global Desk {
     in-out property <string> new-version: "";
     in-out property <bool> update-check: true;
     callback open-update();
+    // The apps of this PC (pages/apps.slint)
+    in-out property <[AppItem]> apps;
+    in-out property <[AppItem]> my-apps;
+    in-out property <bool> apps-loading: false;
+    callback apps-wanted();
+    callback apps-search(string);
+    callback app-connect(string, bool);
+    callback app-open(string);
+
+    // Files to and from the phone (pages/files.slint)
+    in-out property <[FileItem]> files-moving;
+    in-out property <[FileItem]> files;
+    // 0 all, 1 from the phone, 2 to the phone
+    in-out property <int> files-kind: 0;
+    in-out property <int> files-new: 0;
+    in-out property <string> files-folder: "";
+    // A file is held over the window.
+    in-out property <bool> drop-here: false;
+    callback files-wanted();
+    callback files-pick();
+    callback files-open-folder();
+    callback files-forget();
+    callback file-open(string);
+    callback file-show(string);
+    callback file-cancel(string);
     in-out property <string> pc-address: "";
     in-out property <string> relay-url: "";
     in-out property <bool> relay-on: false;
@@ -89,6 +114,8 @@ export global Desk {
     in-out property <string> confirm-prompt: "";
     // lists
     in-out property <[ActivityItem]> activity;
+    // What may come after the last job; a press does it.
+    in-out property <[string]> offers;
     in-out property <[ActivityItem]> history;
     in-out property <[PermissionItem]> permissions;
     in-out property <[ChecklistItem]> checklist;
@@ -119,12 +146,17 @@ export global Desk {
     callback copy-code();
     callback new-code();
     callback save-relay(string);
-    in-out property <string> build-version: "2.5.0";
+    in-out property <string> build-version: "2.6.0";
     callback developer();
 
     in-out property <bool> signing-in: false;
     callback chatgpt-sign-in();
     callback chatgpt-sign-out();
+    // "claude_code", "ollama" or "agy": no longer used by SayDesk.
+    callback disconnect-brain(string);
+    // "" = the strongest, "fast" = the fastest; and which one that is.
+    in-out property <string> gemini-model;
+    in-out property <string> gemini-now;
     callback claude-code-check();
     callback claude-code-open();
     callback gemini-get-key();
@@ -215,7 +247,18 @@ export global Desk {
 
     // "Hey SayDesk"
     in-out property <bool> hey-on: false;
+    // Why it cannot hear its name right now; empty when it can.
+    in-out property <string> hey-problem;
     callback set-hey(bool);
+    // What was heard last, while this page is open.
+    in-out property <string> hey-heard;
+    in-out property <bool> hey-taught: false;
+    in-out property <bool> hey-teaching: false;
+    callback teach-hey();
+    callback forget-hey();
+    // A Gemini key is there, but a small model on this PC listens.
+    in-out property <bool> offer-gemini-voice: false;
+    callback answer-gemini-voice(bool);
 
     // what the AI did, with pictures
     in-out property <bool> set-keep-timeline: true;

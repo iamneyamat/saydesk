@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 /// A SayDesk file action that can be reversed exactly. Recorded by
 /// the dispatcher after a successful command; `undo_last` reverses
@@ -23,8 +24,14 @@ pub enum ReversibleAction {
     CreatedFolder { path: PathBuf },
     /// File SayDesk created (e.g. a zip archive); undo deletes it.
     /// Only recorded when the file did not exist before, so undo
-    /// never deletes a pre-existing file.
-    CreatedFile { path: PathBuf },
+    /// never deletes a pre-existing file. `made` is when it was
+    /// written: what the user wrote in it afterwards stays.
+    CreatedFile { path: PathBuf, made: Option<SystemTime> },
+}
+
+/// When this file was last written.
+pub fn written(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|file| file.modified()).ok()
 }
 
 impl ReversibleAction {
@@ -39,7 +46,7 @@ impl ReversibleAction {
             ReversibleAction::CreatedFolder { path } => {
                 format!("created folder \"{}\"", path.display())
             }
-            ReversibleAction::CreatedFile { path } => {
+            ReversibleAction::CreatedFile { path, .. } => {
                 format!("created file \"{}\"", path.display())
             }
         }
@@ -91,10 +98,16 @@ impl ReversibleAction {
                 })?;
                 Ok(format!("Undone: created folder \"{}\" removed.", path.display()))
             }
-            ReversibleAction::CreatedFile { path } => {
+            ReversibleAction::CreatedFile { path, made } => {
                 if !path.exists() {
                     return Err(format!(
                         "\"{}\" is already gone, so there is nothing to undo.",
+                        path.display()
+                    ));
+                }
+                if written(path) != *made {
+                    return Err(format!(
+                        "File \"{}\" was changed after it was made, so I did not delete it.",
                         path.display()
                     ));
                 }

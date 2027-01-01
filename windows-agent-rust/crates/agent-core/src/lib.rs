@@ -12,18 +12,25 @@
 pub mod action_log;
 pub mod agent;
 pub mod app_launch;
+pub mod apps;
+pub mod my_apps;
 pub mod brain;
 pub mod catalog;
+pub mod check;
 pub mod clipboard;
 pub mod config;
 pub mod delivery;
 pub mod dispatcher;
 pub mod elements;
 pub mod files;
+pub mod guides;
 pub mod marks;
+pub mod media;
 pub mod masking;
+pub mod memory;
 pub mod parser;
 pub mod phones;
+pub mod people;
 pub mod phrases;
 pub mod platform;
 #[cfg(windows)]

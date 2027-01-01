@@ -264,6 +264,7 @@ find my photos => search_file {"query":"photos"}
 save as test => AI
 new folder Test => create_folder {"name":"Test"}
 create folder Reports => create_folder {"name":"Reports"}
+create file Reports.txt => create_file {"name":"Reports.txt"}
 open documents folder and open chrome => open_folder {"path":"documents"} >> open_app {"name":"chrome"}
 chrome restart koro => close_app {"name":"chrome"} >> open_app {"name":"chrome"}
 open computer => open_app {"name":"computer"}
@@ -307,3 +308,17 @@ send the latest pdf to my phone => send_file {"query":"latest pdf"}
 শেষ ছবিটা ফোনে পাঠাও => send_file {"query":"শেষ ছবিটা"}
 report.docx ta phone e pathao => send_file {"query":"report.docx"}
 আজকের download করা PDF-টা আমার ফোনে পাঠিয়ে দাও => send_file {"query":"আজকের download করা PDF-টা"}
+
+# A whole job is for the AI, whatever words it holds
+Work ফোল্ডারটা ওপেন করো, তার ভিতরে আজকের কাজ নামে একটা নতুন ফাইল বানাও, তারপর ক্রোম ওপেন করে ফেসবুকে যাও, মেসেঞ্জারে ঢুকে রাকিব হাসান নামের একটা ভাই আছে তাকে খুঁজে বের করো আর তাকে সালাম আলাইকুম পাঠিয়ে দাও => AI
+work folder ta kholo, tar vitore notes name ekta file banao, tarpor chrome e facebook e giye messenger e rakib hasan ke salam pathao => AI
+Work folder খুলে ভিতরে একটা নতুন ফাইল বানাও => AI
+search how to open a bank account => open_url {"url":"https://www.google.com/search?q=how+to+open+a+bank+account"}
+Contacts পাতায় গিয়ে Rahim Traders-এর phone number দেখো। তারপর New order পাতায় একটা order বানাও: customer Rahim Traders, ওই phone number, item Mango, quantity 12, delivery Express, driver-কে note দাও 'Call before you come', তারপর save করো। order number টা দেখে Messages পাতায় গিয়ে Karim-কে পাঠাও: 'Order saved: ' আর সাথে order number। => AI
+go to the contacts page, find the phone number of Rahim Traders, then make a new order for him with 12 mangoes, write call before you come in the note, save it and send the order number to Karim => AI
+Rahim-এর phone number খুঁজে Karim-কে পাঠাও => AI
+আগের order-টার মতোই আরেকটা order বানিয়ে save করো, শুধু quantity 5 => AI
+তুমি আমার নোটপ্যাকটা ওপেন করো => open_app {"name":"নোটপ্যাকটা"}
+Explain the open window to me: mark its important parts and write in a few words what each one does. => AI
+খোলা window-টা আমাকে বুঝিয়ে দাও: দরকারি জায়গাগুলোতে দাগ দিয়ে অল্প কথায় লেখো কোনটার কী কাজ। => AI
+screen-এ এঁকে দেখাও কোথায় ক্লিক করব => AI

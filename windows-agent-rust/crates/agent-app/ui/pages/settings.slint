@@ -1,7 +1,7 @@
 // Settings, in four short parts.
 
 import { Brand, Theme, Words } from "../theme.slint";
-import { Page, TextBox, Section, PrimaryButton, GhostButton, TextButton, Segments, ToggleRow, SettingRow, OptionRow, Hint, Line, Press } from "../controls.slint";
+import { Page, TextBox, KeyTile, Fold, Section, PrimaryButton, GhostButton, TextButton, Segments, ToggleRow, SettingRow, OptionRow, Hint, Line, Press } from "../controls.slint";
 import { Desk } from "../state.slint";
 
 // A theme, shown as a small window in its own colours.
@@ -67,6 +67,18 @@ export component LookParts inherits VerticalLayout {
 
 export component SettingsPage inherits Page {
     in-out property <int> tab <=> Desk.settings-tab;
+    property <[{name: string, keys: [string]}]> shortcuts: [
+        { name: "Ctrl+Shift+Space", keys: ["Ctrl", "Shift", "Space"] },
+        { name: "Ctrl+Win", keys: ["Ctrl", "Windows"] },
+        { name: "Ctrl+Space", keys: ["Ctrl", "Space"] },
+        { name: "Win+Space", keys: ["Windows", "Space"] },
+    ];
+    function mode(only-mark: bool, only-tell: bool) {
+        Desk.set-annotate-only = only-mark;
+        Desk.set-dry-run = only-tell;
+        Desk.setting-toggled("annotate_only", only-mark);
+        Desk.setting-toggled("dry_run", only-tell);
+    }
     title: @tr("Settings");
     HorizontalLayout {
         alignment: start;
@@ -92,6 +104,34 @@ export component SettingsPage inherits Page {
                     picked(i) => { Desk.language-picked(i == 1 ? "en" : i == 2 ? "bn" : ""); }
                 }
             }
+        }
+        Section {
+            title: @tr("Shortcut to talk");
+            desc: @tr("Click one. It works at once, in every app.");
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                for i in [0, 1]: KeyTile {
+                    name: root.shortcuts[i].name;
+                    keys: root.shortcuts[i].keys;
+                    selected: Desk.hotkey-text == self.name;
+                    clicked => { Desk.hotkey-save(self.name); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                for i in [2, 3]: KeyTile {
+                    name: root.shortcuts[i].name;
+                    keys: root.shortcuts[i].keys;
+                    selected: Desk.hotkey-text == self.name;
+                    clicked => { Desk.hotkey-save(self.name); }
+                }
+            }
+            if Desk.hotkey-status != "": Hint { text: Words.say(Desk.hotkey-status); }
+        }
+        Section {
+            title: @tr("This PC");
             ToggleRow {
                 title: @tr("Start with Windows");
                 checked <=> Desk.set-start-windows;
@@ -109,17 +149,10 @@ export component SettingsPage inherits Page {
                 checked <=> Desk.update-check;
                 toggled(v) => { Desk.setting-toggled("update_check", v); }
             }
-            SettingRow {
-                title: Desk.running ? @tr("Your phone can reach this PC") : @tr("Your phone cannot reach this PC");
-                GhostButton {
-                    text: Desk.running ? @tr("Switch off") : @tr("Switch on");
-                    clicked => { Desk.start-stop(); }
-                }
-            }
         }
-        Section {
-            title: @tr("Have a look first");
-            desc: @tr("A sample job, step by step. Nothing on this PC changes and no AI is needed.");
+        Fold {
+            title: @tr("Help to begin");
+            desc: @tr("The setup again, or a sample job in which nothing changes.");
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -193,24 +226,25 @@ export component SettingsPage inherits Page {
                 checked <=> Desk.set-keep-timeline;
                 toggled(v) => { Desk.setting-toggled("keep_timeline", v); }
             }
-            VerticalLayout {
-                spacing: 8px;
-                SettingRow {
-                    title: @tr("Always hide these apps");
-                    desc: @tr("One on each line, by app or window name.");
-                    GhostButton {
-                        text: @tr("Save");
-                        clicked => { Desk.setting-text("exclude_capture_apps", Desk.exclude-capture-apps); }
-                    }
-                }
-                TextBox {
-                    label: @tr("Always hide these apps");
-                    text <=> Desk.exclude-capture-apps;
-                    height: 72px;
+        }
+        Fold {
+            title: @tr("Always hide these apps");
+            desc: @tr("Apps the phone and the AI never see.");
+            Hint { text: @tr("One on each line, by app or window name."); }
+            TextBox {
+                label: @tr("Always hide these apps");
+                text <=> Desk.exclude-capture-apps;
+                height: 72px;
+            }
+            HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    text: @tr("Save");
+                    clicked => { Desk.setting-text("exclude_capture_apps", Desk.exclude-capture-apps); }
                 }
             }
         }
-        Section {
+        Fold {
             title: @tr("What it may do");
             desc: @tr("Off is off everywhere: for the phone, for voice and for the AI.");
             for p in Desk.permissions: ToggleRow {
@@ -248,17 +282,26 @@ export component SettingsPage inherits Page {
                 checked <=> Desk.set-pause-input;
                 toggled(v) => { Desk.setting-toggled("pause_on_user_input", v); }
             }
-            ToggleRow {
-                title: @tr("Show me, do not click");
-                desc: @tr("Marks where to press instead of pressing.");
-                checked <=> Desk.set-annotate-only;
-                toggled(v) => { Desk.setting-toggled("annotate_only", v); }
+        }
+        Section {
+            title: @tr("When you ask for something");
+            OptionRow {
+                title: @tr("It does it");
+                desc: @tr("Opens, clicks and types by itself.");
+                selected: !Desk.set-dry-run && !Desk.set-annotate-only;
+                clicked => { root.mode(false, false); }
             }
-            ToggleRow {
-                title: @tr("Dry run");
-                desc: @tr("Plans and shows the steps, but does nothing.");
-                checked <=> Desk.set-dry-run;
-                toggled(v) => { Desk.setting-toggled("dry_run", v); }
+            OptionRow {
+                title: @tr("It shows me where");
+                desc: @tr("Marks where to press instead of pressing.");
+                selected: !Desk.set-dry-run && Desk.set-annotate-only;
+                clicked => { root.mode(true, false); }
+            }
+            OptionRow {
+                title: @tr("It only tells the steps");
+                desc: @tr("Does nothing. Only until SayDesk starts again.");
+                selected: Desk.set-dry-run;
+                clicked => { root.mode(false, true); }
             }
         }
         if Desk.monitors.length > 3: Section {
@@ -269,7 +312,7 @@ export component SettingsPage inherits Page {
                 clicked => { Desk.monitor-value = m.value; Desk.setting-text("monitor", m.value); }
             }
         }
-        Section {
+        Fold {
             title: @tr("Always do it like this");
             desc: @tr("For example: open email in the browser. Safety rules still come first.");
             TextBox {

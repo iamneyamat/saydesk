@@ -423,10 +423,22 @@ class AppStrings {
   String get switchApp => _t('Switch app', 'অন্য app');
 
   // --- Files and clipboard ---
-  String get sendFile => _t('Send a file to the PC', 'PC-তে file পাঠান');
-  String sendThisFile(String name) =>
-      _t('Send “$name” to the PC?', '“$name” PC-তে পাঠাব?');
-  String get sendIt => _t('Send it', 'পাঠান');
+  String get files => _t('Files', 'File');
+  String get sendFiles => _t('Send files to the PC', 'PC-তে file পাঠান');
+  String get filesIntro => _t(
+    'You can also press Share in any app and choose SayDesk. Files from the '
+        'PC come here by themselves and are in Downloads.',
+    'যে কোনো app-এ Share চেপে SayDesk বাছলেও file চলে যায়। PC থেকে আসা file '
+        'নিজেই এখানে চলে আসে, Downloads-এও থাকে।',
+  );
+  String get noFilesYet => _t('No files yet.', 'এখনো কোনো file নেই।');
+  String get clearFiles =>
+      _t('Clear the list', 'তালিকা খালি করুন');
+  String get waitsForPc => _t('Waits for the PC', 'PC-র অপেক্ষায়');
+  String get wentToPc => _t('Sent to the PC.', 'PC-তে গেছে।');
+  String get cameFromPc => _t('From the PC.', 'PC থেকে এসেছে।');
+  String moreFiles(int count) =>
+      _t('All files ($count more)', 'সব file (আরও $countটা)');
   String sendingFile(String name) => _t('Sending $name', '$name যাচ্ছে');
   String gettingFile(String name) => _t('Getting $name', '$name আসছে');
   String fileOnPc(String name) => _t(

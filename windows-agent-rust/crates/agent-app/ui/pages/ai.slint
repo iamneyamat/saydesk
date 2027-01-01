@@ -24,7 +24,7 @@ export component ChatGptRow inherits ProviderRow {
             clicked => { Desk.chatgpt-test(); }
         }
         if Desk.chatgpt-connected && !Desk.signing-in: GhostButton {
-            text: @tr("Sign out");
+            text: @tr("Disconnect");
             clicked => { Desk.chatgpt-sign-out(); }
         }
     }
@@ -63,6 +63,10 @@ export component ClaudeCodeRow inherits ProviderRow {
         if Desk.claude-code-found: GhostButton {
             text: @tr("Test");
             clicked => { Desk.claude-code-check(); }
+        }
+        if Desk.claude-code-found: GhostButton {
+            text: @tr("Disconnect");
+            clicked => { Desk.disconnect-brain("claude_code"); }
         }
         if !Desk.claude-code-found: GhostButton {
             text: @tr("How to install it");
@@ -108,6 +112,20 @@ export component GeminiRow inherits ProviderRow {
             text: @tr("Test");
             clicked => { Desk.gemini-test(); }
         }
+    }
+    if Desk.gemini-saved: VerticalLayout {
+        spacing: 4px;
+        Hint { text: @tr("Model"); }
+        HorizontalLayout {
+            alignment: start;
+            Segments {
+                label: @tr("Model");
+                items: [@tr("Strongest free one"), @tr("Fastest")];
+                current: Desk.gemini-model == "fast" ? 1 : 0;
+                picked(i) => { Desk.pick-model("gemini", i == 1 ? "fast" : ""); }
+            }
+        }
+        Hint { text: @tr("Now {}. When its free limit is used up, the next one goes on by itself.", Desk.gemini-now); }
     }
 }
 
@@ -167,7 +185,7 @@ component CustomRow inherits ProviderRow {
             clicked => { Desk.custom-vision(Desk.custom-base-url, key.text, Desk.custom-model); }
         }
         if Desk.custom-saved: GhostButton {
-            text: @tr("Remove");
+            text: @tr("Disconnect");
             clicked => { Desk.custom-remove(); }
         }
     }
@@ -231,6 +249,10 @@ export component AiPage inherits Page {
                     text: @tr("Look again");
                     clicked => { Desk.ollama-check(); }
                 }
+                if Desk.ollama-found: GhostButton {
+                    text: @tr("Disconnect");
+                    clicked => { Desk.disconnect-brain("ollama"); }
+                }
                 GhostButton {
                     text: @tr("Get Ollama");
                     link: true;
@@ -292,8 +314,10 @@ export component AiPage inherits Page {
             status: Desk.agy-status;
             connected: Desk.agy-found;
             HorizontalLayout {
+                spacing: 8px;
                 alignment: start;
                 GhostButton { text: @tr("Look for it"); clicked => { Desk.agy-check(); } }
+                if Desk.agy-found: GhostButton { text: @tr("Disconnect"); clicked => { Desk.disconnect-brain("agy"); } }
             }
         }
     }

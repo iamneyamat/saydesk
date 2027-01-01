@@ -112,8 +112,10 @@ impl RealCoreAdapter {
         );
         // Local, not roaming: pictures stay on this PC.
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let folder = PathBuf::from(local).join("SayDesk").join("timeline");
-            adapter.agent.dispatcher().timeline().keep_in(Some(folder));
+            let folder = PathBuf::from(local).join("SayDesk");
+            adapter.agent.dispatcher().timeline().keep_in(Some(folder.join("timeline")));
+            adapter.agent.dispatcher().memory().keep_in(Some(folder.join("memory.json")));
+            adapter.agent.dispatcher().files().remember_in(folder.join("files.json"));
         }
         adapter
     }
@@ -504,6 +506,15 @@ fn permission_id_for(command: &str) -> Option<&'static str> {
 }
 
 impl CoreAdapter for RealCoreAdapter {
+    fn files(&self) -> Option<&agent_core::files::FileDesk> {
+        Some(self.agent.dispatcher().files())
+    }
+    fn send_to_phone(&self, file: &std::path::Path) -> Result<String, String> {
+        match self.agent.dispatcher().file_to_phone(file) {
+            Ok(output) => Ok(output.message),
+            Err(e) => Err(e.message),
+        }
+    }
     fn notch_facts(&self) -> NotchFacts {
         let brain = self.agent.dispatcher().brain_control();
         let inner = self.shared.lock().unwrap();
@@ -621,6 +632,16 @@ impl CoreAdapter for RealCoreAdapter {
 
     fn forget_jobs(&self) {
         self.agent.dispatcher().timeline().forget_all();
+        self.agent.dispatcher().memory().forget_all();
+    }
+
+    fn offers(&self) -> Vec<String> {
+        self.agent.dispatcher().memory().offers()
+    }
+
+    fn remember_command(&self, said: &str) {
+        let mut done = agent_core::CommandResult::ok("", "", "", None);
+        self.agent.dispatcher().remember_command(said, GoalSource::DeskVoice.as_str(), &mut done);
     }
 
     fn undo_last_file(&self) -> String {
@@ -1643,6 +1664,12 @@ impl CoreAdapter for PhoneTaggedAdapter {
     }
     fn draw(&self, marks: &serde_json::Value) -> Result<String, String> {
         self.0.draw(marks)
+    }
+    fn offers(&self) -> Vec<String> {
+        self.0.offers()
+    }
+    fn remember_command(&self, said: &str) {
+        self.0.remember_command(said)
     }
     fn cancel_timer(&self, id: Option<u64>) -> Result<String, String> {
         self.0.cancel_timer(id)

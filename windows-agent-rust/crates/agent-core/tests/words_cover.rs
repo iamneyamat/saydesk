@@ -18,6 +18,7 @@ const NOT_READ: &[&str] = &[
     "agent-core/src/marks.rs",
     "agent-app/src/cli.rs",
     "agent-app/src/providers/real_tasks.rs",
+    "agent-app/src/providers/hidden_tasks.rs",
     "agent-app/src/live/tools.rs",
 ];
 

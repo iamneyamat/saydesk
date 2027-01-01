@@ -22,6 +22,9 @@ live-voice hook, and command execution entries
 | `platform_windows`, `win_*` | Windows itself: screen, video, sound, buttons and lists, app windows, microphone |
 | `brain` | The AI loop: look, one step, look again, until done |
 | `workshop` | Scripts the AI writes, run only after a Yes |
+| `apps`, `my_apps`, `guides` | The apps of this PC, which ones are connected, and how to work in them |
+| `check`, `media`, `film.ps1`, `saydesk_kit.py` | Measures what was made, and finds free pictures |
+| `memory`, `people` | What was asked before, kept on this PC, and which person is meant |
 | `secure` | Encryption between phone and PC, on Wi-Fi and through the relay |
 | `video` | The screen as H.264 for the phone |
 | `files`, `clipboard`, `phones` | Files, shared copy and paste, and which phones may connect |

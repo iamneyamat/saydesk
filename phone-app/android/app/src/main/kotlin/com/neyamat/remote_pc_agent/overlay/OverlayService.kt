@@ -130,9 +130,6 @@ class OverlayService : Service(), AudioEngine.Listener {
     private var speechChunks = 0
     private var lastSpeechMs = 0L
     private var sessionStartedMs = 0L
-    private var bargeInChunks = 0
-    private var lastBargeInMs = 0L
-    private var playbackStartedMs = 0L
 
     private var connectTimeout: Runnable? = null
 
@@ -455,7 +452,6 @@ class OverlayService : Service(), AudioEngine.Listener {
 
     fun playReply(pcm: ByteArray) {
         if (mode != Mode.TALKING && mode != Mode.CONNECTING) return
-        if (!audio.playbackActive) playbackStartedMs = System.currentTimeMillis()
         audio.playReply(pcm)
     }
 
@@ -527,7 +523,6 @@ class OverlayService : Service(), AudioEngine.Listener {
         audio.endCommunicationMode()
         pcVoiceState = null
         speechChunks = 0
-        bargeInChunks = 0
         if (armedBeforeTalk) {
             mode = Mode.ARMED
             preRoll.clear()
@@ -601,7 +596,6 @@ class OverlayService : Service(), AudioEngine.Listener {
             // not talk over the reply, and it does not end the talk.
             bubbleView?.level = 0f
             lastSpeechMs = now
-            bargeInChunks = 0
             OverlayBridge.sendMicChunk(ByteArray(pcm.size))
             return
         }
@@ -611,8 +605,10 @@ class OverlayService : Service(), AudioEngine.Listener {
             Mode.ARMED -> onArmedChunk(pcm, rms, now)
             Mode.CONNECTING, Mode.TALKING -> {
                 OverlayBridge.sendMicChunk(pcm)
+                // Talking over the reply is noticed by the PC. It knows
+                // what it said itself; loudness alone took the phone's own
+                // speaker for the user and cut the reply to pieces.
                 if (isSpeech(rms)) lastSpeechMs = now
-                checkBargeIn(rms, now)
                 checkSilenceEnd(now)
             }
         }
@@ -673,28 +669,6 @@ class OverlayService : Service(), AudioEngine.Listener {
 
     private fun isSpeech(rms: Double): Boolean =
         rms > max(SPEECH_RMS_MIN, noiseFloor * SPEECH_FLOOR_FACTOR)
-
-    private fun checkBargeIn(rms: Double, now: Long) {
-        if (mode != Mode.TALKING || !audio.playbackActive) {
-            bargeInChunks = 0
-            return
-        }
-        // Ignore the first moments of playback (echo settling) and
-        // require a clearly louder voice than the speaker echo.
-        val loudEnough = rms > max(BARGE_IN_RMS_MIN, noiseFloor * 6.0)
-        if (!loudEnough || now - playbackStartedMs < 500) {
-            bargeInChunks = 0
-            return
-        }
-        if (now - lastBargeInMs < 1500) return
-        bargeInChunks++
-        if (bargeInChunks < BARGE_IN_CHUNKS) return
-        bargeInChunks = 0
-        lastBargeInMs = now
-        // Stop the reply here first; Dart tells the PC to stop too.
-        audio.flushPlayback()
-        emitState("interrupt")
-    }
 
     private fun checkSilenceEnd(now: Long) {
         // Only speech-triggered sessions end by themselves, so a TV
@@ -1447,8 +1421,6 @@ class OverlayService : Service(), AudioEngine.Listener {
         private const val SPEECH_TRIGGER_CHUNKS = 6 // 240 ms of speech
         private const val SPEECH_RMS_MIN = 900.0
         private const val SPEECH_FLOOR_FACTOR = 4.0
-        private const val BARGE_IN_CHUNKS = 4 // 160 ms
-        private const val BARGE_IN_RMS_MIN = 2600.0
         private const val SILENCE_END_MS = 15_000L
         private const val CONNECT_TIMEOUT_MS = 9_000L
 
